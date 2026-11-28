@@ -10,6 +10,7 @@
 | 查动作、工具、粒子特效、提示词块的清单 | [reference/](reference/) |
 | 搞懂 system prompt 是怎么拼出来的 | [subsystems/context-and-prompts.md](subsystems/context-and-prompts.md) + [reference/prompt-blocks.md](reference/prompt-blocks.md) |
 | 给桌宠加一项工具能力 | [tool-development.md](tool-development.md) |
+| 让桌宠陪着玩游戏 | [subsystems/playtogether.md](subsystems/playtogether.md) |
 | 深入某一子系统（记忆、数值、动作、提示词、素材） | [subsystems/](subsystems/) |
 | 参与开发：环境、测试、提交、PR | [../CONTRIBUTING.md](../CONTRIBUTING.md) |
 | 发版、理解更新脚本行为 | [operations/release.md](operations/release.md) |
@@ -36,6 +37,7 @@
 | [subsystems/memory.md](subsystems/memory.md) | 架构解释 | 手写 | 记忆数据模型、写入与召回、维护与容量、陷阱 | 改记忆策略时人工更新 |
 | [subsystems/vitals-and-mood.md](subsystems/vitals-and-mood.md) | 架构解释 | 手写 | 数值来源、衰减、阈值信号、到提示词的映射 | 改数值手感时人工更新 |
 | [subsystems/actions-and-animation.md](subsystems/actions-and-animation.md) | 架构解释 | 手写 | 动作链路、队列与超时、帧动画的加载与运行、粒子 | 改动作系统时人工更新 |
+| [subsystems/playtogether.md](subsystems/playtogether.md) | 操作指南 | 手写 | 实时陪玩：准备与操作、面板、配置、决策节奏、上下文与摘要、已知限制、排查 | 改陪玩行为或配置时人工更新 |
 | [subsystems/assets-pipeline.md](subsystems/assets-pipeline.md) | 事实参考 | 手写 | 素材规格、目录与命名、配置字段契约、入库检查清单 | 改素材规格或流程时人工更新 |
 | [operations/release.md](operations/release.md) | 操作指南 | 手写 | 版本与 tag、更新脚本行为、发布检查清单、变更记录 | 改发布流程时人工更新 |
 | [operations/troubleshooting.md](operations/troubleshooting.md) | 操作指南 | 手写 | 现象对照表、诊断命令、上报所需信息 | 遇到新问题时补充 |

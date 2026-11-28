@@ -199,6 +199,29 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 崩溃与异常：`pet/crash_reporter.py` 写 `logs/startup.state` 标记运行状态，异常时落
 `logs/crash/crash_*.json|.txt`（保留最近 10 份），下次启动若发现上次异常退出会补写报告。
 
+### 实时陪玩会话
+
+`pet/playtogether/` 是与会话同生命周期的长活运行时，不进入上面的三态状态机。
+会话是否存活由 `yield_to.game_active()` 回答，它是所有让位判断的唯一入口。
+
+| 环节 | 位置 | 说明 |
+|---|---|---|
+| 输入入队 | `inbox.py` | 用户对话、游戏事件、桥推送进同一个队列；按第一条控制条目划「墙」 |
+| 熟度 | `inbox.py` | 有急件即开轮；否则攒够 `PLAY_INITIATIVE` 条，或最老一条等够 `60000*level²/3` 毫秒 |
+| 推进 | `session.py` 的 `pump()` | 唯一推进点，只在 GUI 主线程；`run` 在跑时不重入，`run.id` 对不上的回调丢弃 |
+| 停牌 | `session.py` 的 `Hold` | `DEAD`、`DISCONNECTED` 优先；`BLOCKED`、`FAILED` 可被用户说话或急件解除 |
+| 输出 | `output.py` | 独立规范：`Summary` 必填，`Speech`/`Emotion`/`Goal` 可选，不定义 `Action`/`Mood`/`Vitals`/`Memory` |
+| 上下文 | `context.py` | 切 `session_id` 得独立窗口；结束时摘要写回桌面会话 |
+| 控制桥 | `game_bridge.py` + `game-bridge/` | 四类消息（`hello`/`call`/`reply`/`event`），`ready` 带 op 清单 |
+
+会话期间桌面管线让位（`yield_to.py` 判定）：`_autonomous`、`trigger_once`、`_unconsciousness`、
+`_brain_watchdog` 跳过；`_mood_check` 只跳过衰减；`_on_dock_changed` 静默；
+`Behavior.maintenance()` 跳过 `compact()`。用户对话改道为 `query` 进会话队列，
+`request_interact` 转 `tick`，桌面窗口事件与文件分析在会话期间不支持。
+
+`pump()` 的单步边界有一条隐含约束：一次调用必须先取件再交给模型，取件后队列熟度自然不再成立，
+循环因此必然收敛。若单步不取件，同步派发下 `pump` 会反复开轮。
+
 ## 8. 定时任务
 
 | 档位 | 任务 | 作用 |
