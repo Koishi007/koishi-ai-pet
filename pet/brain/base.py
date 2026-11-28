@@ -13,6 +13,7 @@ from pet.db import get_conn
 from pet.brain.events import (ARTIFACT_INLINE_LIMIT, ASSISTANT_TEXT_LIMIT,
                               ASSISTANT_TURN_VERSION, EventStore, truncate_bytes)
 from pet.brain.output import sanitize_assistant_fields
+from pet.playtogether.yield_to import game_active as _playtogether_active
 from pet.brain.projection import Budget, project
 from pet.brain.tool_channel import default_state
 
@@ -151,17 +152,22 @@ class BrainMixin:
             self._events.close()
 
     def maintenance(self):
-        """slow_tick：清理过期 artifact、折叠事件日志并复查未闭合组。"""
+        """slow_tick：清理过期 artifact、折叠事件日志并复查未闭合组。
+
+        陪玩期间跳过折叠：`compact()` 的 session_id 缺省取 `current_session_id()`，
+        那时指向正在进行的游戏会话，折叠会把它的前缀变成快照，上下文突然断层。
+        """
         if self._events is None or not self._events.available:
             return
         try:
             self._events.cleanup_artifacts()
         except Exception as e:
             logger.warning(f"[BrainMixin] artifact cleanup failed: {e}")
-        try:
-            self._events.compact(max_summaries=self._MAX_HISTORY_SUMMARIES)
-        except Exception as e:
-            logger.warning(f"[BrainMixin] snapshot compaction failed: {e}")
+        if not _playtogether_active():
+            try:
+                self._events.compact(max_summaries=self._MAX_HISTORY_SUMMARIES)
+            except Exception as e:
+                logger.warning(f"[BrainMixin] snapshot compaction failed: {e}")
         self._scan_unclosed_groups()
 
     def dump_events(self, limit: int = 50) -> List[dict]:

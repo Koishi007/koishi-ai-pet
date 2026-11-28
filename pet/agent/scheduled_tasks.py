@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from pet.agent.state import PetState
 from pet.brain.memory_merge import run_merge
 from pet.config import config
+from pet.playtogether.yield_to import game_active as playtogether_active
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,9 @@ class ScheduledTasks:
 
     def _autonomous(self):
         ts = datetime.now().strftime("%H:%M:%S")
+        if playtogether_active():
+            logger.info(f"[{ts}] [PetAgent] [mid_tick] skipped (playtogether session active)")
+            return
         if not self._agent.state_machine.try_transition(PetState.AUTONOMOUS):
             logger.info(f"[{ts}] [PetAgent] [mid_tick] skipped (state={self._agent.state_machine.state.value})")
             return
@@ -82,6 +86,8 @@ class ScheduledTasks:
     def _brain_watchdog(self):
         """检测脑线程占用状态挂死（autonomous/interacting 无进展超时）并强制恢复"""
         agent = self._agent
+        if playtogether_active():
+            return
         state = agent.state_machine.state
         if state not in (PetState.AUTONOMOUS, PetState.INTERACTING):
             return
@@ -131,6 +137,9 @@ class ScheduledTasks:
 
     def _unconsciousness(self):
         """连续 idle 超过 UNCONSCIOUS_IDLE_SECONDS 秒 → 播放无意识化动作"""
+        if playtogether_active():
+            self._idle_since = None
+            return
         win = self._agent._pet_window
         if not win:
             return
@@ -188,7 +197,8 @@ class ScheduledTasks:
         self._agent.mood.save()
 
     def _mood_check(self):
-        self._agent.mood.apply_decay()   # 自然衰减（内部联动阈值检查）
+        if not playtogether_active():
+            self._agent.mood.apply_decay()   # 自然衰减（内部联动阈值检查）
         self._agent.mood.check_thresholds()
 
     def _memory_maintenance(self):

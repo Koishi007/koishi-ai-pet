@@ -98,6 +98,7 @@
 | `pet/playtogether/prompts.py` | 游戏会话的系统提示：身份段、模式段与输出规范段。 | `build_system_prompt()` |
 | `pet/playtogether/session.py` | 会话内核：`Run`、`Hold`、单推进点 `pump()`。 | `Phase` `Run` `Hold` `GameSession` |
 | `pet/playtogether/types.py` | 输入类型表：投递档、登记机制与跨游戏通用的输入类型。 | `Joins` `validate_delivery()` `Delivery` `InputType` `register()` `lookup()` |
+| `pet/playtogether/yield_to.py` | 让位判定：会话期间哪些桌面机制不参与。 | `game_active()` |
 | `pet/pulse/__init__.py` | Pulse 层 — 生理与心理状态引擎：vitals(饱食度/精力)、mood(好感/愉悦/理智)，含数值衰减与 SQLite 持久化。 |  |
 | `pet/pulse/mood.py` | 情绪 — 心理数值引擎：好感度、愉悦度、理智值 | `MoodThresholds` `MoodDecayConfig` `Mood` |
 | `pet/pulse/vitals.py` | 体征 — 生理数值引擎：饱食度、精力 | `Thresholds` `Vitals` |
@@ -211,4 +212,4 @@
 | `pet/voice/voice_session.py` | 语音会话编排：麦克风采集 → 讯飞识别 | `VoiceSession` |
 | `pet/voice/xunfei_stt.py` | 讯飞语音听写 (iat) WebSocket API 封装 | `XunfeiSTT` |
 
-共 203 个模块。
+共 204 个模块。

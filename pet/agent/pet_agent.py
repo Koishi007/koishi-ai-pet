@@ -18,7 +18,9 @@ from pet.brain.conversation_store import ConversationStore
 from pet.action.registry import default_duration, has_duration
 from pet.tools.registry import TOOL_REGISTRY
 from pet.game.gamebase import GAME
+from pet.playtogether import get_game_session
 from pet.playtogether.context import recover_on_startup
+from pet.playtogether.yield_to import game_active as playtogether_active
 from pet.pulse.vitals import Vitals
 from pet.pulse.mood import Mood
 
@@ -199,6 +201,9 @@ class PetAgent(QObject):
         if side == self._dock_side:
             return
         self._dock_side = side
+        if playtogether_active():
+            self._sync_food_tool()
+            return
         self._sync_food_tool()
         self.note_event("dock" if side else "undock")
         if self.can_interrupt():
@@ -243,6 +248,9 @@ class PetAgent(QObject):
         logger.info(f"[PetAgent] trigger_once in {delay_ms}ms (stream={stream}, screenshot={screenshot})")
 
         def _execute():
+            if playtogether_active():
+                logger.info("[PetAgent] trigger_once skipped (playtogether session active)")
+                return
             if not self.state_machine.try_transition(PetState.AUTONOMOUS):
                 logger.info(f"[PetAgent] trigger_once skipped (state={self.state_machine.state.value})")
                 return
@@ -263,6 +271,11 @@ class PetAgent(QObject):
     def stop(self):
         self.scheduler.stop()
         self.screen_reader.disable()
+        # 进程退出不等摘要：只作废在飞调用与停用会话
+        try:
+            get_game_session().shutdown()
+        except Exception:
+            logger.warning("[PetAgent] playtogether shutdown failed")
         # 唤醒等待中的游戏会话，避免脑线程卡在等待用户落子导致退出挂起
         try:
             GAME.cancel_all()
@@ -397,6 +410,19 @@ class PetAgent(QObject):
         if not self._pet_window.pet_actions.play_frame(name, index):
             logger.debug(f"[PetAgent] 动作帧未播放: {name}[{index}]")
 
+    def _route_interact_to_session(self, hint: str):
+        """陪玩期间交互事件的去向。
+
+        `request_interact` 是工具侧的主动提醒，转成 `tick` 捎带；
+        `grabbed` / `released` / `window_lost` 描述桌面窗口状态，喂给游戏会话会错乱，忽略。
+        """
+        if hint == "request_interact":
+            session = get_game_session()
+            session.push("tick", "到点了，可以做点什么")
+            session.pump()
+            return
+        logger.info(f"[PetAgent] interact ignored during playtogether: {hint}")
+
     def _trigger_interact(self, hint: str = "", delay_ms: int = 100,
                           cooldown_ms: int = 15000, record_context: bool = False,
                           context_hint: str = "", is_play_loading: bool = True,
@@ -406,6 +432,9 @@ class PetAgent(QObject):
                           attachment_image=None):
         """cooldown_ms 为 0 表示不做冷却，同一 hint 也各触发一次（文件动作走这条）。"""
         if not hint:
+            return
+        if playtogether_active():
+            self._route_interact_to_session(hint)
             return
         from PySide6.QtCore import QDateTime
         now = QDateTime.currentMSecsSinceEpoch()
@@ -477,11 +506,30 @@ class PetAgent(QObject):
         return result
 
     def _trigger_chat(self, **kwargs):
-        """用户对话。"""
+        """用户对话。陪玩期间改道进会话队列，同时照原样写对话历史。"""
+        if playtogether_active():
+            message = kwargs.get("message") or ""
+            if message:
+                session = get_game_session()
+                session.push("query", message)
+                element = self._record_chat_history(message)
+                session.pump()
+                return element
         self._trigger_dialogue("chat", **kwargs)
+
+    def _record_chat_history(self, message: str):
+        """陪玩期间照原样记一笔用户输入，供桌面场景的对话历史使用。"""
+        try:
+            return self.conversation_store.add("user", message)
+        except Exception:
+            return None
 
     def _trigger_analyze(self, **kwargs):
         """分析用户交付的文件或图片（看一看）。"""
+        if playtogether_active():
+            logger.info("[PetAgent] analyze rejected (playtogether session active)")
+            self.speak_requested.emit("陪玩的时候看不了文件，等这局结束我再看", 5000)
+            return
         self._trigger_dialogue("analyze", **kwargs)
 
     def _trigger_dialogue(self, kind: str, message: str = "", is_play_loading: bool = True,
