@@ -138,7 +138,8 @@ def guarded(handler, frame: str = "operate"):
 
 
 def register(registry):
-    registry.register(TOOL_NAME, TOOL_DESCRIPTION, group=TOOL_GROUP, side_effect=True)
+    registry.register(TOOL_NAME, TOOL_DESCRIPTION, group=TOOL_GROUP, side_effect=True,
+                      serial=True)
 
     registry.add_method(
         TOOL_NAME, "create", "新建画布：命名、定尺寸与色板，立即落库并显示窗口",

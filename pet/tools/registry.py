@@ -35,6 +35,7 @@ class ToolDef:
     group: str = "default"
     meta: bool = False  # 元工具：系统内置，不可禁用、不出现在工具管理列表
     side_effect: bool = False  # 是否对外产生副作用（点赞、写文件等），用于崩溃窗口判定
+    serial: bool = False  # 同一轮内的调用有跨调用会话依赖，须按模型给出的顺序串行执行
 
 
 @dataclass(frozen=True)
@@ -204,13 +205,19 @@ class ToolRegistry:
         self._register_default_tools()
 
     def register(self, tool_name: str, description: str, group: str = None,
-                 meta: bool = False, side_effect: bool = False) -> "ToolDef":
+                 meta: bool = False, side_effect: bool = False,
+                 serial: bool = False) -> "ToolDef":
         tool = ToolDef(name=tool_name, description=description, meta=meta,
-                       side_effect=side_effect)
+                       side_effect=side_effect, serial=serial)
         if group:
             tool.group = group
         self._tools[tool_name] = tool
         return tool
+
+    def is_serial(self, full_name: str) -> bool:
+        """工具是否要求同批串行；未注册的工具按不需要处理。"""
+        tool = self._tools.get(full_name.split("__", 1)[0])
+        return bool(tool is not None and tool.serial)
 
     def is_side_effect(self, full_name: str) -> bool:
         """工具是否有对外副作用；未注册的工具按有副作用处理。"""
@@ -443,7 +450,7 @@ class ToolRegistry:
     def _register_game_tools(self):
         """注册游戏元工具：回合制游戏，模型通过 game__play 连续调用游玩。"""
         self.register("game", "游戏：玩回合制小游戏，如猜数字",
-                      group="default", meta=True, side_effect=True)
+                      group="default", meta=True, side_effect=True, serial=True)
         self.add_method(
             tool_name="game",
             method_name="list",

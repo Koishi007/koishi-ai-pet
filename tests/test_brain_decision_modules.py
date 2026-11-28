@@ -17,6 +17,7 @@ import pet.brain.behavior as behavior_module
 import pet.brain.repair as repair_module
 from pet.action.registry import min_action_count
 import pet.brain.tool_loop as tool_loop_mod
+import pet.brain.tool_batch as tool_batch_mod
 from pet.brain.behavior import Behavior, _BehaviorToolSession
 from pet.brain.repair import retry_if_incomplete
 from pet.brain.output import (ActionStep, BehaviorOutput, CancelledError,
@@ -337,18 +338,36 @@ class _FailingEventSession(_FakeSession):
 
 class TestToolEventAside:
     def test_full_args_kept_for_replay(self):
+        from pet.tools.executor import ToolExecutor
+        from pet.tools.registry import TOOL_REGISTRY
+        from pet.tools.output import ToolOutputDefinition
+
         recorded = {}
 
         class _Recorder:
+            def speak_aside(self, text):
+                pass
+
+            def end_aside(self):
+                pass
+
             def record_tool_events(self, group_id, calls, results):
                 recorded["calls"] = calls
 
-        tc = {"id": "c1", "name": "game__play",
-              "arguments": '{"move": "rock", "aside": "我出石头"}'}
-        result = SimpleNamespace(ok=True, meta={})
-        tool_loop_mod._record_tool_events(
-            _Recorder(), {0: tc}, [0],
-            {0: (0, tc, result, "", "平局", "我出石头")})
+        schema = {"type": "object", "required": ["headline"],
+                  "properties": {"headline": {"type": "string"}}}
+        TOOL_REGISTRY.register("probe_replay", "probe")
+        TOOL_REGISTRY.add_method(
+            "probe_replay", "value", "value",
+            handler=lambda **kwargs: {"headline": "ok"},
+            output=ToolOutputDefinition(schema=schema))
+        try:
+            tc = {"id": "c1", "name": "probe_replay__value",
+                  "arguments": '{"move": "rock", "aside": "我出石头"}'}
+            tool_batch_mod.execute_tool_batch(
+                [tc], ToolExecutor(), _Recorder(), speak_aside=lambda text: None)
+        finally:
+            TOOL_REGISTRY._tools.pop("probe_replay", None)
         call = recorded["calls"][0]
         assert call["args"] == {"move": "rock", "aside": "我出石头"}
         assert "args_digest" not in call
@@ -375,17 +394,17 @@ class TestFailureHints:
         return SimpleNamespace(error_code=code, error_message="")
 
     def test_unknown_tool_hint_is_generic(self):
-        hint = tool_loop_mod._failure_hint(self._result("unknown_tool"))
+        hint = tool_batch_mod.failure_hint(self._result("unknown_tool"))
         assert "工具" in hint
         assert "bounce" not in hint
 
     def test_unknown_code_uses_default_hint(self):
-        assert tool_loop_mod._failure_hint(self._result("business_error"))
+        assert tool_batch_mod.failure_hint(self._result("business_error"))
 
     def test_tool_hint_wins_over_engine_table(self):
         result = SimpleNamespace(error_code="disabled", error_message="",
                                  hint="工具自带：不要再调用")
-        assert tool_loop_mod._failure_hint(result) == "工具自带：不要再调用"
+        assert tool_batch_mod.failure_hint(result) == "工具自带：不要再调用"
 
 
 class TestToolBrief:
@@ -397,14 +416,14 @@ class TestToolBrief:
 
     def test_uses_first_line_of_text(self):
         text = '深圳 晴 29.6度\n{"temp": 29.6}'
-        assert tool_loop_mod._tool_brief(self._result(), text) == "深圳 晴 29.6度"
+        assert tool_batch_mod.tool_brief(self._result(), text) == "深圳 晴 29.6度"
 
     def test_json_only_result_degrades(self):
-        assert tool_loop_mod._tool_brief(self._result(), '{"temp": 29.6}') == "操作已完成"
+        assert tool_batch_mod.tool_brief(self._result(), '{"temp": 29.6}') == "操作已完成"
 
     def test_failure_uses_error(self):
         result = self._result(success=False, error="网络超时")
-        assert tool_loop_mod._tool_brief(result) == "网络超时"
+        assert tool_batch_mod.tool_brief(result) == "网络超时"
 
 
 class TestAssistantFields:
@@ -557,26 +576,26 @@ class TestStrictValidation:
             tc = {"id": "c1", "name": "probe_out__value", "arguments": "{}"}
             session = SimpleNamespace(speak_aside=lambda text: None,
                                       end_aside=lambda: None)
-            return tool_loop_mod._exec_tool({0: tc}, 0, ToolExecutor(), session)
+            return tool_batch_mod._exec_one([tc], 0, ToolExecutor(), session, session.speak_aside)
         finally:
             TOOL_REGISTRY._tools.pop("probe_out", None)
 
     def test_valid_output_renders(self):
         out = self._run(lambda: {"headline": "ok"})
-        assert out[2].ok is True
-        assert out[4] == "ok"
+        assert out.result.ok is True
+        assert out.text == "ok"
 
     def test_missing_headline_is_error(self):
         out = self._run(lambda: {"body": "正文"})
-        assert out[2].ok is False
-        assert out[2].error_code == "output_violation"
-        assert out[2].error_message == "headline: 缺少必填字段"
-        assert out[4].startswith("[FAIL probe_out__value] output_violation:")
+        assert out.result.ok is False
+        assert out.result.error_code == "output_violation"
+        assert out.result.error_message == "headline: 缺少必填字段"
+        assert out.text.startswith("[FAIL probe_out__value] output_violation:")
 
     def test_wrong_type_is_error(self):
         out = self._run(lambda: {"headline": 123})
-        assert out[2].error_code == "output_violation"
-        assert "期望 string" in out[2].error_message
+        assert out.result.error_code == "output_violation"
+        assert "期望 string" in out.result.error_message
 
 
 class TestToolLoopMessageShape:

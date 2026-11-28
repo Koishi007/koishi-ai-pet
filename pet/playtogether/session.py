@@ -75,6 +75,9 @@ class GameSession:
         self._last_turn_at = 0.0
         self._active = False
         self._gap_pending = False
+        self._game_id = ""
+        self._process = None
+        self._client = None
 
     @property
     def hold(self) -> Hold | None:
@@ -97,6 +100,15 @@ class GameSession:
         self._active = True
         self._hold = None
         self._hold_reason = ""
+
+    def attach(self, game_id: str, process=None, client=None) -> None:
+        """接上桥与游戏：记下持有物，注册事件回调后开始推进。"""
+        self._game_id = game_id
+        self._process = process
+        self._client = client
+        if client is not None:
+            client.on_event = self.on_bridge_event
+        self.start()
 
     def set_hold(self, hold: Hold | None, reason: str = "") -> None:
         """置停牌；`DEAD` 与 `DISCONNECTED` 不会被可解除档覆盖。"""
@@ -275,6 +287,34 @@ class GameSession:
             return
         self._run = None
         self.set_hold(Hold.FAILED, "调用失败")
+
+    def on_bridge_event(self, name: str, payload: dict) -> None:
+        """桥推送的事件入口，可能在 WS 读线程被调用。
+
+        先经 `dispatch` 回到主线程再入队，内核字段因此只在一条线程上被读写。
+        """
+        self._dispatch(lambda: self._accept_bridge_event(name, payload))
+
+    def _accept_bridge_event(self, name: str, payload: dict) -> None:
+        if not self._active:
+            return
+        if name == "ready":
+            return
+        if name == "disconnected":
+            self.set_hold(Hold.DISCONNECTED, "断线重连中")
+            return
+        if name == "spawn":
+            if self._hold is Hold.DISCONNECTED:
+                self.set_hold(None)
+            return
+        text = payload.get("headline") or payload.get("text") or name
+        urgent = bool(payload.get("urgent"))
+        try:
+            self.push(name, str(text), urgent=urgent)
+        except KeyError:
+            logger.warning(f"[GameSession] 未登记的游戏事件被丢弃：{name}")
+            return
+        self.pump()
 
     def has_work(self) -> bool:
         """队列里还有可取的东西吗；宿主据此决定是否值得再唤醒。"""

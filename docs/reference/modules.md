@@ -55,6 +55,7 @@
 | `pet/brain/reasoning.py` | 推理强度的中性档位：取值域、端点预设与归一化。 | `normalize()` `parse_efforts()` `preset_efforts()` `effective_efforts()` |
 | `pet/brain/repair.py` | 格式修复重试：缺少必填字段时改写 messages 再跑一次。 | `action_bounds()` `action_requirement()` `missing_required()` `retry_if_incomplete()` `repair_messages()` |
 | `pet/brain/summary.py` | 摘要流水线的执行端：把上下文淘汰产生的待摘要条目压成一句写回上下文。 | `SummaryHooks` `flush_summaries()` `summarize_with_llm()` |
+| `pet/brain/tool_batch.py` | 工具批执行：派发、执行、记账与渲染。 | `BatchResult` `failure_hint()` `is_serial()` `execute_tool_batch()` `tool_brief()` |
 | `pet/brain/tool_channel.py` | 工具通道选择：默认 native，端点明确拒绝时逐档降级并缓存结果。 | `ToolChannelState` `default_state()` `is_tool_rejection()` `next_channel()` `replay_args_mode()` `override_for()` |
 | `pet/brain/tool_loop.py` | 工具轮次：执行 LLM 请求的工具并循环，直到模型不再请求工具。 | `ToolSession` `run_tool_loop()` |
 | `pet/brain/win_detector.py` | Win32 窗口枚举 | `is_window_alive()` `get_window_rect()` `is_window_occluded()` `get_visible_windows()` |
@@ -87,10 +88,12 @@
 | `pet/playtogether/__init__.py` | 实时陪玩运行时。 | `get_game_session()` `reset_game_session()` |
 | `pet/playtogether/context.py` | 上下文隔离：会话切换、投影配额与启动恢复。 | `game_budget()` `enter_session()` `leave_session()` `recover_on_startup()` `flatten_events()` `write_summary()` |
 | `pet/playtogether/game_bridge.py` | WS 控制桥客户端：子进程拉起、握手、能力发现与事件分发。 | `BridgeError` `tool_timeout_for()` `bridge_dir()` `parse_ready_line()` `GameBridgeProcess` `GameBridgeClient` |
+| `pet/playtogether/games.py` | 会话发起与收场：开关检查、桥拉起、适配器装配。 | `GameStartError` `adapter_for()` `load_game_settings()` `check_can_start()` `bridge_directory()` `start_game()` |
 | `pet/playtogether/host.py` | Qt 边界：定时器、线程派发与会话持有。 | `GameSessionHost` |
 | `pet/playtogether/inbox.py` | 输入队列：条目、熟度与取件。 | `Entry` `Ripeness` `clamp_level()` `longest_wait_s()` `Inbox` |
-| `pet/playtogether/minecraft/__init__.py` | Minecraft 子包：工具、命令与本游戏输入类型的登记。阶段 11 实现。 |  |
+| `pet/playtogether/minecraft/__init__.py` | Minecraft 子包：工具载体、start/stop 方法、终端命令与本游戏输入类型的登记。 | `register()` |
 | `pet/playtogether/minecraft/core.py` | Minecraft 适配器：`observe` / `next_delay` / `terminal`。阶段 10 实现。 |  |
+| `pet/playtogether/op_tools.py` | 能力发现：把桥上报的 op 清单转成工具方法。 | `op_args_schema()` `register_ops()` `clear_ops()` |
 | `pet/playtogether/output.py` | 游戏会话的输出规范：`GameSessionOutput` 与行标签解析。 | `GameSessionOutput` `parse()` |
 | `pet/playtogether/prompts.py` | 游戏会话的系统提示：身份段、模式段与输出规范段。 | `build_system_prompt()` |
 | `pet/playtogether/session.py` | 会话内核：`Run`、`Hold`、单推进点 `pump()`。 | `Phase` `Run` `Hold` `GameSession` |
@@ -208,4 +211,4 @@
 | `pet/voice/voice_session.py` | 语音会话编排：麦克风采集 → 讯飞识别 | `VoiceSession` |
 | `pet/voice/xunfei_stt.py` | 讯飞语音听写 (iat) WebSocket API 封装 | `XunfeiSTT` |
 
-共 200 个模块。
+共 203 个模块。

@@ -39,9 +39,9 @@ class TestDeliveryDeclarations:
 
 class TestSystemTypes:
     def test_system_package_registers_four_generic_types(self):
-        assert set(input_types()) >= {"query", "end", "tick", "task_done"}
-        owners = {item.owner for item in input_types().values()}
-        assert owners == {"playtogether"}
+        system_types = {name: item for name, item in input_types().items()
+                        if item.owner == "playtogether"}
+        assert set(system_types) == {"query", "end", "tick", "task_done"}
 
     def test_every_type_maps_within_event_whitelist(self):
         for item in input_types().values():
