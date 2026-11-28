@@ -93,6 +93,7 @@
 | `pet/playtogether/inbox.py` | 输入队列：条目、熟度与取件。 | `Entry` `Ripeness` `clamp_level()` `longest_wait_s()` `Inbox` |
 | `pet/playtogether/minecraft/__init__.py` | Minecraft 子包：工具载体、start/stop 方法、终端命令与本游戏输入类型的登记。 | `register()` |
 | `pet/playtogether/minecraft/core.py` | Minecraft 适配器：观察字段、节奏与收场判定。 | `observe()` `scene_text()` `next_delay()` `terminal()` |
+| `pet/playtogether/minecraft/panel.py` | Minecraft 面板：连接设置、运行参数、状态显示与开始结束。 | `config_path()` `example_path()` `load_game_config()` `save_game_config()` `MinecraftPanel` |
 | `pet/playtogether/op_tools.py` | 能力发现：把桥上报的 op 清单转成工具方法。 | `op_args_schema()` `register_ops()` `clear_ops()` |
 | `pet/playtogether/output.py` | 游戏会话的输出规范：`GameSessionOutput` 与行标签解析。 | `GameSessionOutput` `parse()` |
 | `pet/playtogether/prompts.py` | 游戏会话的系统提示：身份段、模式段与输出规范段。 | `build_system_prompt()` |
@@ -212,4 +213,4 @@
 | `pet/voice/voice_session.py` | 语音会话编排：麦克风采集 → 讯飞识别 | `VoiceSession` |
 | `pet/voice/xunfei_stt.py` | 讯飞语音听写 (iat) WebSocket API 封装 | `XunfeiSTT` |
 
-共 204 个模块。
+共 205 个模块。

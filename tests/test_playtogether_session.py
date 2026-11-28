@@ -43,6 +43,7 @@ class Harness:
 
 def harness(**kwargs) -> Harness:
     kwargs.setdefault("min_turn_gap_ms", 0)
+    kwargs.setdefault("level", 2)
     return Harness(**kwargs)
 
 
