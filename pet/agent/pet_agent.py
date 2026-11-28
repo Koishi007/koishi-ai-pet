@@ -18,6 +18,7 @@ from pet.brain.conversation_store import ConversationStore
 from pet.action.registry import default_duration, has_duration
 from pet.tools.registry import TOOL_REGISTRY
 from pet.game.gamebase import GAME
+from pet.playtogether.context import recover_on_startup
 from pet.pulse.vitals import Vitals
 from pet.pulse.mood import Mood
 
@@ -215,6 +216,7 @@ class PetAgent(QObject):
             self._food_tool_was_enabled = False
 
     def start(self):
+        self._recover_game_session()
         self.scheduler.init(
             auto_fast=config.SCHEDULER_AUTO_START_FAST,
             auto_mid=config.SCHEDULER_AUTO_START_MID,
@@ -222,6 +224,19 @@ class PetAgent(QObject):
         )
         if config.SCHEDULER_AUTO_START_MID:
             self.trigger_once(5000)
+
+    def _recover_game_session(self):
+        """上次未正常收场时切回桌面会话，避免从游戏会话重建上下文。
+
+        读取位置只在启动时这一处。
+        """
+        store = self.behavior.events
+        if store is None or not store.available:
+            return
+        try:
+            recover_on_startup(store)
+        except Exception as e:
+            logger.warning(f"[PetAgent] game session recover failed: {e}")
 
     def trigger_once(self, delay_ms: int = 2000, stream: bool = True,
                       screenshot: bool = True):

@@ -140,6 +140,11 @@ class BrainMixin:
         """投影用的工具通道状态：优先取本对象持有的实例，未接时用模块级默认。"""
         return getattr(self, "_channel_state", None) or default_state()
 
+    @property
+    def events(self):
+        """会话事件日志；未初始化时为 None。"""
+        return self._events
+
     def close_events(self):
         """关闭事件日志连接。"""
         if self._events is not None:

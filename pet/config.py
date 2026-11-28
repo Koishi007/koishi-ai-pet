@@ -167,6 +167,9 @@ _KEY_META = {
     "PLAY_INBOX_CAP":            {"type": "int",      "default": 200,           "category": "behavior", "needs_restart": False, "hidden": True,  "description": "会话输入队列上限条数，超出按捎带条目优先丢弃"},
     "PLAY_INITIATIVE":           {"type": "int",      "default": 2,             "category": "behavior", "needs_restart": False, "hidden": True,  "description": "陪玩主动性档位 1~10，攒批条数等于档位，最长等待按 60000*level²/3 毫秒", "minimum": 1, "maximum": 10},
     "PLAY_MIN_TURN_GAP_MS":      {"type": "int",      "default": 3000,          "category": "behavior", "needs_restart": False, "hidden": True,  "description": "两次模型调用的最短间隔(毫秒)"},
+    "PLAY_CONTEXT_ENTRIES":      {"type": "int",      "default": 200,           "category": "behavior", "needs_restart": False, "hidden": True,  "description": "会话投影的对话条目上限"},
+    "PLAY_CONTEXT_TOKENS":       {"type": "int",      "default": 32768,         "category": "behavior", "needs_restart": False, "hidden": True,  "description": "会话投影的 token 预算，要求模型窗口至少 64K"},
+    "PLAY_CONTEXT_GROUPS":       {"type": "int",      "default": 40,            "category": "behavior", "needs_restart": False, "hidden": True,  "description": "会话投影的工具组配额，不按条目数派生以免低估 token"},
 }
 
 

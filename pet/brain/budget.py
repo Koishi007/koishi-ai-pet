@@ -9,6 +9,7 @@ _MODES: dict[str, tuple[int, int]] = {
     "analyze": (2048, 4096),
     "autonomous": (2048, 4096),
     "summary": (512, 512),
+    "playtogether": (2048, 4096),
 }
 
 # 首轮带工具时追加：文件正文、笔记全文都写在 tool arguments 里
