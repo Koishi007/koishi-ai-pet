@@ -840,6 +840,24 @@ class PetAgent(QObject):
         return any(thread is not None and thread.isRunning()
                    for thread, _worker in self._retired)
 
+    def apply_speech_and_emotion(self, speech, speech_parts=None,
+                                 speech_streamed: bool = False, emotion: str = "") -> None:
+        """播放台词并发射表情，同时记一笔对话历史。
+
+        只接受输出内容本身：不读状态机、不读线程状态，因此桌面路径与游戏会话可以共用。
+        """
+        if speech:
+            if not speech_streamed:
+                parts = speech_parts if speech_parts else [speech]
+                for part in parts:
+                    self.speak_requested.emit(part, 5000)
+            try:
+                self.conversation_store.add("pet", speech)
+            except Exception:
+                pass
+        if emotion:
+            self.emotion_requested.emit(emotion, 3000)
+
     def _on_brain_result(self, result):
         self._stop_loading()
         ts = datetime.now().strftime("%H:%M:%S")
@@ -853,28 +871,15 @@ class PetAgent(QObject):
             # 只有模型响应进历史：结构化字段供投影，原文留审计
             if result.raw:
                 self.behavior.add_assistant_turn(result.assistant_fields(), result.raw)
-            if result.speech:
-                if not result.speech_streamed:
-                    parts = result.speech_parts if result.speech_parts else [result.speech]
-                    for part in parts:
-                        self.speak_requested.emit(part, 5000)
-                try:
-                    self.conversation_store.add("pet", result.speech)
-                except Exception:
-                    pass
+            self.apply_speech_and_emotion(
+                result.speech, result.speech_parts, result.speech_streamed, result.emotion or "")
             if result.actions:
                 self.action_batch_started.emit()
             for step in result.actions:
                 self._emit_action(step.name, step.args, step.kwargs)
-            if result.emotion:
-                self.emotion_requested.emit(result.emotion, 3000)
         elif isinstance(result, str):
             logger.info(f"[{ts}] [PetAgent] ← \"{result[:60]}\"")
-            self.speak_requested.emit(result, 5000)
-            try:
-                self.conversation_store.add("pet", result)
-            except Exception:
-                pass
+            self.apply_speech_and_emotion(result)
 
         if hasattr(result, 'memory_line') and result.memory_line:
             # 保存含 embedding 网络调用，放后台线程避免阻塞主线程 UI

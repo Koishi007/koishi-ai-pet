@@ -141,7 +141,7 @@
 | `MOOD_JOY_BASELINE` | float | 50.0 | 是 |  | 愉悦度回归基线，长期不互动会缓慢回落到此值 |
 | `MOOD_JOY_DECAY_PER_TICK` | float | 2.0 | 是 |  | 愉悦度每 tick 回归速率(点/600秒) |
 | `PLAY_INBOX_CAP` | int | 200 | 是 |  | 会话输入队列上限条数，超出按捎带条目优先丢弃 |
-| `PLAY_INITIATIVE` | int | 2 |  |  | 陪玩主动性档位 1~10，攒批条数等于档位，最长等待按 60000*level²/3 毫秒（≥1, ≤10） |
+| `PLAY_INITIATIVE` | int | 2 | 是 |  | 陪玩主动性档位 1~10，攒批条数等于档位，最长等待按 60000*level²/3 毫秒（≥1, ≤10） |
 | `PLAY_MIN_TURN_GAP_MS` | int | 3000 | 是 |  | 两次模型调用的最短间隔(毫秒) |
 | `RECENT_EVENT_WINDOW_S` | int | 900 | 是 |  | 「最近发生了什么」事件保鲜窗口(秒)，超过后不再注入 |
 | `SCHEDULER_AUTO_START_FAST` | bool | true | 是 |  | 自动启动 fast_tick |

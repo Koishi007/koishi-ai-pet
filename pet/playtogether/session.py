@@ -53,10 +53,12 @@ class GameSession:
     """
 
     def __init__(self, dispatch=None, schedule=None, inbox=None, level=None,
-                 min_turn_gap_ms=None, now=None):
+                 min_turn_gap_ms=None, now=None, speak=None, show_emotion=None):
         self._dispatch = dispatch or (lambda fn: fn())
         self._schedule = schedule or (lambda delay, fn: None)
         self._now = now or time.monotonic
+        self._speak = speak or (lambda text: None)
+        self._show_emotion = show_emotion or (lambda name: None)
         self._inbox = inbox if inbox is not None else Inbox(cap=config.PLAY_INBOX_CAP)
         self._level = config.PLAY_INITIATIVE if level is None else level
         self._min_turn_gap_ms = (
@@ -224,6 +226,21 @@ class GameSession:
     def call_model(self, run_id: int, entries: list, note: str | None) -> None:
         """把取到的条目交给模型。阶段 3 之后接入网关，此处只结算。"""
         self._settle_run(run_id)
+
+    def apply_output(self, output) -> None:
+        """落地一次游戏会话输出：台词与表情。
+
+        台词不走 `TOOL_CTX.speech`：那里无条件发信号，拦不住迟到的台词。
+        这里在发出前查会话是否仍在运行。
+        """
+        if not self._active:
+            return
+        speech = getattr(output, "speech", None)
+        if speech:
+            self._speak(speech)
+        emotion = getattr(output, "emotion", None)
+        if emotion:
+            self._show_emotion(emotion)
 
     def _settle_run(self, run_id: int) -> None:
         """一轮结束：清 run，并按需补一次间隔唤醒。"""
