@@ -92,7 +92,7 @@
 | `pet/playtogether/host.py` | Qt 边界：定时器、线程派发与会话持有。 | `GameSessionHost` |
 | `pet/playtogether/inbox.py` | 输入队列：条目、熟度与取件。 | `Entry` `Ripeness` `clamp_level()` `longest_wait_s()` `Inbox` |
 | `pet/playtogether/minecraft/__init__.py` | Minecraft 子包：工具载体、start/stop 方法、终端命令与本游戏输入类型的登记。 | `register()` |
-| `pet/playtogether/minecraft/core.py` | Minecraft 适配器：`observe` / `next_delay` / `terminal`。阶段 10 实现。 |  |
+| `pet/playtogether/minecraft/core.py` | Minecraft 适配器：观察字段、节奏与收场判定。 | `observe()` `scene_text()` `next_delay()` `terminal()` |
 | `pet/playtogether/op_tools.py` | 能力发现：把桥上报的 op 清单转成工具方法。 | `op_args_schema()` `register_ops()` `clear_ops()` |
 | `pet/playtogether/output.py` | 游戏会话的输出规范：`GameSessionOutput` 与行标签解析。 | `GameSessionOutput` `parse()` |
 | `pet/playtogether/prompts.py` | 游戏会话的系统提示：身份段、模式段与输出规范段。 | `build_system_prompt()` |
