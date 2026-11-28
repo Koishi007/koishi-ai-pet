@@ -12,6 +12,9 @@
     "node": ">=18"
   },
   "dependencies": {
+    "mineflayer": "^4.39.0",
+    "mineflayer-pathfinder": "^2.4.5",
+    "vec3": "^0.2.0",
     "ws": "^8.18.0"
   }
 }
