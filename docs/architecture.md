@@ -76,7 +76,8 @@ flowchart TB
 | 调度器 fast（默认 1s） | 看门狗、生理 tick、待机动画、粒子 | `pet/agent/scheduler.py`、`pet/agent/scheduled_tasks.py` |
 | 调度器 mid（默认 300s） | 自主决策触发 | 同上 |
 | 调度器 slow（默认 600s） | 数值落库、数值衰减、记忆维护、对话清理 | 同上 |
-| daemon 线程 | 记忆写入、摘要生成、单个工具执行、语音识别、定时提醒取 @ | `pet/brain/memory*.py`、`pet/tools/executor.py`、`pet/tools/bilibili/schedule.py`、`pet/voice/` |
+| 实时陪玩会话（会话存活期间） | 游戏输入队列推进、熟度判定、`run`/`hold` 迁移；只在 GUI 主线程执行 | `pet/playtogether/session.py`、`pet/playtogether/host.py` |
+| daemon 线程 | 记忆写入、摘要生成、单个工具执行、语音识别、定时提醒取 @、游戏会话结束摘要 | `pet/brain/memory*.py`、`pet/tools/executor.py`、`pet/tools/bilibili/schedule.py`、`pet/voice/`、`pet/playtogether/context.py` |
 
 要点：
 
@@ -88,6 +89,7 @@ flowchart TB
 - **数值只在主线程改**：`vitals`/`mood` 的修改与落库都发生在主线程（定时器回调或 `_on_brain_result`），
   脑线程只回传 delta。
 - **取消靠协作**：脑线程不会被杀掉，靠调用令牌 `_call_token` 让旧管线在下一个轮询点自行退出；令牌在派发时固定，中断与新调用都作废旧令牌，旧管线的流式分片与结果回调随之丢弃。
+- **实时陪玩独占主线程**：`pet/playtogether/session.py` 的 `pump()` 只在 GUI 主线程执行，`_pumping`、`_again`、`run`、`hold` 都是无锁字段，跨线程访问即数据竞争。桥的 WS 回调、模型与工具回调一律经 `host.py` 注入的 `dispatch` 回到主线程再入队；模型调用与工具执行本身在后台跑，但它们只回传结果，不改内核状态。会话期间 `Scheduler` 的 `mid` 自主决策让位，看门狗不接管。
 
 ## 3. 启动与退出
 
@@ -228,6 +230,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 | `pet/ui/` | 界面层：宠物窗口、各类气泡、表情、粒子、拖拽惯性钟摆、贴边几何、设置/调试/记忆面板、托盘、终端窗口与命令确认卡片 | `pet_window.py`、`particle.py`、`swing.py`、`edge_dock.py`、`settings_window.py`、`terminal_window.py`、`confirm_card.py` |
 | `pet/food/` | 觅食：需求驱动的地面食物生成与食用 | `food.py` |
 | `pet/game/` | 小游戏：猜数字、猜拳、井字棋、二十问、猜高低 | `gamebase.py` 与各游戏 |
+| `pet/playtogether/` | 实时陪玩：输入队列与投递档、熟度判定、`run`/`hold` 推进、上下文切换与摘要写回、WS 控制桥客户端、具体游戏的观察与节奏；内核与 `games/` 不依赖 Qt，Qt 只在 `host.py` 与 `panel.py` | `session.py`、`inbox.py`、`types.py`、`game_bridge.py`、`host.py`、`games/minecraft.py` |
 | `pet/voice/` | 语音输入：热键、麦克风采集、讯飞听写 | `voice_session.py` |
 | `assets/` | 素材：每个动作一个目录（`<name>.json` + 帧 webp） | `assets/actions/` |
 | `tests/` | pytest 用例（CI 在 ubuntu + windows 上跑） | 见 `CONTRIBUTING.md`；结构红线见 [test_architecture_contracts.py](../tests/test_architecture_contracts.py) |
@@ -314,7 +317,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
     模块级只允许常量、类型、函数/类定义与注册表登记；实例化对象、开文件或数据库、连网、起线程
     都要推迟到首次使用。
 13. **依赖方向只有一条硬红线**：`ui` / `agent` 是上层，其余包（`brain` / `action` / `pulse` / `tools` /
-    `food` / `game` / `voice`）一律不得顶层 import 它们；要驱动上层（让桌宠说话、记一笔、弹面板）
+    `food` / `game` / `voice` / `playtogether`）一律不得顶层 import 它们；要驱动上层（让桌宠说话、记一笔、弹面板）
     用 `TOOL_CTX` 或注入回调，实现由 `pet/app.py` 的 `main()` 装配。
     下层之间有既有的双向依赖（`brain` ↔ `action`、`brain` ↔ `tools`），新增时只要不把上面这条红线
     反向、不制造新的环（见 §14）即可。
@@ -332,6 +335,11 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 18. **工具包之外不写死工具**：`pet/app.py` 等工具包之外的模块不得 import 具体工具包（`pet/tools/<name>/`），
     工具的界面与专属接线通过 `registry.add_*`（`add_menu_action` / `add_file_action` /
     `add_command`）登记后由装配层通用消费；删除整个工具目录不得影响启动。
+19. **重依赖按导入链隔离**：`ARCH005` 的重依赖判定沿导入链传递（`drags_heavy`），一个模块只要
+    导入链能走到 Qt 就算重模块。因此包里带 Qt 的文件要和纯逻辑文件彻底分开：`pet/playtogether/` 的
+    `host.py`、`panel.py` 顶层导入 Qt，其余模块（`session.py`、`inbox.py`、`types.py`、`output.py`、
+    `context.py`、`game_bridge.py`、`games/*`）一律不导入它们，也不被它们反向依赖；
+    两者只通过构造函数注入的 `dispatch` / `schedule` 回调协作，`__init__.py` 用惰性导出避免连带加载。
 
 ### ARCH 规则清单
 

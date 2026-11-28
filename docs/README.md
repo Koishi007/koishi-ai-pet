@@ -59,6 +59,8 @@
 | [specs/2026-11-20-ui-style-refactor-design.md](specs/2026-11-20-ui-style-refactor-design.md) | 设计文档 | 手写 | 手绘风 UI 样式改造：令牌分层、QSS 表达边界、28 个文件的内联样式收敛、工具样式自包含约定 | 动手前写，落地后补齐结论 |
 | [specs/2026-11-23-llm-provider-abstraction-design.md](specs/2026-11-23-llm-provider-abstraction-design.md) | 设计文档 | 手写 | 模型供应商抽象：中性消息与错误类型、provider 协议与工厂、OpenAI 与 Gemini 的编码映射、配置面与界面派生 | 改供应商边界或新增通道时对照 |
 | [specs/2026-11-25-reasoning-effort-design.md](specs/2026-11-25-reasoning-effort-design.md) | 设计文档 | 手写 | 通用推理强度：中性档位词表、模型预设与端点清单、通道协议值映射、逐字段降级阶梯、界面派生 | 改推理强度或新增通道的档位时对照 |
+| [specs/2026-11-28-game-session-runtime-design.md](specs/2026-11-28-game-session-runtime-design.md) | 设计文档 | 手写 | 实时陪玩运行时：`pet/playtogether/` 独立成包的分层理由、单队列投递档与熟度、单推进点 pump、run 与 hold、动作异步回流、自建 WS 控制桥、上下文按 session 隔离、Qt 按导入链隔离 | 接入游戏或调整唤醒节奏时对照 |
+| [specs/2026-11-28-gamesession-implementation-plan.md](specs/2026-11-28-gamesession-implementation-plan.md) | 实施计划 | 手写 | 13 个阶段的拆解：四项架构约束、每阶段的步骤与验收命令、阶段依赖图、通用提交流程 | 执行时逐项勾选 |
 | [../CHANGELOG.md](../CHANGELOG.md) | 事实参考 | 生成 | 按版本分组的变更记录 | `python scripts/gen_changelog.py` |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | 操作指南 | 手写 | 开发流程、测试、提交与 PR 规范 | 流程变化时人工更新 |
 
