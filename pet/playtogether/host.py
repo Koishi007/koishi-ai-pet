@@ -1,10 +1,10 @@
 """Qt 边界：定时器、线程派发与会话持有。
 
-本模块顶层不导入 Qt，`ARCH005` 的放行名单里没有它。`QObject` / `QTimer` 由
-`pet/app.py` 装配时经 `qt` 参数注入，装配处才碰 Qt。
+本模块顶层不导入 Qt：`ARCH005` 的放行名单只有 `pet/ui/`、`pet/app.py` 与 `<game>/panel.py`。
+`QObject` / `QTimer` / `Signal` 由 `pet/app.py` 装配时经 `qt` 参数注入。
 
-`GameSession` 自身不含 Qt，`pump()` 只在主线程执行这一约束由本模块保证：
-异步回调经 `dispatch` 排队回到主线程，定时推进经 QTimer。
+`pump()` 只在主线程执行这一约束由本模块保证：异步回调经 `dispatch` 排队回主线程，
+定时推进经 QTimer。
 """
 
 import logging

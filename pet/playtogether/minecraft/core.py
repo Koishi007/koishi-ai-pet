@@ -1,7 +1,6 @@
 """Minecraft 适配器：观察字段、节奏与收场判定。
 
-只回答游戏语义，不描述界面：面板读写哪些配置由 `panel.py` 自己决定。
-本模块零 Qt。
+只回答游戏语义，不描述界面：面板读写哪些配置由 `panel.py` 自己决定。本模块零 Qt。
 """
 
 import logging
@@ -20,7 +19,7 @@ OBSERVE_FAIL_LIMIT = 3
 def observe(client) -> dict:
     """读桥的状态缓存，返回 {headline, body, data}。
 
-    不阻塞：桥的 `state` op 读的是它自己维护的缓存，不产生游戏网络往返。
+    `state` op 读桥自己维护的缓存，不产生游戏网络往返。
     """
     try:
         data = client.call("state", {})

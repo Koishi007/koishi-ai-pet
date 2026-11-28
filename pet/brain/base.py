@@ -155,7 +155,7 @@ class BrainMixin:
         """slow_tick：清理过期 artifact、折叠事件日志并复查未闭合组。
 
         陪玩期间跳过折叠：`compact()` 的 session_id 缺省取 `current_session_id()`，
-        那时指向正在进行的游戏会话，折叠会把它的前缀变成快照，上下文突然断层。
+        那时指向正在进行的游戏会话。
         """
         if self._events is None or not self._events.available:
             return

@@ -1,7 +1,7 @@
 """工具批执行：派发、执行、记账与渲染。
 
-桌面决策的外层循环与游戏会话的外层循环语义不同，但内层这一批完全一样：
-两者都调用 `execute_tool_batch`，各自写自己的外层循环。不产生任何面向模型的话。
+桌面决策与游戏会话的外层循环语义不同，内层这一批相同：两者都调 `execute_tool_batch`，
+各自写自己的外层循环。本模块不产生任何面向模型的话。
 """
 
 import concurrent.futures
@@ -32,7 +32,6 @@ DEFAULT_FAILURE_HINT = "根据错误信息调整后重试。"
 
 class BatchResult:
     """一条工具调用的执行结果，供外层循环拼消息与记账。"""
-
     def __init__(self, index, call, result, text, aside):
         self.index = index
         self.call = call

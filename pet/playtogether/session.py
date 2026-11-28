@@ -96,7 +96,7 @@ class GameSession:
         return self._active
 
     def start(self) -> None:
-        """建立会话：此后队列可推进。阶段 5 补会话切换与桥拉起。"""
+        """建立会话：此后队列可推进。"""
         self._active = True
         self._hold = None
         self._hold_reason = ""
@@ -206,7 +206,7 @@ class GameSession:
             self.end(reason="user")
 
     def end(self, reason: str = "") -> None:
-        """结束会话：先让界面恢复，再补记录（§5.4 四步）。
+        """结束会话：先让界面恢复，再补记录。
 
         第 1、2 步在主线程：作废在飞调用、清队列。第 3、4 步交给注入的
         `finish(reason)`，它负责切回桌面会话并在后台生成摘要。
@@ -246,7 +246,7 @@ class GameSession:
         self.call_model(run_id, entries, note)
 
     def call_model(self, run_id: int, entries: list, note: str | None) -> None:
-        """把取到的条目交给模型。阶段 3 之后接入网关，此处只结算。"""
+        """把取到的条目交给模型。"""
         self._settle_run(run_id)
 
     def apply_output(self, output) -> None:

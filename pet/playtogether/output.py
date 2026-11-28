@@ -1,7 +1,7 @@
 """游戏会话的输出规范：`GameSessionOutput` 与行标签解析。
 
-与桌面规范的差别只在字段集：游戏会话不定义 `Action`、`Mood`、`Vitals`、`Memory`，
-新增 `Goal`。解析器独立实现，不读 `parsing._TAGS`（那套绑 `ACTION_NAMES` 校验）。
+与桌面规范的差别只在字段集：不定义 `Action`、`Mood`、`Vitals`、`Memory`，新增 `Goal`。
+解析器独立实现，不读 `parsing._TAGS`，那套绑的是 `ACTION_NAMES` 校验。
 """
 
 import re

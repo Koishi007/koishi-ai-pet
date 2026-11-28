@@ -12,7 +12,7 @@ from pet.tools.registry import TOOL_REGISTRY
 
 logger = logging.getLogger(__name__)
 
-# op 统一映射成三字段，与 §7.4 的输出契约一致
+# op 统一映射成三字段
 OP_OUTPUT_SCHEMA = {
     "type": "object",
     "required": ["headline"],
@@ -91,10 +91,7 @@ def register_ops(client, tool_name: str, ops: list) -> list[str]:
 
 
 def clear_ops(tool_name: str, keep: tuple[str, ...] = ()) -> None:
-    """清掉动态注册的 op 方法，保留命令载体。
-
-    会话结束后调用，避免桌面场景的 `to_tool_specs` 里出现游戏动作。
-    """
+    """清掉动态注册的 op 方法，保留命令载体。"""
     tool = TOOL_REGISTRY.get_tool(tool_name)
     if tool is None:
         return

@@ -1,8 +1,7 @@
-"""游戏会话的系统提示：身份段、模式段与输出规范段。
+"""游戏会话的系统提示：身份段、模式段、人格段与输出规范段。
 
-身份段不复用 `build_system_prompt`：它的身份描述把角色固定为「生活在电脑桌面上」。
-这里另写身份段落，人格与称谓取自同一批配置，保证会话里与桌面上是同一个角色。
-说话规则同样取自 `PET_PERSONALITY` 与 `PET_PERSONALITY_EXAMPLES`，只是说明对象换成游戏场面。
+身份描述另写，不复用桌面的 `build_system_prompt`：后者把角色限定为生活在电脑桌面上。
+人格与说话规则取自 `PET_PERSONALITY` 与 `PET_PERSONALITY_EXAMPLES`，与桌面同源。
 """
 
 from pet.config import config
@@ -56,7 +55,7 @@ def build_system_prompt(game_name: str) -> str:
 
 
 def _mode_block(game_name: str) -> str:
-    """模式切换写成静态事实：会话期间不变，因此不会随时间失效。"""
+    """模式切换写成静态事实：会话期间不变，不需要防裁剪机制。"""
     return (
         f"[当前模式]\n陪玩中：{game_name}。"
         "桌面上的身体暂停活动，帧动画与桌面动作都不生效，"

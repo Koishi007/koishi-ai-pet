@@ -1,7 +1,7 @@
 """输入类型表：投递档、登记机制与跨游戏通用的输入类型。
 
-队列与循环只读登记里的声明，不按档名判断。游戏专属事件由各自子包在自己的
-`register()` 里登记，系统包只放跨游戏通用的四种。
+队列与循环只读登记里的声明，不按档名判断。游戏专属事件由各自子包的
+`register()` 登记，本模块只放跨游戏通用的四种。
 """
 
 from dataclasses import dataclass
@@ -43,7 +43,7 @@ class Delivery(Enum):
 class InputType:
     """一条类型登记的完整声明。
 
-    `always_urgent` 为真表示恒急，不看发送方；否则急与否由 `Inbox.push(urgent=...)` 决定。
+    `always_urgent` 为真表示恒急，不看发送方；否则由 `Inbox.push(urgent=...)` 决定。
     `cleared_by_interrupt` 为真表示切断时连队列里的同类条目一起清掉。
     `from_owner` 为真表示是玩家的话语，落库映射为 `user_msg`，否则映射为 `system_note`。
     `meta` 为真表示不落库。

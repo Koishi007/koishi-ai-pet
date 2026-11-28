@@ -88,7 +88,7 @@
 | `pet/playtogether/__init__.py` | 实时陪玩运行时。 | `get_game_session()` `reset_game_session()` |
 | `pet/playtogether/context.py` | 上下文隔离：会话切换、投影配额与启动恢复。 | `game_budget()` `enter_session()` `leave_session()` `recover_on_startup()` `flatten_events()` `write_summary()` |
 | `pet/playtogether/game_bridge.py` | WS 控制桥客户端：子进程拉起、握手、能力发现与事件分发。 | `BridgeError` `tool_timeout_for()` `bridge_dir()` `parse_ready_line()` `GameBridgeProcess` `GameBridgeClient` |
-| `pet/playtogether/games.py` | 会话发起与收场：开关检查、桥拉起、适配器装配。 | `GameStartError` `adapter_for()` `load_game_settings()` `check_can_start()` `bridge_directory()` `start_game()` |
+| `pet/playtogether/games.py` | 会话发起与收场：开关检查、桥拉起、适配器装配。 | `GameStartError` `load_game_settings()` `check_can_start()` `bridge_directory()` `start_game()` `stop_game()` |
 | `pet/playtogether/host.py` | Qt 边界：定时器、线程派发与会话持有。 | `GameSessionHost` |
 | `pet/playtogether/inbox.py` | 输入队列：条目、熟度与取件。 | `Entry` `Ripeness` `clamp_level()` `longest_wait_s()` `Inbox` |
 | `pet/playtogether/minecraft/__init__.py` | Minecraft 子包：工具载体、start/stop 方法、终端命令与本游戏输入类型的登记。 | `register()` |
@@ -96,7 +96,7 @@
 | `pet/playtogether/minecraft/panel.py` | Minecraft 面板：连接设置、运行参数、状态显示与开始结束。 | `config_path()` `example_path()` `load_game_config()` `save_game_config()` `MinecraftPanel` |
 | `pet/playtogether/op_tools.py` | 能力发现：把桥上报的 op 清单转成工具方法。 | `op_args_schema()` `register_ops()` `clear_ops()` |
 | `pet/playtogether/output.py` | 游戏会话的输出规范：`GameSessionOutput` 与行标签解析。 | `GameSessionOutput` `parse()` |
-| `pet/playtogether/prompts.py` | 游戏会话的系统提示：身份段、模式段与输出规范段。 | `build_system_prompt()` |
+| `pet/playtogether/prompts.py` | 游戏会话的系统提示：身份段、模式段、人格段与输出规范段。 | `build_system_prompt()` |
 | `pet/playtogether/session.py` | 会话内核：`Run`、`Hold`、单推进点 `pump()`。 | `Phase` `Run` `Hold` `GameSession` |
 | `pet/playtogether/types.py` | 输入类型表：投递档、登记机制与跨游戏通用的输入类型。 | `Joins` `validate_delivery()` `Delivery` `InputType` `register()` `lookup()` |
 | `pet/playtogether/yield_to.py` | 让位判定：会话期间哪些桌面机制不参与。 | `game_active()` |

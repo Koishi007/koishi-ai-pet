@@ -24,7 +24,7 @@ def game_budget() -> Budget:
     """游戏会话的投影配额。
 
     `max_groups` 显式传值：`_Item.text()` 对工具组只返回 aside 文本，不计参数与结果，
-    按 `0.4` 派生会低估 token，可能直接触发供应商 400。
+    按比例派生会低估 token，可能触发供应商 400。
     """
     max_entries = config.PLAY_CONTEXT_ENTRIES
     return Budget(
@@ -58,7 +58,7 @@ def leave_session(store) -> str:
 def recover_on_startup(store) -> str | None:
     """启动恢复：上次未正常收场时切回桌面会话。
 
-    只有 `ACTIVE_KEY` 非空才说明上个进程停在游戏会话里。返回切回的会话 id，
+    `ACTIVE_KEY` 非空说明上个进程停在游戏会话里。返回切回的会话 id，
     没有需要恢复的则返回 None。
     """
     active = store.meta_get(ACTIVE_KEY)
@@ -142,8 +142,8 @@ def summary_messages(transcript: str) -> list:
 class SessionFinisher:
     """结束会话的编排：主线程释放，后台补摘要。
 
-    `end` 由 `pump()` 在主线程执行，同步调模型会冻结界面，因此摘要放在
-    `run_in_background` 里跑，且失败不影响收场。
+    `end` 在主线程执行，同步调模型会冻结界面，因此摘要经 `run_in_background`
+    派到后台，失败不影响收场。
     """
 
     def __init__(self, store, gateway, run_in_background, close_bridge=None,
@@ -163,7 +163,7 @@ class SessionFinisher:
         self._started_at = self._clock()
 
     def finish(self, reason: str = "") -> None:
-        """第 2 步起：关桥、切回桌面会话、把摘要派到后台。"""
+        """关桥、切回桌面会话，把摘要派到后台。"""
         game_id = self._game_id
         self._game_id = ""
         self._close_bridge()
@@ -178,7 +178,7 @@ class SessionFinisher:
         return (self._clock() - self._started_at) < self._skip_under_s
 
     def _write_summary(self, game_id: str, desktop_id: str, reason: str) -> None:
-        """第 3、4 步：摊平事件、调模型、写回桌面会话。"""
+        """摊平事件、调模型、写回桌面会话。"""
         try:
             write_summary(self._store, game_id, desktop_id, self._gateway, summary_messages)
         except Exception as e:

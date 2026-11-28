@@ -26,15 +26,6 @@ class GameStartError(Exception):
         self.reason = reason
 
 
-def adapter_for(game_id: str):
-    """取某款游戏的适配器实例；未接入返回 None。"""
-    if game_id == "minecraft":
-        from pet.playtogether.minecraft import core
-
-        return core
-    return None
-
-
 def load_game_settings(game_id: str) -> dict:
     """读子包的私有配置；没有 config.json 时用 example 的默认值。"""
     directory = Path(__file__).resolve().parent / game_id

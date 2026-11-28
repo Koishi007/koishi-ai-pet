@@ -1,7 +1,7 @@
 """Minecraft 面板：连接设置、运行参数、状态显示与开始结束。
 
 面板自己承担发起与操作：自己建控件、自己读写配置、自己发开始与结束请求，
-不向适配器要任何表单描述。适配器只管观察与节奏。
+不向适配器要表单描述。适配器只管观察与节奏。
 
 `ARCH005` 按路径形状放行本文件：四段且末段为 `panel.py`。
 """
@@ -22,9 +22,6 @@ logger = logging.getLogger(__name__)
 
 GAME_ID = "minecraft"
 GAME_TITLE = "Minecraft 陪玩"
-
-# 会话运行期间禁用的设置项：改了要重连才生效
-_CONNECTION_KEYS = ("host", "port", "username", "version", "auth")
 
 
 def config_path() -> Path:

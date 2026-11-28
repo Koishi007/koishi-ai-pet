@@ -231,10 +231,7 @@ class PetAgent(QObject):
             self.trigger_once(5000)
 
     def _recover_game_session(self):
-        """上次未正常收场时切回桌面会话，避免从游戏会话重建上下文。
-
-        读取位置只在启动时这一处。
-        """
+        """上次未正常收场时切回桌面会话，避免从游戏会话重建上下文。"""
         store = self.behavior.events
         if store is None or not store.available:
             return
@@ -414,7 +411,7 @@ class PetAgent(QObject):
         """陪玩期间交互事件的去向。
 
         `request_interact` 是工具侧的主动提醒，转成 `tick` 捎带；
-        `grabbed` / `released` / `window_lost` 描述桌面窗口状态，喂给游戏会话会错乱，忽略。
+        `grabbed` / `released` / `window_lost` 描述桌面窗口状态，游戏期间忽略。
         """
         if hint == "request_interact":
             session = get_game_session()
@@ -506,7 +503,7 @@ class PetAgent(QObject):
         return result
 
     def _trigger_chat(self, **kwargs):
-        """用户对话。陪玩期间改道进会话队列，同时照原样写对话历史。"""
+        """用户对话。陪玩期间改道进会话队列，同时写对话历史。"""
         if playtogether_active():
             message = kwargs.get("message") or ""
             if message:
@@ -907,7 +904,7 @@ class PetAgent(QObject):
                                  speech_streamed: bool = False, emotion: str = "") -> None:
         """播放台词并发射表情，同时记一笔对话历史。
 
-        只接受输出内容本身：不读状态机、不读线程状态，因此桌面路径与游戏会话可以共用。
+        只接收输出内容本身，不读状态机与线程状态，因此桌面路径与游戏会话可以共用。
         """
         if speech:
             if not speech_streamed:

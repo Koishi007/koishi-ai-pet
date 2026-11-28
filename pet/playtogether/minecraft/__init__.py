@@ -1,7 +1,7 @@
 """Minecraft 子包：工具载体、start/stop 方法、终端命令与本游戏输入类型的登记。
 
-`register()` 在装配时调用，不依赖桥连接。桥上报的 op 在 `ready` 之后才动态成为工具方法，
-见 `pet/playtogether/op_tools.py`。
+`register()` 在装配时调用，不依赖桥连接。桥上报的 op 在 `ready` 之后由
+`pet/playtogether/op_tools.py` 动态注册成工具方法。
 """
 
 import logging
@@ -57,7 +57,7 @@ def _register_types() -> None:
 
 
 def _register_tool(registry) -> None:
-    """`meta=True` 让它不进右键工具菜单与 tool_search 管理列表。
+    """`meta=True` 让工具不进右键菜单与 tool_search 管理列表。
 
     游戏会话不是「勾选即启用」的能力，要先连桥、填地址、点开始。
     """

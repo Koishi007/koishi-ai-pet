@@ -1,9 +1,9 @@
 """WS 控制桥客户端：子进程拉起、握手、能力发现与事件分发。
 
-桥由 Python 按需拉起，会话结束即关闭。token 经环境变量传给子进程：命令行会出现在
-进程列表里，本机其他用户可读。
+桥由 Python 按需拉起，会话结束即关闭。token 经环境变量传给子进程，
+不走命令行：命令行会出现在进程列表里。
 
-超时分两层，桥的 `reply` 必须短于工具超时，否则工具先超时、`reply` 到达时已无人接收。
+桥的 `reply` 超时必须短于工具方法超时，否则工具先超时、`reply` 到达时已无人接收。
 """
 
 import asyncio
@@ -73,7 +73,7 @@ def parse_ready_line(line: str) -> dict | None:
 class GameBridgeProcess:
     """拉起桥子进程并读出就绪行。
 
-    stdout 只认带固定前缀的那一行，`npm install` 之类的输出不混进来。
+    stdout 只认带固定前缀的那一行，安装输出不混进来。
     """
 
     def __init__(self, node: str, directory: str, game: str, settings: dict,
@@ -118,10 +118,7 @@ class GameBridgeProcess:
 
     def _read_ready_line(self, timeout_s: float) -> dict | None:
         """阻塞读 stdout 直到就绪行或进程退出。"""
-        import queue as _queue
-        import threading as _threading
-
-        holder: _queue.Queue = _queue.Queue(maxsize=1)
+        holder: queue.Queue = queue.Queue(maxsize=1)
 
         def _pump():
             proc = self._proc
@@ -135,10 +132,10 @@ class GameBridgeProcess:
                     return
             holder.put(None)
 
-        _threading.Thread(target=_pump, daemon=True).start()
+        threading.Thread(target=_pump, daemon=True).start()
         try:
             return holder.get(timeout=timeout_s)
-        except _queue.Empty:
+        except queue.Empty:
             return None
 
     def is_alive(self) -> bool:
