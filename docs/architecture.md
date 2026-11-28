@@ -230,7 +230,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 | `pet/ui/` | 界面层：宠物窗口、各类气泡、表情、粒子、拖拽惯性钟摆、贴边几何、设置/调试/记忆面板、托盘、终端窗口与命令确认卡片 | `pet_window.py`、`particle.py`、`swing.py`、`edge_dock.py`、`settings_window.py`、`terminal_window.py`、`confirm_card.py` |
 | `pet/food/` | 觅食：需求驱动的地面食物生成与食用 | `food.py` |
 | `pet/game/` | 小游戏：猜数字、猜拳、井字棋、二十问、猜高低 | `gamebase.py` 与各游戏 |
-| `pet/playtogether/` | 实时陪玩：输入队列与投递档、熟度判定、`run`/`hold` 推进、上下文切换与摘要写回、WS 控制桥客户端、具体游戏的观察与节奏；内核与 `games/` 不依赖 Qt，Qt 只在 `host.py` 与 `panel.py` | `session.py`、`inbox.py`、`types.py`、`game_bridge.py`、`host.py`、`games/minecraft.py` |
+| `pet/playtogether/` | 实时陪玩：输入队列与投递档、熟度判定、`run`/`hold` 推进、上下文切换与摘要写回、WS 控制桥客户端；每款游戏一个子包，业务零 Qt，Qt 只在 `host.py` 与 `<game>/panel.py` | `session.py`、`inbox.py`、`types.py`、`game_bridge.py`、`host.py`、`minecraft/core.py`、`minecraft/panel.py` |
 | `pet/voice/` | 语音输入：热键、麦克风采集、讯飞听写 | `voice_session.py` |
 | `assets/` | 素材：每个动作一个目录（`<name>.json` + 帧 webp） | `assets/actions/` |
 | `tests/` | pytest 用例（CI 在 ubuntu + windows 上跑） | 见 `CONTRIBUTING.md`；结构红线见 [test_architecture_contracts.py](../tests/test_architecture_contracts.py) |

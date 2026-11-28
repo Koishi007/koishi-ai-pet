@@ -1,0 +1,88 @@
+"""类型表：五档声明推出全部行为，登记机制与落库映射按声明决定。"""
+
+from pet.brain.events import EVENT_TYPES
+from pet.playtogether.types import (
+    Delivery, Joins, clear_on_interrupt_types, input_types, lookup, register,
+    validate_delivery, waking_types,
+)
+
+
+class TestDeliveryDeclarations:
+    def test_five_levels_match_doc(self):
+        expected = {
+            "STEER": (True, Joins.ANY_CALL),
+            "FOLLOW_UP": (True, Joins.OWN_CALL),
+            "CONTROL": (False, Joins.NONE),
+            "AMBIENT": (False, Joins.ANY_CALL),
+            "NOTICE": (False, Joins.ANY_CALL),
+        }
+        assert {level.name: (level.wakes, level.joins) for level in Delivery} == expected
+
+    def test_wakes_decides_ripeness_participation(self):
+        for item in input_types().values():
+            assert (item.type_id in waking_types()) is item.delivery.wakes
+
+    def test_joins_decides_take_inclusion(self):
+        for level in Delivery:
+            contains_plain = level.joins is Joins.ANY_CALL
+            contains_when_answer_due = level.joins is not Joins.NONE
+            assert contains_plain <= contains_when_answer_due
+
+    def test_illegal_combinations_rejected(self):
+        for wakes, joins in ((True, Joins.NONE), (False, Joins.OWN_CALL)):
+            try:
+                validate_delivery(wakes, joins)
+            except ValueError:
+                continue
+            raise AssertionError(f"wakes={wakes} joins={joins} 应当被拒绝")
+
+
+class TestSystemTypes:
+    def test_system_package_registers_four_generic_types(self):
+        assert set(input_types()) >= {"query", "end", "tick", "task_done"}
+        owners = {item.owner for item in input_types().values()}
+        assert owners == {"playtogether"}
+
+    def test_every_type_maps_within_event_whitelist(self):
+        for item in input_types().values():
+            assert item.event_type == "" or item.event_type in EVENT_TYPES
+
+    def test_task_done_maps_to_system_note(self):
+        assert lookup("task_done").event_type == "system_note"
+
+    def test_query_maps_to_user_msg(self):
+        assert lookup("query").event_type == "user_msg"
+
+    def test_end_is_control_and_not_recorded(self):
+        spec = lookup("end")
+        assert spec.delivery is Delivery.CONTROL
+        assert spec.event_type == ""
+        assert "end" in clear_on_interrupt_types()
+
+    def test_unknown_type_raises(self):
+        try:
+            lookup("ammo_low")
+        except KeyError:
+            return
+        raise AssertionError("未登记类型应当抛 KeyError")
+
+
+class TestRegistration:
+    def test_subpackage_registration_extends_table(self):
+        register("ammo_low", Delivery.STEER, always_urgent=True, owner="shooter")
+        spec = lookup("ammo_low")
+        assert spec.owner == "shooter"
+        assert spec.always_urgent is True
+        assert spec.event_type == "system_note"
+
+    def test_owner_speech_maps_to_user_msg(self):
+        register("squad_talk", Delivery.STEER, from_owner=True, owner="shooter")
+        assert lookup("squad_talk").event_type == "user_msg"
+
+    def test_duplicate_id_rejected(self):
+        register("turn_start", Delivery.STEER, owner="card")
+        try:
+            register("turn_start", Delivery.AMBIENT, owner="card")
+        except ValueError:
+            return
+        raise AssertionError("重复登记同一 id 应当抛 ValueError")
