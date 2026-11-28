@@ -53,12 +53,14 @@ class GameSession:
     """
 
     def __init__(self, dispatch=None, schedule=None, inbox=None, level=None,
-                 min_turn_gap_ms=None, now=None, speak=None, show_emotion=None):
+                 min_turn_gap_ms=None, now=None, speak=None, show_emotion=None,
+                 finish=None):
         self._dispatch = dispatch or (lambda fn: fn())
         self._schedule = schedule or (lambda delay, fn: None)
         self._now = now or time.monotonic
         self._speak = speak or (lambda text: None)
         self._show_emotion = show_emotion or (lambda name: None)
+        self._finish = finish or (lambda reason: None)
         self._inbox = inbox if inbox is not None else Inbox(cap=config.PLAY_INBOX_CAP)
         self._level = config.PLAY_INITIATIVE if level is None else level
         self._min_turn_gap_ms = (
@@ -192,7 +194,14 @@ class GameSession:
             self.end(reason="user")
 
     def end(self, reason: str = "") -> None:
-        """结束会话：收掉在飞调用并清队列。阶段 6 补摘要写回与桥清理。"""
+        """结束会话：先让界面恢复，再补记录（§5.4 四步）。
+
+        第 1、2 步在主线程：作废在飞调用、清队列。第 3、4 步交给注入的
+        `finish(reason)`，它负责切回桌面会话并在后台生成摘要。
+        摘要在主线程做会冻结界面，因此不在这里同步调用模型。
+        """
+        if not self._active and self._run is None:
+            return
         logger.info(f"[GameSession] end {reason}")
         self._run = None
         self._hold = None
@@ -201,6 +210,7 @@ class GameSession:
         self._gap_pending = False
         self._inbox.clear_types(*clear_on_interrupt_types())
         self._inbox.clear_all()
+        self._finish(reason)
 
     def shutdown(self) -> None:
         """进程退出：跳过摘要，只作废在飞调用并停用会话。"""

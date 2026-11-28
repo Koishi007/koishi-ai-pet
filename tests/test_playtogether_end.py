@@ -1,0 +1,159 @@
+"""会话结束：摘要写回桌面会话、不阻塞主线程、失败不影响收场。"""
+
+from pet.brain.events import EventStore
+from pet.brain.llm_types import Completion
+from pet.playtogether.context import (
+    ACTIVE_KEY, PARENT_KEY, SKIP_UNDER_S, SessionFinisher, flatten_events, summary_messages,
+)
+from pet.playtogether.session import GameSession
+
+
+class FakeGateway:
+    def __init__(self, content="陪主人挖了一会儿矿，砍掉一片树。", raises=None):
+        self.content = content
+        self.raises = raises
+        self.calls: list = []
+
+    def complete(self, messages, max_tokens=4000, **kwargs):
+        self.calls.append(messages)
+        if self.raises:
+            raise self.raises
+        return Completion(content=self.content)
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def setup(tmp_path, content=None, raises=None, skip_under_s=SKIP_UNDER_S):
+    store = EventStore(str(tmp_path / "pet.db"))
+    desktop_id = store.current_session_id()
+    gateway = FakeGateway(content or "摘要正文", raises)
+    clock = Clock()
+    background: list = []
+    closed: list = []
+
+    finisher = SessionFinisher(
+        store=store, gateway=gateway,
+        run_in_background=lambda fn: background.append(fn),
+        close_bridge=lambda: closed.append(True),
+        clock=clock, skip_under_s=skip_under_s)
+
+    from pet.playtogether.context import enter_session
+
+    game_id = enter_session(store)
+    finisher.mark_started(game_id)
+    return store, desktop_id, game_id, gateway, clock, background, closed, finisher
+
+
+class TestSummaryWriteback:
+    def test_long_session_writes_summary_to_desktop(self, tmp_path):
+        store, desktop_id, game_id, gateway, clock, background, closed, finisher = setup(tmp_path)
+        store.append("user_msg", {"text": "去挖点矿"})
+        store.append("assistant_turn", {"v": 1, "summary": "去挖矿"})
+        clock.now += SKIP_UNDER_S + 1
+        finisher.finish("user")
+        assert background, "摘要应派到后台"
+        background[0]()
+        summaries = [e for e in store.load(session_id=desktop_id) if e.type == "summary"]
+        assert len(summaries) == 1
+        assert summaries[0].payload["text"] == "摘要正文"
+
+    def test_short_session_skips_summary(self, tmp_path):
+        store, _desktop, _game, _gateway, clock, background, _closed, finisher = setup(tmp_path)
+        store.append("user_msg", {"text": "刚进来"})
+        clock.now += SKIP_UNDER_S - 1
+        finisher.finish("user")
+        assert background == []
+
+    def test_finish_returns_immediately(self, tmp_path):
+        store, _desktop, _game, gateway, clock, background, _closed, finisher = setup(tmp_path)
+        store.append("user_msg", {"text": "去挖矿"})
+        clock.now += SKIP_UNDER_S + 1
+        finisher.finish("user")
+        assert gateway.calls == []
+        background[0]()
+        assert len(gateway.calls) == 1
+
+    def test_gateway_failure_does_not_raise(self, tmp_path):
+        store, desktop_id, _game, _gateway, clock, background, _closed, finisher = setup(
+            tmp_path, raises=RuntimeError("端点不可用"))
+        store.append("user_msg", {"text": "去挖矿"})
+        clock.now += SKIP_UNDER_S + 1
+        finisher.finish("user")
+        background[0]()
+        assert [e for e in store.load(session_id=desktop_id) if e.type == "summary"] == []
+
+    def test_empty_summary_not_written(self, tmp_path):
+        store, desktop_id, _game, _gateway, clock, background, _closed, finisher = setup(
+            tmp_path, content="  ")
+        store.append("user_msg", {"text": "去挖矿"})
+        clock.now += SKIP_UNDER_S + 1
+        finisher.finish("user")
+        background[0]()
+        assert [e for e in store.load(session_id=desktop_id) if e.type == "summary"] == []
+
+
+class TestFinishSequence:
+    def test_bridge_closed_and_session_switched(self, tmp_path):
+        store, desktop_id, _game, _gateway, clock, _background, closed, finisher = setup(tmp_path)
+        clock.now += SKIP_UNDER_S + 1
+        finisher.finish("user")
+        assert closed == [True]
+        assert store.current_session_id() == desktop_id
+        assert not store.meta_get(ACTIVE_KEY)
+
+    def test_parent_key_kept_for_next_time(self, tmp_path):
+        store, desktop_id, _game, _gateway, clock, _background, _closed, finisher = setup(tmp_path)
+        clock.now += SKIP_UNDER_S + 1
+        finisher.finish("user")
+        assert store.meta_get(PARENT_KEY) == desktop_id
+
+    def test_second_finish_is_noop(self, tmp_path):
+        store, _desktop, _game, _gateway, clock, background, _closed, finisher = setup(tmp_path)
+        store.append("user_msg", {"text": "去挖矿"})
+        clock.now += SKIP_UNDER_S + 1
+        finisher.finish("user")
+        finisher.finish("user")
+        assert len(background) == 1
+
+
+class TestFlatten:
+    def test_flatten_covers_all_event_kinds(self, tmp_path):
+        store = EventStore(str(tmp_path / "pet.db"))
+        store.append("user_msg", {"text": "去挖矿"})
+        store.append("assistant_turn", {"v": 1, "summary": "出发了"})
+        store.append("system_note", {"text": "捡到木头", "kind": "inventory"})
+        store.append("tool_call", {"name": "minecraft__goto"}, group_id="g1")
+        store.append("tool_result", {"brief": "到了"}, group_id="g1")
+        text = flatten_events(store.load())
+        assert "[User] 去挖矿" in text
+        assert "[Assistant] 出发了" in text
+        assert "[Tool result] 到了" in text
+
+    def test_tool_result_truncated(self, tmp_path):
+        store = EventStore(str(tmp_path / "pet.db"))
+        store.append("tool_result", {"brief": "x" * 5000}, group_id="g1")
+        text = flatten_events(store.load())
+        assert len(text) < 3000
+
+    def test_summary_messages_have_system_and_user(self):
+        messages = summary_messages("记录正文")
+        assert messages[0]["role"] == "system"
+        assert messages[1]["role"] == "user"
+        assert messages[1]["content"] == "记录正文"
+
+
+class TestSessionEndIntegration:
+    def test_end_invokes_finisher_once(self, tmp_path):
+        reasons = []
+        session = GameSession(finish=lambda reason: reasons.append(reason))
+        session.start()
+        session.push("end", "")
+        session.pump()
+        assert session.has_active_session() is False
+        assert reasons == ["user"]

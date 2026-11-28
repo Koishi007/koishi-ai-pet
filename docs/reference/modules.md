@@ -85,7 +85,7 @@
 | `pet/game/tic_tac_toe.py` | 井字棋游戏 — 3x3 棋盘，开局随机决定先后手（X 先手）。 | `TicTacToeGame` |
 | `pet/game/twenty_questions.py` | 二十问游戏 — 用户心想一个东西，桌宠通过最多 20 个是/否问题猜出它。 | `TwentyQuestionsGame` |
 | `pet/playtogether/__init__.py` | 实时陪玩运行时。 | `get_game_session()` `reset_game_session()` |
-| `pet/playtogether/context.py` | 上下文隔离：会话切换、投影配额与启动恢复。 | `game_budget()` `enter_session()` `leave_session()` `recover_on_startup()` |
+| `pet/playtogether/context.py` | 上下文隔离：会话切换、投影配额与启动恢复。 | `game_budget()` `enter_session()` `leave_session()` `recover_on_startup()` `flatten_events()` `write_summary()` |
 | `pet/playtogether/game_bridge.py` | WS 控制桥客户端：子进程拉起、握手、能力发现、事件分发。阶段 7 实现。 |  |
 | `pet/playtogether/host.py` | Qt 边界：定时器、线程派发与会话持有。 | `GameSessionHost` |
 | `pet/playtogether/inbox.py` | 输入队列：条目、熟度与取件。 | `Entry` `Ripeness` `clamp_level()` `longest_wait_s()` `Inbox` |
