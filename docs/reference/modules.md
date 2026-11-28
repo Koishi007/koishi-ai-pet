@@ -87,11 +87,12 @@
 | `pet/playtogether/__init__.py` | 实时陪玩运行时。 | `get_game_session()` `reset_game_session()` |
 | `pet/playtogether/context.py` | 上下文隔离：会话切换、投影配额、结束摘要写回、启动恢复。阶段 5 实现。 |  |
 | `pet/playtogether/game_bridge.py` | WS 控制桥客户端：子进程拉起、握手、能力发现、事件分发。阶段 7 实现。 |  |
+| `pet/playtogether/host.py` | Qt 边界：定时器、线程派发与会话持有。 | `GameSessionHost` |
 | `pet/playtogether/inbox.py` | 输入队列：条目、熟度与取件。 | `Entry` `Ripeness` `clamp_level()` `longest_wait_s()` `Inbox` |
 | `pet/playtogether/minecraft/__init__.py` | Minecraft 子包：工具、命令与本游戏输入类型的登记。阶段 11 实现。 |  |
 | `pet/playtogether/minecraft/core.py` | Minecraft 适配器：`observe` / `next_delay` / `terminal`。阶段 10 实现。 |  |
 | `pet/playtogether/output.py` | 输出规范：`GameSessionOutput` 与标签解析。阶段 3 实现。 |  |
-| `pet/playtogether/session.py` | 会话内核：`Run`、`Hold`、单推进点 `pump()`。阶段 2 实现。 | `GameSession` |
+| `pet/playtogether/session.py` | 会话内核：`Run`、`Hold`、单推进点 `pump()`。 | `Phase` `Run` `Hold` `GameSession` |
 | `pet/playtogether/types.py` | 输入类型表：投递档、登记机制与跨游戏通用的输入类型。 | `Joins` `validate_delivery()` `Delivery` `InputType` `register()` `lookup()` |
 | `pet/pulse/__init__.py` | Pulse 层 — 生理与心理状态引擎：vitals(饱食度/精力)、mood(好感/愉悦/理智)，含数值衰减与 SQLite 持久化。 |  |
 | `pet/pulse/mood.py` | 情绪 — 心理数值引擎：好感度、愉悦度、理智值 | `MoodThresholds` `MoodDecayConfig` `Mood` |
@@ -206,4 +207,4 @@
 | `pet/voice/voice_session.py` | 语音会话编排：麦克风采集 → 讯飞识别 | `VoiceSession` |
 | `pet/voice/xunfei_stt.py` | 讯飞语音听写 (iat) WebSocket API 封装 | `XunfeiSTT` |
 
-共 198 个模块。
+共 199 个模块。

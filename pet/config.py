@@ -164,6 +164,9 @@ _KEY_META = {
     "FOOD_TTL_SECONDS":          {"type": "int",      "default": 300,            "category": "behavior", "needs_restart": False, "hidden": True, "description": "觅食食物存活秒数，超时未吃自动消失"},
     "ATTENTION_THRESHOLDS":      {"type": "str_list", "default": ["10", "20", "30"], "category": "behavior", "needs_restart": False, "hidden": True, "description": "连续未互动轮次阈值，达到后向桌宠注入求关注提示（如10/20/30轮）"},
     "RECENT_EVENT_WINDOW_S":     {"type": "int",      "default": 900,           "category": "behavior", "needs_restart": False, "hidden": True,  "description": "「最近发生了什么」事件保鲜窗口(秒)，超过后不再注入"},
+    "PLAY_INBOX_CAP":            {"type": "int",      "default": 200,           "category": "behavior", "needs_restart": False, "hidden": True,  "description": "会话输入队列上限条数，超出按捎带条目优先丢弃"},
+    "PLAY_INITIATIVE":           {"type": "int",      "default": 2,             "category": "behavior", "needs_restart": False, "hidden": False, "description": "陪玩主动性档位 1~10，攒批条数等于档位，最长等待按 60000*level²/3 毫秒", "minimum": 1, "maximum": 10},
+    "PLAY_MIN_TURN_GAP_MS":      {"type": "int",      "default": 3000,          "category": "behavior", "needs_restart": False, "hidden": True,  "description": "两次模型调用的最短间隔(毫秒)"},
 }
 
 
