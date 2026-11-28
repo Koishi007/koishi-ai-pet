@@ -1,1 +1,335 @@
-"""WS 控制桥客户端：子进程拉起、握手、能力发现、事件分发。阶段 7 实现。"""
+"""WS 控制桥客户端：子进程拉起、握手、能力发现与事件分发。
+
+桥由 Python 按需拉起，会话结束即关闭。token 经环境变量传给子进程：命令行会出现在
+进程列表里，本机其他用户可读。
+
+超时分两层，桥的 `reply` 必须短于工具超时，否则工具先超时、`reply` 到达时已无人接收。
+"""
+
+import asyncio
+import json
+import logging
+import os
+import queue
+import secrets
+import subprocess
+import threading
+logger = logging.getLogger(__name__)
+
+# 桥的 reply 超时；工具方法超时取下限 max(op.timeout, 10) + 5
+REPLY_TIMEOUT_S = 10.0
+TOOL_TIMEOUT_FLOOR_S = 15.0
+
+READY_PREFIX = "KOISHI_BRIDGE_READY "
+PROTOCOL_VERSION = 1
+
+# 握手失败的稳定错误码
+CODE_UNAUTHORIZED = "unauthorized"
+CODE_VERSION_MISMATCH = "version_mismatch"
+CODE_NOT_CONNECTED = "not_connected"
+
+_READY_TIMEOUT_S = 30.0
+
+
+class BridgeError(Exception):
+    """桥侧返回的错误；`code` 是稳定标识，`reason` 供日志与界面显示。"""
+
+    def __init__(self, code: str, reason: str = ""):
+        super().__init__(f"{code}: {reason}" if reason else code)
+        self.code = code
+        self.reason = reason
+
+
+def tool_timeout_for(op_timeout) -> float:
+    """工具方法超时：比通道更宽容，且有下限。"""
+    try:
+        baseline = float(op_timeout)
+    except (TypeError, ValueError):
+        baseline = REPLY_TIMEOUT_S
+    return max(baseline, REPLY_TIMEOUT_S) + 5.0
+
+
+def bridge_dir(explicit: str = "") -> str:
+    """桥目录：显式配置优先，否则按包位置解析仓库内 `game-bridge/`。"""
+    if explicit:
+        return explicit
+    package_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(package_root, "game-bridge")
+
+
+def parse_ready_line(line: str) -> dict | None:
+    """解析 stdout 的就绪行；不是就绪行返回 None。"""
+    if not line.startswith(READY_PREFIX):
+        return None
+    try:
+        payload = json.loads(line[len(READY_PREFIX):])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict) or "port" not in payload:
+        return None
+    return payload
+
+
+class GameBridgeProcess:
+    """拉起桥子进程并读出就绪行。
+
+    stdout 只认带固定前缀的那一行，`npm install` 之类的输出不混进来。
+    """
+
+    def __init__(self, node: str, directory: str, game: str, settings: dict,
+                 windows: dict | None = None, token: str | None = None):
+        self._node = node
+        self._dir = directory
+        self._game = game
+        self._settings = dict(settings)
+        if windows:
+            self._settings.update(windows)
+        self._token = token or secrets.token_hex(16)
+        self._proc: subprocess.Popen | None = None
+        self._ready: dict | None = None
+
+    @property
+    def token(self) -> str:
+        return self._token
+
+    @property
+    def ready(self) -> dict | None:
+        return self._ready
+
+    def start(self, timeout_s: float = _READY_TIMEOUT_S) -> dict:
+        """启动子进程并等就绪行；超时或退出即为启动失败。"""
+        env = {**os.environ,
+               "KOISHI_BRIDGE_TOKEN": self._token,
+               "KOISHI_BRIDGE_GAME": self._game,
+               "KOISHI_BRIDGE_SETTINGS": json.dumps(self._settings, ensure_ascii=False)}
+        entry = os.path.join(self._dir, "src", "index.js")
+        self._proc = subprocess.Popen(
+            [self._node, entry, "--port", "0", "--game", self._game],
+            cwd=self._dir, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            encoding="utf-8", errors="replace", bufsize=1,
+        )
+        ready = self._read_ready_line(timeout_s)
+        if ready is None:
+            self.stop()
+            raise BridgeError("bridge_start_failed", "桥未在超时内报告就绪行")
+        self._ready = ready
+        return ready
+
+    def _read_ready_line(self, timeout_s: float) -> dict | None:
+        """阻塞读 stdout 直到就绪行或进程退出。"""
+        import queue as _queue
+        import threading as _threading
+
+        holder: _queue.Queue = _queue.Queue(maxsize=1)
+
+        def _pump():
+            proc = self._proc
+            if proc is None or proc.stdout is None:
+                holder.put(None)
+                return
+            for line in proc.stdout:
+                parsed = parse_ready_line(line.strip())
+                if parsed is not None:
+                    holder.put(parsed)
+                    return
+            holder.put(None)
+
+        _threading.Thread(target=_pump, daemon=True).start()
+        try:
+            return holder.get(timeout=timeout_s)
+        except _queue.Empty:
+            return None
+
+    def is_alive(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def stop(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+
+class GameBridgeClient:
+    """WS 客户端：请求 id 配对、事件分发与重连。
+
+    事件回调在 WS 读线程里被调用，调用方必须自己把它派到主线程。
+    """
+
+    def __init__(self, port: int, token: str):
+        self._port = port
+        self._token = token
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._ws = None
+        self._ready_event: threading.Event = threading.Event()
+        self._pending: dict[str, dict] = {}
+        self._names: dict[int, str] = {}
+        self._next_id = 1
+        self._lock = threading.Lock()
+        self.ops: list[dict] = []
+        self.game = ""
+        self.closed = False
+        self.on_event = None
+        self._handshake_error: BridgeError | None = None
+
+    def start(self, timeout_s: float = REPLY_TIMEOUT_S) -> list[dict]:
+        """连上桥并完成握手，返回 op 清单。
+
+        握手失败抛出带稳定 `code` 的 `BridgeError`，由调用方决定是配置异常还是重试。
+        """
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
+        self._thread.start()
+        if not self._ready_event.wait(timeout_s):
+            self.stop()
+            raise BridgeError("bridge_start_failed", "握手超时")
+        if self._handshake_error is not None:
+            error = self._handshake_error
+            self.stop()
+            raise error
+        if self.ops is None:
+            raise BridgeError("bridge_start_failed", "握手未完成")
+        return self.ops
+
+    def _run_loop(self) -> None:
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        try:
+            self._loop.run_until_complete(self._main())
+        finally:
+            self._loop.close()
+
+    async def _main(self) -> None:
+        import websockets
+
+        try:
+            async with websockets.connect(f"ws://127.0.0.1:{self._port}") as ws:
+                self._ws = ws
+                try:
+                    await self._handshake(ws)
+                except BridgeError as e:
+                    self._handshake_error = e
+                    self.ops = None
+                    self._ready_event.set()
+                    return
+                async for raw in ws:
+                    self._on_message(raw)
+        except Exception as e:
+            logger.warning(f"[GameBridge] connection ended: {e}")
+        finally:
+            self.closed = True
+            self._fail_pending(BridgeError("disconnected", "桥连接已断开"))
+            self._ready_event.set()
+            self._ws = None
+
+    async def _handshake(self, ws) -> None:
+        request_id = "hello-1"
+        await ws.send(json.dumps({
+            "type": "hello", "id": request_id,
+            "token": self._token, "version": PROTOCOL_VERSION,
+        }))
+        raw = await asyncio.wait_for(ws.recv(), timeout=REPLY_TIMEOUT_S)
+        message = json.loads(raw)
+        if not message.get("ok"):
+            code = message.get("code") or "handshake_failed"
+            raise BridgeError(code, message.get("reason", "") or code)
+
+    def _on_message(self, raw: str) -> None:
+        try:
+            message = json.loads(raw)
+        except json.JSONDecodeError:
+            return
+        kind = message.get("type")
+        if kind == "event":
+            self._on_event(message)
+            return
+        if kind != "reply":
+            return
+        request_id = message.get("id", "")
+        with self._lock:
+            slot = self._pending.pop(request_id, None)
+        if slot is None:
+            return
+        slot["result"] = message
+        slot["event"].set()
+
+    def _on_event(self, message: dict) -> None:
+        name = message.get("event", "")
+        if name == "ready":
+            self.ops = message.get("ops") or []
+            self.game = message.get("game", "")
+            self._ready_event.set()
+            return
+        callback = self.on_event
+        if callback is not None:
+            try:
+                callback(name, message)
+            except Exception as e:
+                logger.warning(f"[GameBridge] event handler failed: {e}")
+
+    def call(self, op: str, args: dict | None = None, timeout_s: float = REPLY_TIMEOUT_S) -> dict:
+        """同步调用一个 op；超时按 `timeout` 错误码抛出。"""
+        loop = self._loop
+        ws = self._ws
+        if loop is None or ws is None or self.closed:
+            raise BridgeError("disconnected", "桥连接不可用")
+        with self._lock:
+            request_id = f"call-{self._next_id}"
+            self._next_id += 1
+            slot = {"event": threading.Event(), "result": None}
+            self._pending[request_id] = slot
+
+        async def _send():
+            await ws.send(json.dumps({
+                "type": "call", "id": request_id, "op": op, "args": args or {},
+            }))
+
+        try:
+            asyncio.run_coroutine_threadsafe(_send(), loop).result(timeout=timeout_s)
+        except Exception as e:
+            with self._lock:
+                self._pending.pop(request_id, None)
+            raise BridgeError("disconnected", str(e)) from None
+
+        if not slot["event"].wait(timeout_s):
+            with self._lock:
+                self._pending.pop(request_id, None)
+            raise BridgeError("timeout", op)
+        message = slot["result"] or {}
+        if not message.get("ok"):
+            raise BridgeError(message.get("code", "op_failed"), message.get("reason", ""))
+        return message.get("data") or {}
+
+    def _fail_pending(self, error: BridgeError) -> None:
+        with self._lock:
+            slots = list(self._pending.values())
+            self._pending.clear()
+        for slot in slots:
+            slot["result"] = {"ok": False, "code": error.code, "reason": error.reason}
+            slot["event"].set()
+
+    def stop(self) -> None:
+        """关闭连接；WS 那条循环随上下文管理器退出。"""
+        loop = self._loop
+        ws = self._ws
+        self.closed = True
+        if loop is not None and ws is not None:
+            try:
+                asyncio.run_coroutine_threadsafe(ws.close(), loop).result(timeout=5)
+            except Exception:
+                pass
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+            self._thread = None

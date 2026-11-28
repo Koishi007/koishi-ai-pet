@@ -1,0 +1,216 @@
+'use strict';
+
+/**
+ * WS 服务端：单条连接、token 校验、op 路由与事件广播。
+ *
+ * 安全约束：只绑回环地址，token 经环境变量传入而不走命令行（进程列表可读）。
+ */
+
+const { WebSocketServer } = require('ws');
+const registry = require('./games/registry');
+const protocol = require('./protocol');
+const { Throttle, CLASSES } = require('./throttle');
+
+const REPLY_TIMEOUT_MS = 10000;
+
+class BridgeServer {
+  constructor(options) {
+    this.token = options.token;
+    this.game = options.game;
+    this.port = options.port || 0;
+    this.host = options.host || '127.0.0.1';
+    this.windows = options.windows || { urgent: 1000, normal: 2000 };
+    this.onReady = options.onReady || (() => {});
+    this._wss = null;
+    this._client = null;
+    this._authenticated = false;
+    this._impl = null;
+    this._throttle = new Throttle(this.windows);
+    this._flushTimer = null;
+  }
+
+  listen() {
+    return new Promise((resolve, reject) => {
+      this._wss = new WebSocketServer({ host: this.host, port: this.port });
+      this._wss.on('listening', () => {
+        this.port = this._wss.address().port;
+        resolve(this.port);
+      });
+      this._wss.on('error', reject);
+      this._wss.on('connection', (socket) => this._onConnection(socket));
+    });
+  }
+
+  _onConnection(socket) {
+    if (this._client && this._client !== socket) {
+      socket.close(1013, 'busy');
+      return;
+    }
+    this._client = socket;
+    this._authenticated = false;
+    socket.on('message', (raw) => this._onMessage(socket, raw.toString()));
+    socket.on('close', () => {
+      if (this._client === socket) {
+        this._client = null;
+        this._authenticated = false;
+      }
+    });
+  }
+
+  _onMessage(socket, raw) {
+    const parsed = protocol.parse(raw);
+    if (!parsed.ok) {
+      socket.send(protocol.reply('', false, { code: parsed.code, reason: parsed.reason }));
+      return;
+    }
+    const message = parsed.message;
+    if (message.type === 'hello') {
+      this._onHello(socket, message);
+      return;
+    }
+    if (message.type === 'call') {
+      this._onCall(socket, message);
+      return;
+    }
+    socket.send(protocol.reply(message.id || '', false, { code: protocol.CODES.BAD_MESSAGE }));
+  }
+
+  _onHello(socket, message) {
+    const checked = protocol.validateHello(message);
+    if (!checked.ok) {
+      const extra = { code: checked.code };
+      if (checked.supported) extra.supported = checked.supported;
+      socket.send(protocol.reply(message.id, false, extra));
+      socket.close();
+      return;
+    }
+    if (message.token !== this.token) {
+      socket.send(protocol.reply(message.id, false, { code: protocol.CODES.UNAUTHORIZED }));
+      socket.close();
+      return;
+    }
+
+    this._authenticated = true;
+    this._impl = registry.get(this.game);
+    if (!this._impl) {
+      socket.send(protocol.reply(message.id, false, {
+        code: protocol.CODES.UNKNOWN_OP, reason: `未登记的游戏：${this.game}`,
+      }));
+      return;
+    }
+
+    socket.send(protocol.reply(message.id, true, { game: this.game }));
+    this._connectGame();
+  }
+
+  _connectGame() {
+    const emit = (name, payload) => this._offerEvent(name, payload);
+    this._impl.connect(this.settings || {}, emit);
+    this._broadcast(protocol.event('ready', {
+      game: this.game,
+      ops: this._impl.ops(),
+    }));
+  }
+
+  _offerEvent(name, payload) {
+    const meta = (payload && payload.__delivery) || {};
+    const eventClass = meta.cls || CLASSES.IMMEDIATE;
+    const mergeKey = meta.key || name;
+    const decision = this._throttle.offer(eventClass, mergeKey, payload, meta.severity);
+    if (decision.emit) {
+      this._broadcast(protocol.event(name, payload));
+      return;
+    }
+    this._scheduleFlush();
+  }
+
+  _scheduleFlush() {
+    if (this._flushTimer) return;
+    const delay = this._throttle.nextDelay();
+    if (delay === null) return;
+    this._flushTimer = setTimeout(() => {
+      this._flushTimer = null;
+      for (const item of this._throttle.flush()) {
+        this._broadcast(protocol.event(item.payload.__event || 'event', item.payload));
+      }
+      this._scheduleFlush();
+    }, delay);
+    if (this._flushTimer.unref) this._flushTimer.unref();
+  }
+
+  async _onCall(socket, message) {
+    if (!this._authenticated) {
+      socket.send(protocol.reply(message.id, false, { code: protocol.CODES.UNAUTHORIZED }));
+      return;
+    }
+    const checked = protocol.validateCall(message);
+    if (!checked.ok) {
+      socket.send(protocol.reply(message.id, false, { code: checked.code, reason: checked.reason }));
+      return;
+    }
+    if (!this._impl) {
+      socket.send(protocol.reply(message.id, false, { code: protocol.CODES.NOT_CONNECTED }));
+      return;
+    }
+
+    const known = this._impl.ops().some((op) => op.name === message.op);
+    if (!known) {
+      socket.send(protocol.reply(message.id, false, {
+        code: protocol.CODES.UNKNOWN_OP, reason: message.op,
+      }));
+      return;
+    }
+
+    let timer = null;
+    const guard = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({
+        ok: false, code: protocol.CODES.TIMEOUT,
+      }), REPLY_TIMEOUT_MS);
+      if (timer.unref) timer.unref();
+    });
+
+    try {
+      const result = await Promise.race([this._impl.call(message.op, checked.args), guard]);
+      clearTimeout(timer);
+      if (result && result.ok === false) {
+        socket.send(protocol.reply(message.id, false, {
+          code: result.code || protocol.CODES.OP_FAILED, reason: result.reason,
+        }));
+        return;
+      }
+      socket.send(protocol.reply(message.id, true, { data: (result && result.data) || {} }));
+    } catch (error) {
+      clearTimeout(timer);
+      socket.send(protocol.reply(message.id, false, {
+        code: protocol.CODES.OP_FAILED, reason: String(error && error.message || error),
+      }));
+    }
+  }
+
+  _broadcast(text) {
+    if (!this._client || this._client.readyState !== 1) return;
+    this._client.send(text);
+  }
+
+  close() {
+    if (this._flushTimer) {
+      clearTimeout(this._flushTimer);
+      this._flushTimer = null;
+    }
+    this._throttle.clear();
+    if (this._impl) {
+      try { this._impl.disconnect(); } catch (error) { /* 关闭阶段的失败不阻断退出 */ }
+      this._impl = null;
+    }
+    if (this._client) {
+      try { this._client.close(); } catch (error) { /* 同上 */ }
+      this._client = null;
+    }
+    if (this._wss) {
+      this._wss.close();
+      this._wss = null;
+    }
+  }
+}
+
+module.exports = { BridgeServer, REPLY_TIMEOUT_MS };

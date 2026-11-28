@@ -1,0 +1,17 @@
+{
+  "name": "koishi-game-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "桌面宠物的本地游戏控制桥：一条 WS 连接承载四类消息，游戏端提供状态快照与动作",
+  "type": "commonjs",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

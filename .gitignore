@@ -34,6 +34,10 @@ config.json
 credential.json
 .deps_installed
 
+# Node 依赖
+node_modules/
+package-lock.json
+
 # 编辑器与本地工具
 CLAUDE.md
 AGENTS.md
