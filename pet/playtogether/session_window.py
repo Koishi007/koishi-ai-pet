@@ -1,38 +1,12 @@
-"""上下文隔离：会话切换、投影配额与启动恢复。
-
-游戏会话的历史由事件日志投影，`EventStore` 已按 `session_id` 隔离事件，
-因此切换会话即可获得独立窗口，不需要新造上下文池。
-"""
-
+"""会话窗口：进入与离开游戏会话、启动恢复、结束摘要写回。事件按 `session_id` 隔离，切会话即切窗口。"""
 import logging
 import time
-
-from pet.brain.projection import Budget
-from pet.config import config
 
 logger = logging.getLogger(__name__)
 
 # 桌面会话 id 与游戏会话 id 的配对键
 PARENT_KEY = "playtogether_parent"
 ACTIVE_KEY = "playtogether_active"
-
-# 工具组配额占对话条数的比例，桌面用；游戏会话显式传值，不派生
-_GROUP_RATIO = 0.4
-
-
-def game_budget() -> Budget:
-    """游戏会话的投影配额。
-
-    `max_groups` 显式传值：`_Item.text()` 对工具组只返回 aside 文本，不计参数与结果，
-    按比例派生会低估 token，可能触发供应商 400。
-    """
-    max_entries = config.PLAY_CONTEXT_ENTRIES
-    return Budget(
-        max_entries=max_entries,
-        max_groups=config.PLAY_CONTEXT_GROUPS,
-        max_tokens=config.PLAY_CONTEXT_TOKENS,
-        max_summaries=max(1, int(max_entries * _GROUP_RATIO)),
-    )
 
 
 def enter_session(store) -> str:
@@ -56,11 +30,7 @@ def leave_session(store) -> str:
 
 
 def recover_on_startup(store) -> str | None:
-    """启动恢复：上次未正常收场时切回桌面会话。
-
-    `ACTIVE_KEY` 非空说明上个进程停在游戏会话里。返回切回的会话 id，
-    没有需要恢复的则返回 None。
-    """
+    """启动恢复：上次未正常收场时切回桌面会话，返回切回的会话 id。"""
     active = store.meta_get(ACTIVE_KEY)
     if not active:
         return None
@@ -76,7 +46,7 @@ def recover_on_startup(store) -> str | None:
 SKIP_UNDER_S = 120
 _TOOL_RESULT_LIMIT = 2000
 
-_SUMMARY_PROMPT = """你在把一段游戏陪玩记录压缩成一条摘要，供之后聊天时回忆。
+_SUMMARY_PROMPT = """你在把一段一起玩游戏的记录压缩成一条摘要，供之后聊天时回忆。
 
 要求：
 - 三到五句话，写清玩了什么、做了什么、和主人有什么互动
@@ -109,11 +79,7 @@ def flatten_events(events: list) -> str:
 
 def write_summary(store, game_session_id: str, desktop_session_id: str,
                   gateway, build_messages) -> bool:
-    """摊平游戏会话事件，交一次模型调用，把摘要写回桌面会话。
-
-    跳过条件与会话时长由调用方判断；这里只管摊平、调用与写回。
-    失败或结果为空则不写，返回 False。
-    """
+    """摊平游戏会话事件，交一次模型调用，把摘要写回桌面会话；失败不写，返回 False。"""
     events = store.load(session_id=game_session_id)
     transcript = flatten_events(events)
     if not transcript.strip():
@@ -140,18 +106,13 @@ def summary_messages(transcript: str) -> list:
 
 
 class SessionFinisher:
-    """结束会话的编排：主线程释放，后台补摘要。
+    """结束会话的编排：主线程释放，摘要派到后台。"""
 
-    `end` 在主线程执行，同步调模型会冻结界面，因此摘要经 `run_in_background`
-    派到后台，失败不影响收场。
-    """
-
-    def __init__(self, store, gateway, run_in_background, close_bridge=None,
+    def __init__(self, store, gateway, run_in_background,
                  clock=None, skip_under_s: float = SKIP_UNDER_S):
         self._store = store
         self._gateway = gateway
         self._run_in_background = run_in_background
-        self._close_bridge = close_bridge or (lambda: None)
         self._clock = clock or time.monotonic
         self._skip_under_s = skip_under_s
         self._started_at = 0.0
@@ -163,12 +124,10 @@ class SessionFinisher:
         self._started_at = self._clock()
 
     def finish(self, reason: str = "") -> None:
-        """关桥、切回桌面会话，把摘要派到后台。"""
+        """切回桌面会话，把摘要派到后台。"""
         game_id = self._game_id
         self._game_id = ""
-        self._close_bridge()
         desktop_id = leave_session(self._store)
-        self._store.meta_set(ACTIVE_KEY, "")
         if not game_id or self._too_short():
             return
         self._run_in_background(

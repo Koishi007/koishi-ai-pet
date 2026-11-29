@@ -1,15 +1,6 @@
 'use strict';
 
-/**
- * 游戏名到实现的登记。
- *
- * 实现契约（games/<name>.js 默认导出）：
- *   name          游戏标识，与握手和 op 清单里的 game 一致
- *   ops()         能力清单，见 protocol 的 ready 事件
- *   connect(settings, emit)  建立游戏连接；emit(eventName, payload) 推事件
- *   disconnect()  断开并清理
- *   call(op, args) 执行一个 op，返回 { ok, data } 或 { ok:false, code, reason }
- */
+/** 游戏名到实现的登记；games/<name>.js 默认导出 name、ops、connect、disconnect、call。 */
 
 const registry = new Map();
 

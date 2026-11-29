@@ -1,15 +1,6 @@
 'use strict';
 
-/**
- * 桥的入口：参数解析、端口绑定、就绪行、退出清理。
- *
- * 环境变量：
- *   KOISHI_BRIDGE_TOKEN   握手 token，必填，不走命令行
- *   KOISHI_BRIDGE_GAME    游戏名，默认桩实现
- *   KOISHI_BRIDGE_SETTINGS 游戏私有配置的 JSON 字符串
- *
- * stdout 只输出一行就绪信息，前缀固定。其余日志走 stderr。
- */
+/** 桥入口：参数解析、端口绑定、就绪行与退出清理；配置经 KOISHI_BRIDGE_* 环境变量传入。 */
 
 const { BridgeServer } = require('./server');
 const registry = require('./games/registry');
@@ -121,6 +112,7 @@ async function main() {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   process.on('exit', () => server.close());
+  watchParent(shutdown);
 }
 
 if (require.main === module) {
@@ -128,6 +120,22 @@ if (require.main === module) {
     process.stderr.write(`启动失败：${error && error.stack || error}\n`);
     process.exit(1);
   });
+}
+
+/**
+ * 父进程退出后自行收场。Windows 不连带杀掉子进程，留下的桥会占端口并占着游戏账号。
+ */
+function watchParent(shutdown) {
+  const parentPid = process.ppid;
+  if (!parentPid) return;
+  const timer = setInterval(() => {
+    try {
+      process.kill(parentPid, 0);
+    } catch (error) {
+      shutdown();
+    }
+  }, 5000);
+  if (timer.unref) timer.unref();
 }
 
 module.exports = { parseArgs, loadSettings };

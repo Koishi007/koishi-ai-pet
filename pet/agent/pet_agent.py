@@ -19,8 +19,8 @@ from pet.action.registry import default_duration, has_duration
 from pet.tools.registry import TOOL_REGISTRY
 from pet.game.gamebase import GAME
 from pet.playtogether import get_game_session
-from pet.playtogether.context import recover_on_startup
-from pet.playtogether.yield_to import game_active as playtogether_active
+from pet.playtogether.session_window import recover_on_startup
+from pet.playtogether.desktop_yield import session_active as playtogether_active
 from pet.pulse.vitals import Vitals
 from pet.pulse.mood import Mood
 
@@ -408,7 +408,7 @@ class PetAgent(QObject):
             logger.debug(f"[PetAgent] 动作帧未播放: {name}[{index}]")
 
     def _route_interact_to_session(self, hint: str):
-        """陪玩期间交互事件的去向。
+        """一起玩期间交互事件的去向。
 
         `request_interact` 是工具侧的主动提醒，转成 `tick` 捎带；
         `grabbed` / `released` / `window_lost` 描述桌面窗口状态，游戏期间忽略。
@@ -503,7 +503,7 @@ class PetAgent(QObject):
         return result
 
     def _trigger_chat(self, **kwargs):
-        """用户对话。陪玩期间改道进会话队列，同时写对话历史。"""
+        """用户对话。一起玩期间改道进会话队列，同时写对话历史。"""
         if playtogether_active():
             message = kwargs.get("message") or ""
             session = get_game_session()
@@ -515,7 +515,7 @@ class PetAgent(QObject):
         self._trigger_dialogue("chat", **kwargs)
 
     def _record_chat_history(self, message: str):
-        """陪玩期间照原样记一笔用户输入，供桌面场景的对话历史使用。"""
+        """一起玩期间照原样记一笔用户输入，供桌面场景的对话历史使用。"""
         try:
             return self.conversation_store.add("user", message)
         except Exception:
@@ -525,7 +525,7 @@ class PetAgent(QObject):
         """分析用户交付的文件或图片（看一看）。"""
         if playtogether_active():
             logger.info("[PetAgent] analyze rejected (playtogether session active)")
-            self.speak_requested.emit("陪玩的时候看不了文件，等这局结束我再看", 5000)
+            self.speak_requested.emit("一起玩的时候看不了文件，等这局结束我再看", 5000)
             return
         self._trigger_dialogue("analyze", **kwargs)
 

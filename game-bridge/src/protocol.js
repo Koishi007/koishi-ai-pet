@@ -1,13 +1,6 @@
 'use strict';
 
-/**
- * 四类消息的格式与校验。
- *
- * 客户端 -> 桥：hello、call
- * 桥 -> 客户端：reply、event
- *
- * 单行 JSON。任何一条不合法都返回带 code 的错误，不用异常穿透到服务端循环。
- */
+/** 四类消息的格式与校验；单行 JSON，不合法就返回带 code 的错误而不抛异常。 */
 
 const PROTOCOL_VERSION = 1;
 

@@ -10,7 +10,7 @@ from typing import Optional, Protocol
 
 from pet.brain.tool_batch import DEFAULT_FAILURE_HINT, FAILURE_HINTS, execute_tool_batch
 from pet.brain.output import BehaviorOutput
-from pet.brain.parsing import parse_behavior
+from pet.brain.parsing import ordered_tool_calls, parse_behavior
 from pet.tools.executor import ToolExecutor
 from pet.tools.output import render_failure, render_text
 
@@ -92,20 +92,7 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
             logger.warning(f"[Behavior] reached META_MAX_ROUNDS={session.meta_tool_max_rounds}, force terminate")
             break
 
-        tool_calls = []
-        for idx in sorted(tool_calls_map.keys()):
-            tc = tool_calls_map[idx]
-            # 清洗 arguments：解析后重新序列化，避免流式拼接残留导致 400
-            try:
-                clean_args = json.dumps(json.loads(tc["arguments"] or "{}"), ensure_ascii=False)
-            except json.JSONDecodeError:
-                clean_args = "{}"
-            tc["arguments"] = clean_args
-            tool_calls.append({
-                "id": tc["id"],
-                "name": tc["name"],
-                "arguments": clean_args,
-            })
+        tool_calls = ordered_tool_calls(tool_calls_map)
         assistant_msg = {"role": "assistant", "tool_calls": tool_calls}
         if first_content.strip():
             assistant_msg["content"] = first_content

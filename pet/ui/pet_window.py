@@ -23,7 +23,9 @@ from pet.action.registry import EDGE_ACTION_NAMES
 from pet.brain.prompts import (INTERACT_GRABBED, INTERACT_RELEASED,
                                INTERACT_WINDOW_DISAPPEARED, interact_file_reject_prompt)
 from pet.tools.registry import TOOL_REGISTRY
-from pet.playtogether.games import registered_games
+from pet.playtogether.catalog import find_playtogether, registered_playtogethers
+from pet.playtogether.launcher import can_auto_install, check_dependencies, missing_report
+from pet.playtogether.minecraft import install as mc_install
 from pet.config import config
 
 logger = logging.getLogger(__name__)
@@ -193,6 +195,7 @@ class PetWindow(TransparentWindow):
     _GRAB_GUARD_MS = 100  # 抓取守卫轮询间隔
 
     dock_changed = Signal(object)  # "left" / "right" / None
+    dep_install_done = Signal(str)  # 依赖安装结束，参数是错误消息（空串表示成功）
 
     def __init__(self):
         super().__init__()
@@ -212,6 +215,9 @@ class PetWindow(TransparentWindow):
         self._chat_history_window = None
         self._memory_window = None
         self._playtogether_panels: dict = {}
+        self._dep_install = None
+        self._dep_entry = None
+        self._install_dialog = None
         self._log_relay = None
         self._app = None
         self._event_reaction = False
@@ -220,6 +226,7 @@ class PetWindow(TransparentWindow):
         self._dock_anim: QPropertyAnimation | None = None
         self._outcomes_done: set[str] = set()  # 本轮已结算过产出的动作（每轮每个动作最多一条事件）
         self._fall_started_at: float | None = None  # 本次下落起点（monotonic），落地时结算
+        self.dep_install_done.connect(self._on_dep_install_done)
         self._await_fall_down = False               # 落地跌倒播放中，等它播完再恢复队列
         self._drag_history: list = []  # [(坐标点, 时间戳毫秒), ...]
         self._press_pos: QPoint | None = None  # 按下时的全局坐标
@@ -742,7 +749,7 @@ class PetWindow(TransparentWindow):
             settings_action.triggered.connect(lambda: self._open_settings())
             menu.addAction(settings_action)
 
-            # 陪玩子菜单：每款已登记的游戏一项，点开该游戏面板
+            # 一起玩子菜单：每款已登记的游戏一项，点开该游戏面板
             play_menu = self._build_playtogether_menu(menu)
             if play_menu is not None:
                 menu.addMenu(play_menu)
@@ -833,12 +840,74 @@ class PetWindow(TransparentWindow):
     def set_log_relay(self, relay):
         self._log_relay = relay
 
+    def _notify_missing_deps(self, entry, missing):
+        """依赖缺失：能自动装就给「自动安装」，否则只说明手工怎么做。"""
+        from pet.ui.ink_dialog import Answer, ask, notify
+
+        report = missing_report(missing)
+        if not can_auto_install(missing):
+            notify(self, title=f"{entry.label} 缺少依赖",
+                   text=f"{report}\n\n装好后重新点开这个菜单项。",
+                   warning=True, center_on_screen=True)
+            return
+        answer = ask(self, title=f"{entry.label} 缺少依赖",
+                     text=f"{report}\n\n点「自动安装」由桌宠装好，之后就能开始游戏。",
+                     accept="自动安装", reject="稍后", default=Answer.ACCEPT,
+                     warning=True, center_on_screen=True,
+                     close_returns=Answer.REJECT)
+        if answer != Answer.ACCEPT:
+            return
+        self._install_deps(entry)
+
+    def _install_deps(self, entry):
+        """安装期间再来一次直接忽略；`_dep_install` 非空即表示还在装。"""
+        if self._dep_install is not None:
+            return
+        proc = mc_install.InstallProcess()
+        self._dep_install = proc
+        self._dep_entry = entry
+        proc.start(on_done=lambda error: self.dep_install_done.emit(error))
+        self._show_install_wait(entry)
+
+    def _show_install_wait(self, entry):
+        """安装中另开一个模态提示，装完由结果提示替换。"""
+        from pet.ui.ink_dialog import Answer, InkDialog
+        from pet.ui.qss import BUTTON_QSS
+
+        dialog = InkDialog(
+            self, title=f"正在安装 {entry.label} 依赖",
+            text="首次安装要下载依赖包，可能要几分钟，完成后会自动提示。",
+            buttons=[(Answer.REJECT, "后台继续", BUTTON_QSS)],
+            default=Answer.REJECT, center_on_screen=True)
+        self._install_dialog = dialog
+        dialog.exec()
+        self._install_dialog = None
+
+    def _on_dep_install_done(self, error: str):
+        from pet.ui.ink_dialog import notify
+
+        entry, self._dep_entry = self._dep_entry, None
+        self._dep_install = None
+        if self._install_dialog is not None:
+            self._install_dialog.reject()
+            self._install_dialog = None
+        if entry is None:
+            return
+        if error:
+            notify(self, title="依赖安装失败",
+                   text=f"{error}\n\n检查网络后重新点开菜单项再试一次。",
+                   warning=True, center_on_screen=True)
+            return
+        notify(self, title="依赖安装完成", text=f"{entry.label} 的依赖已装好。",
+               center_on_screen=True)
+        self._show_playtogether_panel(entry.game_id)
+
     def _build_playtogether_menu(self, parent):
-        """陪玩子菜单：遍历已登记的游戏，菜单项与工具子菜单同形。"""
-        games = registered_games()
+        """一起玩子菜单：遍历已登记的游戏，菜单项与工具子菜单同形。"""
+        games = registered_playtogethers()
         if not games:
             return None
-        play_menu = StickyMenu("陪玩", parent)
+        play_menu = StickyMenu("一起玩", parent)
         for entry in games:
             action = play_menu.addAction(entry.label)
             action.triggered.connect(
@@ -846,11 +915,18 @@ class PetWindow(TransparentWindow):
         return play_menu
 
     def _show_playtogether_panel(self, game_id: str):
-        """展示该游戏的面板；首次打开时才创建。"""
+        """展示该游戏的面板；首次打开时才创建。依赖不全则弹提示不打开。"""
+        entry = find_playtogether(game_id)
+        if entry is None:
+            return
+        missing = check_dependencies(entry)
+        if missing:
+            self._notify_missing_deps(entry, missing)
+            return
+
         panel = self._playtogether_panels.get(game_id)
         if panel is None:
-            entry = next((e for e in registered_games() if e.game_id == game_id), None)
-            if entry is None or entry.panel_factory is None:
+            if entry.panel_factory is None:
                 return
             panel = entry.panel_factory()
             self._playtogether_panels[game_id] = panel

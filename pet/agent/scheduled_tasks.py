@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from pet.agent.state import PetState
 from pet.brain.memory_merge import run_merge
 from pet.config import config
-from pet.playtogether.yield_to import game_active as playtogether_active
+from pet.playtogether.desktop_yield import session_active as playtogether_active
 
 logger = logging.getLogger(__name__)
 

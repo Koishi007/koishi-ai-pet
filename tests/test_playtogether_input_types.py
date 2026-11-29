@@ -1,8 +1,8 @@
 """类型表：五档声明推出全部行为，登记机制与落库映射按声明决定。"""
 
 from pet.brain.events import EVENT_TYPES
-from pet.playtogether.types import (
-    Delivery, Joins, clear_on_interrupt_types, input_types, lookup, register,
+from pet.playtogether.input_types import (
+    PRIORITY_EVENT, PRIORITY_SELF, Delivery, Joins, input_types, lookup, register,
     validate_delivery, waking_types,
 )
 
@@ -10,15 +10,16 @@ from pet.playtogether.types import (
 class TestDeliveryDeclarations:
     def test_five_levels_match_doc(self):
         expected = {
-            "STEER": (True, Joins.ANY_CALL),
-            "FOLLOW_UP": (True, Joins.OWN_CALL),
-            "CONTROL": (False, Joins.NONE),
-            "AMBIENT": (False, Joins.ANY_CALL),
-            "NOTICE": (False, Joins.ANY_CALL),
+            "STEER": (True, Joins.ANY_CALL, False),
+            "FOLLOW_UP": (True, Joins.OWN_CALL, False),
+            "CONTROL": (False, Joins.NONE, False),
+            "AMBIENT": (False, Joins.ANY_CALL, False),
+            "NOTICE": (False, Joins.ANY_CALL, True),
         }
-        assert {level.name: (level.wakes, level.joins) for level in Delivery} == expected
+        assert {level.name: (level.wakes, level.joins, level.escalates)
+                for level in Delivery} == expected
 
-    def test_wakes_decides_ripeness_participation(self):
+    def test_wakes_decides_wake_participation(self):
         for item in input_types().values():
             assert (item.type_id in waking_types()) is item.delivery.wakes
 
@@ -29,19 +30,28 @@ class TestDeliveryDeclarations:
             assert contains_plain <= contains_when_answer_due
 
     def test_illegal_combinations_rejected(self):
-        for wakes, joins in ((True, Joins.NONE), (False, Joins.OWN_CALL)):
+        for wakes, joins, escalates in ((True, Joins.NONE, False),
+                                        (False, Joins.OWN_CALL, False),
+                                        (True, Joins.ANY_CALL, True),
+                                        (False, Joins.NONE, True)):
             try:
-                validate_delivery(wakes, joins)
+                validate_delivery(wakes, joins, escalates)
             except ValueError:
                 continue
-            raise AssertionError(f"wakes={wakes} joins={joins} 应当被拒绝")
+            raise AssertionError(
+                f"wakes={wakes} joins={joins} escalates={escalates} 应当被拒绝")
 
 
 class TestSystemTypes:
-    def test_system_package_registers_four_generic_types(self):
+    def test_system_package_registers_five_generic_types(self):
         system_types = {name: item for name, item in input_types().items()
                         if item.owner == "playtogether"}
-        assert set(system_types) == {"query", "end", "tick", "task_done"}
+        assert set(system_types) == {"query", "end", "tick", "task_done", "self_start"}
+
+    def test_self_start_is_lower_priority_than_events(self):
+        assert lookup("self_start").priority == PRIORITY_SELF
+        for name in ("query", "end", "tick", "task_done"):
+            assert lookup(name).priority == PRIORITY_EVENT
 
     def test_every_type_maps_within_event_whitelist(self):
         for item in input_types().values():
@@ -57,7 +67,24 @@ class TestSystemTypes:
         spec = lookup("end")
         assert spec.delivery is Delivery.CONTROL
         assert spec.event_type == ""
-        assert "end" in clear_on_interrupt_types()
+
+    def test_only_control_types_carry_a_handler(self):
+        for item in input_types().values():
+            assert (item.handler is not None) is (item.delivery is Delivery.CONTROL)
+
+    def test_control_without_handler_rejected(self):
+        try:
+            register("pause", Delivery.CONTROL, owner="shooter")
+        except ValueError:
+            return
+        raise AssertionError("控制档缺少执行函数应当被拒绝")
+
+    def test_always_urgent_on_non_waking_level_rejected(self):
+        try:
+            register("bad_urgent", Delivery.AMBIENT, always_urgent=True, owner="test")
+        except ValueError:
+            return
+        raise AssertionError("不参与熟度的档声明恒急应当被拒绝")
 
     def test_unknown_type_raises(self):
         try:

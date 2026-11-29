@@ -2,9 +2,10 @@
 
 from pet.brain.events import EventStore
 from pet.brain.projection import Profile, project
-from pet.playtogether.context import (
-    ACTIVE_KEY, PARENT_KEY, enter_session, game_budget, leave_session, recover_on_startup,
+from pet.playtogether.session_window import (
+    ACTIVE_KEY, PARENT_KEY, enter_session, leave_session, recover_on_startup,
 )
+from pet.playtogether.turn import playtogether_budget
 
 
 def store(tmp_path) -> EventStore:
@@ -51,31 +52,41 @@ class TestSessionSwitch:
 
 
 class TestBudget:
-    def test_game_budget_reads_play_keys(self):
-        from pet.config import config
+    def test_playtogether_budget_reads_adapter_quota(self):
+        from pet.playtogether.minecraft.core import MinecraftAdapter
 
-        budget = game_budget()
-        assert budget.max_entries == config.PLAY_CONTEXT_ENTRIES
-        assert budget.max_tokens == config.PLAY_CONTEXT_TOKENS
-        assert budget.max_groups == config.PLAY_CONTEXT_GROUPS
+        adapter = MinecraftAdapter()
+        adapter.connect({"context_entries": 150, "context_tokens": 16384,
+                         "context_groups": 30}, None)
+        budget = playtogether_budget(adapter)
+        assert budget.max_entries == 150
+        assert budget.max_tokens == 16384
+        assert budget.max_groups == 30
 
     def test_max_groups_not_derived(self):
-        from pet.config import config
+        from pet.playtogether.minecraft.core import MinecraftAdapter
 
-        budget = game_budget()
+        adapter = MinecraftAdapter()
+        adapter.connect({"context_entries": 200, "context_tokens": 32768,
+                         "context_groups": 40}, None)
+        budget = playtogether_budget(adapter)
         assert budget.max_groups != int(budget.max_entries * 0.4)
-        assert budget.max_groups == config.PLAY_CONTEXT_GROUPS
+        assert budget.max_groups == 40
 
     def test_entries_capped_at_configured_limit(self, tmp_path):
-        from pet.config import config
+        from pet.playtogether.minecraft.core import MinecraftAdapter
 
+        adapter = MinecraftAdapter()
+        adapter.connect({"context_entries": 200, "context_tokens": 32768,
+                         "context_groups": 40}, None)
+        budget = playtogether_budget(adapter)
         s = store(tmp_path)
         enter_session(s)
-        for index in range(config.PLAY_CONTEXT_ENTRIES + 50):
+        for index in range(budget.max_entries + 50):
             s.append("user_msg", {"text": f"第{index}条"})
-        messages = project(s.load(), Profile(), game_budget())
+        messages = project(s.load(), Profile(), budget)
         dialogue = [m for m in messages if str(m).startswith("第")]
-        assert len(dialogue) <= config.PLAY_CONTEXT_ENTRIES
+        assert len(dialogue) <= budget.max_entries
 
 
 class TestRecovery:

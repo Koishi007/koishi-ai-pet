@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from pet.playtogether.game_bridge import (
+from pet.playtogether.bridge import (
     REPLY_TIMEOUT_S, BridgeError, GameBridgeClient, GameBridgeProcess, bridge_dir,
     parse_ready_line, tool_timeout_for,
 )
@@ -203,7 +203,7 @@ class TestStubBridge:
             proc.stop()
 
     def test_version_mismatch_rejected(self):
-        import pet.playtogether.game_bridge as module
+        import pet.playtogether.bridge as module
 
         proc, ready = self.start_bridge()
         original = module.PROTOCOL_VERSION

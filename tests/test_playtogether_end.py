@@ -2,7 +2,7 @@
 
 from pet.brain.events import EventStore
 from pet.brain.llm_types import Completion
-from pet.playtogether.context import (
+from pet.playtogether.session_window import (
     ACTIVE_KEY, PARENT_KEY, SKIP_UNDER_S, SessionFinisher, flatten_events, summary_messages,
 )
 from pet.playtogether.session import GameSession
@@ -35,24 +35,22 @@ def setup(tmp_path, content=None, raises=None, skip_under_s=SKIP_UNDER_S):
     gateway = FakeGateway(content or "摘要正文", raises)
     clock = Clock()
     background: list = []
-    closed: list = []
 
     finisher = SessionFinisher(
         store=store, gateway=gateway,
         run_in_background=lambda fn: background.append(fn),
-        close_bridge=lambda: closed.append(True),
         clock=clock, skip_under_s=skip_under_s)
 
-    from pet.playtogether.context import enter_session
+    from pet.playtogether.session_window import enter_session
 
     game_id = enter_session(store)
     finisher.mark_started(game_id)
-    return store, desktop_id, game_id, gateway, clock, background, closed, finisher
+    return store, desktop_id, game_id, gateway, clock, background, finisher
 
 
 class TestSummaryWriteback:
     def test_long_session_writes_summary_to_desktop(self, tmp_path):
-        store, desktop_id, game_id, gateway, clock, background, closed, finisher = setup(tmp_path)
+        store, desktop_id, game_id, gateway, clock, background, finisher = setup(tmp_path)
         store.append("user_msg", {"text": "去挖点矿"})
         store.append("assistant_turn", {"v": 1, "summary": "去挖矿"})
         clock.now += SKIP_UNDER_S + 1
@@ -64,14 +62,14 @@ class TestSummaryWriteback:
         assert summaries[0].payload["text"] == "摘要正文"
 
     def test_short_session_skips_summary(self, tmp_path):
-        store, _desktop, _game, _gateway, clock, background, _closed, finisher = setup(tmp_path)
+        store, _desktop, _game, _gateway, clock, background, finisher = setup(tmp_path)
         store.append("user_msg", {"text": "刚进来"})
         clock.now += SKIP_UNDER_S - 1
         finisher.finish("user")
         assert background == []
 
     def test_finish_returns_immediately(self, tmp_path):
-        store, _desktop, _game, gateway, clock, background, _closed, finisher = setup(tmp_path)
+        store, _desktop, _game, gateway, clock, background, finisher = setup(tmp_path)
         store.append("user_msg", {"text": "去挖矿"})
         clock.now += SKIP_UNDER_S + 1
         finisher.finish("user")
@@ -80,7 +78,7 @@ class TestSummaryWriteback:
         assert len(gateway.calls) == 1
 
     def test_gateway_failure_does_not_raise(self, tmp_path):
-        store, desktop_id, _game, _gateway, clock, background, _closed, finisher = setup(
+        store, desktop_id, _game, _gateway, clock, background, finisher = setup(
             tmp_path, raises=RuntimeError("端点不可用"))
         store.append("user_msg", {"text": "去挖矿"})
         clock.now += SKIP_UNDER_S + 1
@@ -89,7 +87,7 @@ class TestSummaryWriteback:
         assert [e for e in store.load(session_id=desktop_id) if e.type == "summary"] == []
 
     def test_empty_summary_not_written(self, tmp_path):
-        store, desktop_id, _game, _gateway, clock, background, _closed, finisher = setup(
+        store, desktop_id, _game, _gateway, clock, background, finisher = setup(
             tmp_path, content="  ")
         store.append("user_msg", {"text": "去挖矿"})
         clock.now += SKIP_UNDER_S + 1
@@ -99,22 +97,21 @@ class TestSummaryWriteback:
 
 
 class TestFinishSequence:
-    def test_bridge_closed_and_session_switched(self, tmp_path):
-        store, desktop_id, _game, _gateway, clock, _background, closed, finisher = setup(tmp_path)
+    def test_finish_switches_back_to_desktop(self, tmp_path):
+        store, desktop_id, _game, _gateway, clock, _background, finisher = setup(tmp_path)
         clock.now += SKIP_UNDER_S + 1
         finisher.finish("user")
-        assert closed == [True]
         assert store.current_session_id() == desktop_id
         assert not store.meta_get(ACTIVE_KEY)
 
     def test_parent_key_kept_for_next_time(self, tmp_path):
-        store, desktop_id, _game, _gateway, clock, _background, _closed, finisher = setup(tmp_path)
+        store, desktop_id, _game, _gateway, clock, _background, finisher = setup(tmp_path)
         clock.now += SKIP_UNDER_S + 1
         finisher.finish("user")
         assert store.meta_get(PARENT_KEY) == desktop_id
 
     def test_second_finish_is_noop(self, tmp_path):
-        store, _desktop, _game, _gateway, clock, background, _closed, finisher = setup(tmp_path)
+        store, _desktop, _game, _gateway, clock, background, finisher = setup(tmp_path)
         store.append("user_msg", {"text": "去挖矿"})
         clock.now += SKIP_UNDER_S + 1
         finisher.finish("user")
@@ -157,3 +154,4 @@ class TestSessionEndIntegration:
         session.pump()
         assert session.has_active_session() is False
         assert reasons == ["user"]
+

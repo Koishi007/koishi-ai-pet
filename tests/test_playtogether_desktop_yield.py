@@ -3,7 +3,7 @@
 import logging
 
 from pet.playtogether import get_game_session, reset_game_session
-from pet.playtogether.yield_to import game_active
+from pet.playtogether.desktop_yield import session_active
 
 
 class FakeStore:
@@ -18,14 +18,14 @@ class FakeStore:
 class TestGameActive:
     def test_false_without_session(self):
         reset_game_session()
-        assert game_active() is False
+        assert session_active() is False
 
     def test_true_after_start(self):
         reset_game_session()
         session = get_game_session()
         session.start()
         try:
-            assert game_active() is True
+            assert session_active() is True
         finally:
             reset_game_session()
 
@@ -35,7 +35,7 @@ class TestGameActive:
         session.start()
         session.end(reason="user")
         try:
-            assert game_active() is False
+            assert session_active() is False
         finally:
             reset_game_session()
 

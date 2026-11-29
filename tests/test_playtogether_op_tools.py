@@ -49,13 +49,22 @@ class TestArgsSchema:
         assert op_args_schema({}) == {}
         assert op_args_schema(None) == {}
 
+    def test_plan_steps_get_structured_desc(self):
+        schema = op_args_schema({"steps": "array"}, "plan")
+        assert schema["steps"]["type"] == "list"
+        assert "op" in schema["steps"]["desc"]
+
+    def test_other_ops_keep_generic_desc(self):
+        schema = op_args_schema({"steps": "array"}, "goto")
+        assert "array" in schema["steps"]["desc"]
+
 
 class TestRegisterOps:
     def test_ops_become_tool_methods(self, minecraft_tool):
         client = FakeClient()
         registered = register_ops(client, "minecraft", OPS)
         assert registered == ["state", "goto"]
-        assert set(minecraft_tool.methods) == {"start", "stop", "state", "goto"}
+        assert {"state", "goto"} <= set(minecraft_tool.methods)
 
     def test_sync_op_returns_bridge_data(self, minecraft_tool):
         register_ops(FakeClient({"headline": "坐标 0,64,0"}), "minecraft", OPS)
@@ -81,14 +90,16 @@ class TestRegisterOps:
     def test_reregister_replaces_method(self, minecraft_tool):
         register_ops(FakeClient(), "minecraft", OPS)
         register_ops(FakeClient(), "minecraft", OPS)
-        assert set(minecraft_tool.methods) == {"start", "stop", "state", "goto"}
+        assert {"state", "goto"} <= set(minecraft_tool.methods)
 
 
 class TestClearOps:
-    def test_clear_keeps_command_methods(self, minecraft_tool):
+    def test_clear_drops_dynamic_ops_only(self, minecraft_tool):
         register_ops(FakeClient(), "minecraft", OPS)
-        clear_ops("minecraft", keep=("start", "stop"))
-        assert set(minecraft_tool.methods) == {"start", "stop"}
+        clear_ops("minecraft")
+        assert "state" not in minecraft_tool.methods
+        assert "goto" not in minecraft_tool.methods
+        assert {"start", "stop", "remember_place", "list_places"} <= set(minecraft_tool.methods)
 
     def test_clear_unknown_tool_is_noop(self):
         clear_ops("ghost")
@@ -104,7 +115,7 @@ class TestMinecraftRegistration:
         assert "stop" in minecraft_tool.methods
 
     def test_game_types_registered_under_owner(self):
-        from pet.playtogether.types import Delivery, lookup
+        from pet.playtogether.input_types import Delivery, lookup
 
         assert lookup("hurt").owner == "minecraft"
         assert lookup("hurt").always_urgent is True

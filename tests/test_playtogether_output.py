@@ -1,7 +1,7 @@
 """输出规范：标签解析、未知标签忽略、Goal 拼进 summary 后能被投影读回。"""
 
 from pet.brain.events import EventStore
-from pet.brain.output import EMOTION_NAMES
+from pet.brain.output import EMOTIONS, EMOTION_NAMES
 from pet.brain.projection import Budget, Profile, project
 from pet.playtogether.output import GameSessionOutput, parse
 from pet.playtogether.prompts import build_system_prompt
@@ -36,6 +36,13 @@ class TestParse:
         assert out.summary == "挖矿"
         assert not hasattr(out, "actions")
         assert not hasattr(out, "mood_deltas")
+
+    def test_memory_line_is_kept_apart_from_summary(self):
+        out = parse("Summary: 挖矿\nMemory: user_preference 主人喜欢先挖铁 | keywords:铁 | importance:4\n")
+        assert out.summary == "挖矿"
+        assert "先挖铁" in out.memory
+        assert "先挖铁" not in out.summary
+        assert out.memory not in out.assistant_fields().values()
 
     def test_unlabeled_body_ignored(self):
         out = parse("我先去砍树了\nSummary: 砍树\n")
@@ -86,13 +93,18 @@ class TestSystemPrompt:
     def test_contains_identity_and_output_spec(self):
         text = build_system_prompt("Minecraft")
         assert "陪主人一起玩游戏" in text
-        assert "陪玩中：Minecraft" in text
+        assert "一起玩中：Minecraft" in text
         assert "Summary:" in text
-        assert "Action" in text
+        assert EMOTIONS[0] in text
 
     def test_does_not_claim_desktop_body(self):
         text = build_system_prompt("Minecraft")
         assert "生活在电脑桌面上" not in text
+
+    def test_tool_use_is_the_only_way_to_act(self):
+        text = build_system_prompt("Minecraft")
+        assert "调用对应的动作工具" in text
+        assert "不会让身体动一下" in text
 
     def test_prompt_is_stable_across_calls(self):
         assert build_system_prompt("Minecraft") == build_system_prompt("Minecraft")

@@ -1,0 +1,166 @@
+"""单轮计算：工具轮次、历史合并与投影配额。"""
+
+from pet.brain.events import EventStore
+from pet.brain.llm_types import Completion, ToolCall
+from pet.playtogether.minecraft.core import MinecraftAdapter
+from pet.playtogether.turn import GameTurn, history_messages, playtogether_budget
+
+
+class ScriptedGateway:
+    """按脚本依次返回补全结果；记录每次请求的 messages 与 tools。
+
+    `complete` 现在是流式调用，返回 (原始文本, 工具调用表)。
+    """
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls: list = []
+
+    def __call__(self, messages, tools=None, **_kwargs):
+        self.calls.append((messages, tools))
+        reply = self.replies.pop(0)
+        calls = [{"id": call.id, "name": call.name, "arguments": call.arguments}
+                 for call in (reply.tool_calls or ())]
+        return reply.content or "", calls
+
+
+def turn(replies, **kwargs) -> tuple[GameTurn, ScriptedGateway]:
+    gateway = ScriptedGateway(replies)
+    kwargs.setdefault("game_name", "minecraft")
+    return GameTurn(complete=gateway, **kwargs), gateway
+
+
+class TestToolRounds:
+    def test_final_answer_without_tools(self):
+        game, gateway = turn([Completion(content="Summary: 等一下\n")])
+        output = game([], None)
+        assert output.summary == "等一下"
+        assert len(gateway.calls) == 1
+
+    def test_tool_call_is_executed_and_feeds_next_round(self):
+        replies = [
+            Completion(tool_calls=(ToolCall(id="c1", name="missing__op", arguments="{}"),)),
+            Completion(content="Summary: 挖好了\n"),
+        ]
+        records = []
+        game, gateway = turn(replies, record_tool_events=lambda *args: records.append(args))
+        output = game([], None)
+
+        assert output.summary == "挖好了"
+        assert len(gateway.calls) == 2
+        second_messages = gateway.calls[1][0]
+        assert any(message.get("role") == "tool" for message in second_messages)
+        assert records, "工具调用应写成同组事件"
+
+    def test_tool_rounds_are_bounded(self):
+        call = ToolCall(id="c1", name="missing__op", arguments="{}")
+        game, gateway = turn([Completion(tool_calls=(call,))] * 6, max_rounds=2)
+        game([], None)
+        assert len(gateway.calls) == 3
+
+    def test_speech_in_tool_round_is_narrated_before_tools_run(self):
+        """工具轮次的台词必须先播，动作下发前主人已经听到。"""
+        order = []
+        replies = [
+            Completion(content="Summary: 去挖\nSpeech: 我这就去挖\n",
+                       tool_calls=(ToolCall(id="c1", name="missing__op", arguments="{}"),)),
+            Completion(content="Summary: 挖好了\n"),
+        ]
+        game, _gateway = turn(replies, narrate=order.append)
+        game([], None)
+        assert [o.speech for o in order] == ["我这就去挖"]
+
+    def test_final_answer_is_not_narrated_twice(self):
+        narrated = []
+        game, _gateway = turn([Completion(content="Summary: 好了\nSpeech: 挖到了\n")],
+                              narrate=narrated.append)
+        output = game([], None)
+        assert narrated == []
+        assert output.speech == "挖到了"
+
+    def test_aside_reaches_speaker(self):
+        spoken = []
+        replies = [
+            Completion(tool_calls=(ToolCall(id="c1", name="missing__op",
+                                            arguments='{"aside": "唔...动手了"}'),)),
+            Completion(content="Summary: ok\n"),
+        ]
+        game, _gateway = turn(replies, speak_aside=spoken.append)
+        game([], None)
+        assert spoken == ["唔...动手了"]
+
+    def test_aside_is_not_passed_to_handler(self):
+        replies = [
+            Completion(tool_calls=(ToolCall(id="c1", name="missing__op",
+                                            arguments='{"aside": "自言自语"}'),)),
+            Completion(content="Summary: ok\n"),
+        ]
+        game, gateway = turn(replies, speak_aside=lambda text: None)
+        game([], None)
+        tool_message = [m for m in gateway.calls[1][0] if m.get("role") == "tool"][0]
+        assert "自言自语" not in str(tool_message)
+
+
+class TestMessages:
+    def test_system_prompt_stays_first_and_single(self):
+        history = [
+            {"role": "system", "content": "旧摘要"},
+            {"role": "assistant", "content": "Summary: 先砍树"},
+            {"role": "user", "content": "[10:00] 主人：在吗"},
+        ]
+        game, gateway = turn([Completion(content="Summary: ok\n")],
+                             history=lambda skip=(): history)
+        game([], None)
+        messages = gateway.calls[0][0]
+        assert [message["role"] for message in messages] == ["system", "assistant", "user", "user"]
+        assert "旧摘要" in messages[0]["content"]
+
+    def test_scene_and_note_reach_current_turn(self):
+        game, gateway = turn([Completion(content="Summary: ok\n")],
+                             observe=lambda: "[实时场面] 血量 20/20")
+        entry = type("Entry", (), {"text": "主人：过来"})()
+        game([entry], "其间还有约 2 件事没有记下")
+        current = gateway.calls[0][0][-1]["content"]
+        assert "血量" in current and "主人：过来" in current and "2 件事" in current
+
+
+    def test_history_skips_entries_already_given_this_turn(self, tmp_path):
+        store = EventStore(str(tmp_path / "pet.db"))
+        session_id = store.current_session_id()
+        first = store.append("user_msg", {"text": "第一条"}, session_id=session_id)
+        store.append("assistant_turn", {"v": 1, "summary": "回应第一条"}, session_id=session_id)
+        second = store.append("user_msg", {"text": "第二条"}, session_id=session_id)
+
+        from pet.playtogether.turn import history_messages
+
+        messages = history_messages(store, session_id, None, 0.0, skip=(second.seq,))
+        text = "\n".join(str(m.get("content")) for m in messages)
+        assert "第一条" in text
+        assert "第二条" not in text
+        assert first.seq != second.seq
+
+
+class TestBudget:
+    def test_playtogether_budget_reads_adapter_quota(self):
+        adapter = MinecraftAdapter()
+        adapter.connect({"context_entries": 150, "context_tokens": 16384,
+                         "context_groups": 30}, None)
+        budget = playtogether_budget(adapter)
+        assert budget.max_entries == 150
+        assert budget.max_tokens == 16384
+        assert budget.max_groups == 30
+
+    def test_entries_capped_at_configured_limit(self, tmp_path):
+        adapter = MinecraftAdapter()
+        adapter.connect({"context_entries": 20, "context_tokens": 32768,
+                         "context_groups": 40}, None)
+        store = EventStore(str(tmp_path / "pet.db"))
+        session_id = store.current_session_id()
+        for index in range(60):
+            store.append("user_msg", {"text": f"第{index}条"}, session_id=session_id)
+        messages = history_messages(store, session_id, adapter, 0.0)
+        dialogue = [m for m in messages if str(m.get("content", "")).startswith("第")]
+        assert len(dialogue) <= playtogether_budget(adapter).max_entries
+
+    def test_history_is_empty_without_store(self):
+        assert history_messages(None, "", None, 0.0) == []

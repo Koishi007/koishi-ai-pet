@@ -1,55 +1,82 @@
-"""托盘陪玩子菜单：按已登记游戏扫描，与工具子菜单同形。"""
+"""一起玩游戏登记与依赖校验。"""
 
-import pytest
-
-from pet.playtogether import reset_game_session
-from pet.playtogether.games import register_game, registered_games
-
-
-@pytest.fixture
-def window():
-    from PySide6.QtWidgets import QApplication, QMenu
-
-    app = QApplication.instance() or QApplication([])
-    reset_game_session()
-    from pet.ui.pet_window import PetWindow
-
-    widget = PetWindow()
-    parent = QMenu()
-    yield widget, parent
-    widget.deleteLater()
-    reset_game_session()
+from pet.playtogether import catalog as pet_games
+from pet.playtogether.catalog import register_playtogether, registered_playtogethers
+from pet.playtogether.launcher import check_dependencies
 
 
-def make_qt_panel():
-    """真实 QWidget 面板：菜单入口要求可显示控件。"""
-    from PySide6.QtWidgets import QWidget
+class TestDependencyCheck:
+    def test_no_requirements_means_runnable(self):
+        register_playtogether("plain", "Plain")
+        assert check_dependencies(pet_games.find_playtogether("plain")) == []
 
-    class _Panel(QWidget):
-        GAME_ID = "probe"
+    def test_missing_python_module_reported(self):
+        register_playtogether("needs_py", "NeedsPy",
+                      python_modules=("definitely_not_a_module_xyz",))
+        missing = check_dependencies(pet_games.find_playtogether("needs_py"))
+        assert [(item.kind, item.name) for item in missing] == [
+            ("python", "definitely_not_a_module_xyz")]
 
-        def __init__(self):
-            super().__init__()
-            self.opened = False
+    def test_missing_node_reported(self, monkeypatch):
+        from pet.config import config
 
-        def show(self):
-            self.opened = True
-            super().show()
+        monkeypatch.setattr(config, "PLAY_BRIDGE_NODE", "node-does-not-exist-xyz")
+        register_playtogether("needs_node", "NeedsNode",
+                      node_packages=("mineflayer",))
+        missing = check_dependencies(pet_games.find_playtogether("needs_node"))
+        assert [item.kind for item in missing] == ["node"]
 
-    return _Panel()
+    def test_absent_node_modules_are_all_missing(self, tmp_path, monkeypatch):
+        from pet.config import config
+
+        monkeypatch.setattr(config, "PLAY_BRIDGE_DIR", str(tmp_path))
+        register_playtogether("needs_modules", "NeedsModules",
+                      node_packages=("mineflayer", "vec3"))
+        missing = check_dependencies(pet_games.find_playtogether("needs_modules"))
+        assert sorted(item.name for item in missing) == ["mineflayer", "vec3"]
+
+    def test_installed_node_modules_are_not_missing(self, tmp_path, monkeypatch):
+        from pet.config import config
+
+        package_dir = tmp_path / "node_modules" / "vec3"
+        package_dir.mkdir(parents=True)
+        (package_dir / "package.json").write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(config, "PLAY_BRIDGE_DIR", str(tmp_path))
+        register_playtogether("has_modules", "HasModules", node_packages=("vec3",))
+        assert check_dependencies(pet_games.find_playtogether("has_modules")) == []
+
+    def test_auto_install_only_when_packages_missing(self, tmp_path, monkeypatch):
+        from pet.config import config
+        from pet.playtogether.launcher import MissingDependency, can_auto_install
+
+        monkeypatch.setattr(config, "PLAY_BRIDGE_DIR", str(tmp_path))
+        register_playtogether("needs_pkg", "NeedsPkg", node_packages=("vec3",))
+        missing = check_dependencies(pet_games.find_playtogether("needs_pkg"))
+        assert can_auto_install(missing) is True
+
+        for kind, name in (("node", "node"), ("npm", "npm"), ("python", "x")):
+            assert can_auto_install([MissingDependency(kind, name, "说明")]) is False
+
+    def test_minecraft_declares_its_dependencies(self):
+        from pet.playtogether.minecraft import register
+
+        register()
+        entry = pet_games.find_playtogether("minecraft")
+        assert "mineflayer" in entry.node_packages
+        assert "websockets" in entry.python_modules
 
 
 class TestGameRegistration:
     def test_register_and_scan(self):
-        register_game("probe", "Probe Game")
-        entries = [e for e in registered_games() if e.game_id == "probe"]
+        register_playtogether("probe", "Probe Game")
+        entries = [e for e in registered_playtogethers() if e.game_id == "probe"]
         assert len(entries) == 1
         assert entries[0].label == "Probe Game"
 
     def test_reregister_overwrites(self):
-        register_game("probe", "First")
-        register_game("probe", "Second")
-        entries = [e for e in registered_games() if e.game_id == "probe"]
+        register_playtogether("probe", "First")
+        register_playtogether("probe", "Second")
+        entries = [e for e in registered_playtogethers() if e.game_id == "probe"]
         assert len(entries) == 1
         assert entries[0].label == "Second"
 
@@ -57,41 +84,4 @@ class TestGameRegistration:
         from pet.playtogether.minecraft import register
 
         register()
-        assert any(e.game_id == "minecraft" for e in registered_games())
-
-
-class TestMenu:
-    def test_menu_lists_registered_games(self, window):
-        widget, parent = window
-        register_game("probe", "Probe Game", panel_factory=make_qt_panel)
-        menu = widget._build_playtogether_menu(parent)
-        assert menu is not None
-        labels = [action.text() for action in menu.actions()]
-        assert "Probe Game" in labels
-
-    def test_menu_absent_without_games(self, window):
-        """没有登记任何游戏时不显示陪玩菜单。"""
-        widget, parent = window
-        import pet.playtogether.games as games_module
-
-        saved = dict(games_module._GAMES)
-        games_module._GAMES.clear()
-        try:
-            assert widget._build_playtogether_menu(parent) is None
-        finally:
-            games_module._GAMES.update(saved)
-
-    def test_click_opens_panel_and_caches(self, window):
-        widget, parent = window
-        register_game("probe", "Probe Game", panel_factory=make_qt_panel)
-        menu = widget._build_playtogether_menu(parent)
-        action = next(a for a in menu.actions() if a.text() == "Probe Game")
-        action.trigger()
-
-        panel = widget._playtogether_panels.get("probe")
-        assert panel is not None
-        assert panel.GAME_ID == "probe"
-
-        # 再次点击复用同一实例
-        action.trigger()
-        assert widget._playtogether_panels.get("probe") is panel
+        assert any(e.game_id == "minecraft" for e in registered_playtogethers())

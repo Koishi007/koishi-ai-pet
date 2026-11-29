@@ -1,15 +1,10 @@
-"""WS 控制桥客户端：子进程拉起、握手、能力发现与事件分发。
-
-桥由 Python 按需拉起，会话结束即关闭。token 经环境变量传给子进程，
-不走命令行：命令行会出现在进程列表里。
-
-桥的 `reply` 超时必须短于工具方法超时，否则工具先超时、`reply` 到达时已无人接收。
-"""
+"""WS 控制桥客户端：子进程拉起、握手、能力发现与事件分发。"""
 
 import asyncio
 import json
 import logging
 import os
+import psutil
 import queue
 import secrets
 import subprocess
@@ -29,6 +24,9 @@ CODE_VERSION_MISMATCH = "version_mismatch"
 CODE_NOT_CONNECTED = "not_connected"
 
 _READY_TIMEOUT_S = 30.0
+
+# WS 握手要等游戏客户端登录并进入世界才收到 ready，远程正版验证常超过 reply 超时
+CONNECT_TIMEOUT_S = 90.0
 
 # 启动失败时并入原因的 stderr 尾部行数
 _STDERR_TAIL_LINES = 5
@@ -60,6 +58,48 @@ def bridge_dir(explicit: str = "") -> str:
     return os.path.join(package_root, "game-bridge")
 
 
+def _is_bridge_process(proc, target: str) -> bool:
+    """命令行带 index.js，且工作目录或命令行落在桥目录下。"""
+    cmdline = " ".join(proc.info.get("cmdline") or [])
+    if "index.js" not in cmdline:
+        return False
+    joined = os.path.normcase(cmdline).replace("\\", "/")
+    if target in joined:
+        return True
+    try:
+        cwd = os.path.normcase(proc.cwd()).replace("\\", "/")
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return False
+    return cwd == target
+
+
+def reap_stale_bridges(directory: str) -> int:
+    """回收遗留的桥进程，返回终止的个数。"""
+    target = os.path.normcase(os.path.abspath(directory)).replace("\\", "/")
+    killed = 0
+    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+        if proc.info["pid"] == os.getpid():
+            continue
+        if "node" not in (proc.info.get("name") or "").lower():
+            continue
+        try:
+            if not _is_bridge_process(proc, target):
+                continue
+            proc.terminate()
+            proc.wait(timeout=5)
+        except psutil.NoSuchProcess:
+            continue
+        except (psutil.AccessDenied, psutil.TimeoutExpired):
+            try:
+                proc.kill()
+            except psutil.Error:
+                continue
+        killed += 1
+    if killed:
+        logger.info(f"[GameBridge] 回收遗留桥进程 {killed} 个")
+    return killed
+
+
 def parse_ready_line(line: str) -> dict | None:
     """解析 stdout 的就绪行；不是就绪行返回 None。"""
     if not line.startswith(READY_PREFIX):
@@ -74,10 +114,7 @@ def parse_ready_line(line: str) -> dict | None:
 
 
 class GameBridgeProcess:
-    """拉起桥子进程并读出就绪行。
-
-    stdout 只认带固定前缀的那一行，安装输出不混进来。
-    """
+    """拉起桥子进程并读出就绪行。"""
 
     def __init__(self, node: str, directory: str, game: str, settings: dict,
                  windows: dict | None = None, token: str | None = None):
@@ -103,6 +140,7 @@ class GameBridgeProcess:
 
     def start(self, timeout_s: float = _READY_TIMEOUT_S) -> dict:
         """启动子进程并等就绪行；超时或退出即为启动失败。"""
+        # token 走环境变量不走命令行：命令行会出现在进程列表里
         env = {**os.environ,
                "KOISHI_BRIDGE_TOKEN": self._token,
                "KOISHI_BRIDGE_GAME": self._game,
@@ -113,6 +151,7 @@ class GameBridgeProcess:
             cwd=self._dir, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             encoding="utf-8", errors="replace", bufsize=1,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         self._start_stderr_drain()
         ready = self._read_ready_line(timeout_s)
@@ -126,10 +165,7 @@ class GameBridgeProcess:
         return ready
 
     def _start_stderr_drain(self) -> None:
-        """常驻排空 stderr：缓冲填满会让子进程阻塞在写，桥假死。
-
-        保留最后几行，启动失败时并入原因，便于看出是不是缺依赖。
-        """
+        """常驻排空 stderr；缓冲填满会让子进程阻塞在写，桥假死。"""
         proc = self._proc
         if proc is None or proc.stderr is None:
             return
@@ -139,7 +175,7 @@ class GameBridgeProcess:
                 text = line.strip()
                 if not text:
                     continue
-                logger.debug(f"[GameBridge] {text}")
+                logger.info(f"[GameBridge] {text}")
                 self._stderr_tail.append(text)
                 if len(self._stderr_tail) > _STDERR_TAIL_LINES:
                     del self._stderr_tail[0]
@@ -197,10 +233,7 @@ class GameBridgeProcess:
 
 
 class GameBridgeClient:
-    """WS 客户端：请求 id 配对、事件分发与重连。
-
-    事件回调在 WS 读线程里被调用，调用方必须自己把它派到主线程。
-    """
+    """WS 客户端：请求 id 配对、事件分发与重连。"""
 
     def __init__(self, port: int, token: str):
         self._port = port
@@ -221,10 +254,7 @@ class GameBridgeClient:
         self._failure: BridgeError | None = None
 
     def start(self, timeout_s: float = REPLY_TIMEOUT_S) -> list[dict]:
-        """连上桥并完成握手，返回 op 清单。
-
-        握手失败抛出带稳定 `code` 的 `BridgeError`，由调用方决定是配置异常还是重试。
-        """
+        """连上桥并完成握手，返回 op 清单；失败抛出 `BridgeError`。"""
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
         if not self._ready_event.wait(timeout_s):
@@ -312,6 +342,11 @@ class GameBridgeClient:
         if name == "ready":
             self.ops = message.get("ops") or []
             self.game = message.get("game", "")
+            self._ready_event.set()
+            return
+        if name == "ready_failed":
+            self._handshake_error = BridgeError(
+                "connect_failed", message.get("headline") or "连接失败")
             self._ready_event.set()
             return
         callback = self.on_event

@@ -1,11 +1,6 @@
 'use strict';
 
-/**
- * 事件节流：按类型分档，档位由事件自身的紧迫性决定，不写死在这里。
- *
- * 统一窗口会把急件一起压住：被弓箭手射中若延迟两秒才叫醒，反应已经慢了。
- * 因此 immediate 逐条推送，urgent 短窗合并，normal 长窗合并。
- */
+/** 事件节流：档位由事件紧迫性决定；immediate 逐条推，urgent 短窗合并，normal 长窗合并。 */
 
 const CLASSES = {
   IMMEDIATE: 'immediate',
@@ -14,11 +9,7 @@ const CLASSES = {
 };
 
 class Throttle {
-  /**
-   * @param {object} windows  各档合并窗口毫秒数：{ urgent, normal }
-   * @param {function} now    时钟，测试可注入
-   * @param {number} deadband 状态未变的丢弃判据由调用方决定，这里只管窗口
-   */
+  /** windows 是各档合并窗口毫秒数，now 可注入用于测试。 */
   constructor(windows, now) {
     this.windows = {
       [CLASSES.URGENT]: Math.max(0, windows.urgent || 0),
@@ -28,12 +19,7 @@ class Throttle {
     this.pending = new Map();
   }
 
-  /**
-   * 投递一条事件。返回 true 表示应立即推送，false 表示已合并待发。
-   *
-   * mergeKey 相同的事件落在同一格：urgent 档保留窗口内最严重的一条，
-   * 由调用方通过 setSeverity 标记；normal 档只留最后一条。
-   */
+  /** 按 mergeKey 合窗：urgent 留窗口内最严重的一条，normal 只留最后一条。 */
   offer(eventClass, mergeKey, payload, severity) {
     if (eventClass === CLASSES.IMMEDIATE) {
       return { emit: true, payload };

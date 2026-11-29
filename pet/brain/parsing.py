@@ -3,6 +3,7 @@
 流式与非流式共用同一套行标签、字段解析与动作校验：改解析规则只需动这里。
 """
 
+import json
 import queue
 import threading
 import time
@@ -530,6 +531,25 @@ def parse_stream_chunks(stream, total_timeout: float, sink: BehaviorSink, tag: s
     return BehaviorParser(sink).collect_stream(
         stream, total_timeout, tag=tag, cancel_check=cancel_check,
         on_chunk=on_chunk, on_stream_end=on_stream_end, action_fallback=action_fallback)
+
+
+def clean_arguments(raw) -> str:
+    """解析后重新序列化：流式拼接残留会让后续请求被供应商拒绝。"""
+    try:
+        return json.dumps(json.loads(raw or "{}"), ensure_ascii=False)
+    except (json.JSONDecodeError, TypeError):
+        return "{}"
+
+
+def ordered_tool_calls(tool_calls_map: dict) -> list:
+    """把流式拼出的调用表按序整理成执行用的列表，参数就地清洗。"""
+    calls = []
+    for idx in sorted(tool_calls_map.keys()):
+        call = tool_calls_map[idx]
+        clean = clean_arguments(call.get("arguments"))
+        call["arguments"] = clean
+        calls.append({"id": call["id"], "name": call["name"], "arguments": clean})
+    return calls
 
 
 def _build_output(acc: dict, speech_streamed: bool) -> BehaviorOutput:

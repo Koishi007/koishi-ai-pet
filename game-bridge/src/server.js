@@ -1,10 +1,6 @@
 'use strict';
 
-/**
- * WS 服务端：单条连接、token 校验、op 路由与事件广播。
- *
- * 安全约束：只绑回环地址，token 经环境变量传入而不走命令行（进程列表可读）。
- */
+/** WS 服务端：单条连接、token 校验、op 路由与事件广播；只绑回环地址，token 走环境变量。 */
 
 const { WebSocketServer } = require('ws');
 const registry = require('./games/registry');
@@ -109,7 +105,10 @@ class BridgeServer {
       game: this.game,
       ops: this._impl ? this._impl.ops() : [],
     }));
-    this._impl.connect(this.settings || {}, emit, onReady);
+    const onFailed = (headline) => this._broadcast(protocol.event('ready_failed', {
+      headline: headline || '连接失败',
+    }));
+    this._impl.connect(this.settings || {}, emit, onReady, onFailed);
   }
 
   _offerEvent(name, payload) {

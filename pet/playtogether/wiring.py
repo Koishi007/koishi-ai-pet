@@ -1,0 +1,252 @@
+"""装配：把会话内核接到桌宠的说话通道、事件日志与 LLM 网关；接线只在 `install()` 一处。"""
+
+import logging
+import threading
+import time
+
+from pet.brain.budget import output_budget
+from pet.brain.parsing import ordered_tool_calls, parse_stream_chunks
+from pet.config import config
+from pet.playtogether import get_game_host, init_game_session, set_game_host
+from pet.playtogether.session_window import SessionFinisher, enter_session, leave_session
+from pet.playtogether.minecraft import register as register_minecraft
+from pet.playtogether.minecraft.core import MinecraftAdapter
+from pet.playtogether.turn import GameTurn, history_messages
+from pet.tools.registry import TOOL_REGISTRY
+
+logger = logging.getLogger(__name__)
+
+# 回忆类只读工具的分组：一起玩期间也要能主动查长期记忆
+RECALL_GROUP = "default"
+
+# 该分组里只放行这两个：喂食、回合制小游戏、终端命令在游戏进行中没有意义
+PLAYTOGETHER_TOOLS = frozenset({"recall__search", "recall__browse"})
+
+
+class _StreamSink:
+    """流式解析器要的最小落点：结束原因与未解析样本只记日志。"""
+
+    def note_finish_reason(self, reason):
+        logger.debug(f"[playtogether] finish_reason: {reason}")
+
+    def note_progress(self):
+        return None
+
+    def note_unparsed(self, sample: str):
+        logger.debug(f"[playtogether] unparsed sample: {sample[:80]!r}")
+
+
+class PlaytogetherWiring:
+    """会话与桌宠之间的接线。"""
+
+    def __init__(self, agent):
+        self._agent = agent
+        self._game_session_id = ""
+        self._finisher = None
+        self._adapter = MinecraftAdapter()
+
+    @property
+    def adapter(self):
+        """当前游戏的适配器；会话与启动流程都经它取游戏语义。"""
+        return self._adapter
+
+    def install(self, host) -> None:
+        """把依赖注入会话，并注册工具、命令与游戏输入类型。"""
+        register_minecraft()
+        # 宿主自己造的会话必须登记为单例，`get_game_session()` 取到的才是接好依赖的这个
+        init_game_session(host.session)
+        host.session.bind(
+            speak=self._speak,
+            show_emotion=self._show_emotion,
+            finish=self._finish,
+            turn=self._turn(),
+            record_turn=self._record_turn,
+            record_note=self._record_note,
+            adapter=self._adapter,
+            run_in_background=self._run_in_background,
+            memory_sink=lambda line: self._run_in_background(
+                lambda: self._save_memory(line)),
+        )
+        set_game_host(host)
+
+    def begin(self) -> dict:
+        """起会话前切到游戏会话窗口，并记下摘要起点。"""
+        store = self._agent.behavior.events
+        if store is None or not store.available:
+            return {"headline": "事件日志不可用，无法开始一起玩",
+                    "data": {"code": "store_unavailable"}}
+        if self._game_session_id:
+            return {"headline": "已经在一起玩，先结束当前会话",
+                    "data": {"code": "already_active"}}
+        self._game_session_id = enter_session(store)
+        game_session_id = self._game_session_id
+        return {"headline": "", "data": {"session_id": game_session_id}}
+
+    def mark_started(self) -> None:
+        """桥就绪后记下摘要起点。"""
+        if not self._game_session_id:
+            return
+        self._finisher = SessionFinisher(
+            store=self._agent.behavior.events, gateway=self._gateway(),
+            run_in_background=self._run_in_background)
+        self._finisher.mark_started(self._game_session_id)
+
+    def finish_now(self, reason: str) -> None:
+        """启动失败：切回桌面会话，不写摘要。"""
+        self._finisher = None
+        self._game_session_id = ""
+        store = self._agent.behavior.events
+        if store is None or not store.available:
+            return
+        try:
+            leave_session(store)
+        except Exception as e:
+            logger.warning(f"[playtogether] leave session failed ({reason}): {e}")
+
+    def _turn(self) -> GameTurn:
+        """一轮的完整计算；工具声明按当前游戏的工具分组取。"""
+        return GameTurn(
+            complete=self._call_llm,
+            game_name=self._adapter.game_id or "游戏",
+            tools=self._tools,
+            observe=self._observe_scene,
+            history=self._history,
+            record_tool_events=self._record_tool_events,
+            memory=self._memory_text,
+            narrate=self._narrate,
+            speak_aside=self._apply_speech,
+        )
+
+    def _narrate(self, output) -> None:
+        """工具轮次的中间台词，经会话回主线程播报。"""
+        host = get_game_host()
+        if host is not None:
+            host.session.narrate(output)
+
+    def _memory_text(self) -> str:
+        """召回与当前场面相关的长期记忆；记忆不可用时返回空串。"""
+        store = self._memory_store()
+        if store is None:
+            return ""
+        try:
+            return store.retrieve_context(self._observe_scene()) or ""
+        except Exception as e:
+            logger.warning(f"[playtogether] memory recall failed: {e}")
+            return ""
+
+    def _memory_store(self):
+        """长期记忆库；由装配入口注入，与桌面模式共用同一个实例。"""
+        return getattr(self._agent, "memory_store", None)
+
+    def _save_memory(self, line: str) -> None:
+        """记忆行交给记忆库；含 embedding 网络调用，放后台线程。"""
+        store = self._memory_store()
+        if store is None:
+            return
+        try:
+            store.save_from_line(line)
+        except Exception as e:
+            logger.warning(f"[playtogether] memory save failed: {e}")
+
+    def _tools(self) -> list:
+        """本轮下发的工具声明：游戏动作，加上显式放行的回忆类只读工具。"""
+        if self._adapter.client is None:
+            return []
+        group = self._adapter.tool_group
+        if not group:
+            return []
+        specs = TOOL_REGISTRY.to_tool_specs(groups={group})
+        return specs + [spec for spec in TOOL_REGISTRY.to_tool_specs(groups={RECALL_GROUP})
+                        if spec["name"] in PLAYTOGETHER_TOOLS]
+
+    def _history(self, skip: tuple = ()) -> list:
+        """本会话的历史消息；从事件日志投影，会话切换即换窗口。"""
+        return history_messages(
+            self._agent.behavior.events, self._game_session_id,
+            self._adapter, time.time(), skip)
+
+    def _observe_scene(self) -> str:
+        try:
+            observation = self._adapter.observe()
+        except Exception as e:
+            logger.warning(f"[playtogether] observe failed: {e}")
+            return ""
+        return self._adapter.scene_text(observation)
+
+    def _speak(self, text: str) -> None:
+        # 不走 TOOL_CTX.speech：那里无条件发信号，拦不住会话结束之后才到的台词
+        self._apply_speech(text)
+
+    def _apply_speech(self, text: str) -> None:
+        self._agent.apply_speech_and_emotion(text)
+
+    def _show_emotion(self, name: str) -> None:
+        self._agent.apply_speech_and_emotion("", emotion=name)
+
+    def _finish(self, reason: str) -> None:
+        """会话结束：切回桌面会话并在后台补摘要。"""
+        finisher, self._finisher = self._finisher, None
+        game_session_id, self._game_session_id = self._game_session_id, ""
+        if finisher is None:
+            # 没有摘要器时也要切回桌面会话
+            if game_session_id:
+                self.finish_now(reason)
+            return
+        try:
+            finisher.finish(reason)
+        except Exception as e:
+            logger.warning(f"[playtogether] finish failed: {e}")
+            self.finish_now(reason)
+
+    def _record_turn(self, output) -> None:
+        """把本轮输出写进当前会话的事件日志。"""
+        self._append("assistant_turn", output.assistant_fields())
+
+    def _record_note(self, event_type: str, text: str):
+        """把入队条目写进事件日志，摘要与投影都从这里读；返回落库的事件。"""
+        return self._append(event_type, {"text": text})
+
+    def _record_tool_events(self, group_id: str, calls: list, results: list) -> None:
+        """工具调用与结果写成同组事件；参数序列化与 artifact 处理沿用桌面实现。"""
+        record = getattr(self._agent.behavior, "record_tool_events", None)
+        if record is None:
+            return
+        try:
+            record(group_id, calls, results)
+        except Exception as e:
+            logger.warning(f"[playtogether] record tool events failed: {e}")
+
+    def _append(self, event_type: str, payload: dict):
+        store = self._agent.behavior.events
+        if store is None or not store.available:
+            return None
+        try:
+            return store.append(event_type, payload)
+        except Exception as e:
+            logger.warning(f"[playtogether] append {event_type} failed: {e}")
+            return None
+
+    def _call_llm(self, messages: list, tools: list | None = None):
+        """一次流式补全，返回 (原始文本, 工具调用表)；失败按异常抛给会话层。"""
+        stream = self._gateway().stream(
+            messages, max_tokens=output_budget("playtogether", has_tools=bool(tools)),
+            tools=tools, thinking=None)
+        raw, calls = parse_stream_chunks(
+            stream, config.LLM_STREAM_TIMEOUT, _StreamSink(),
+            tag="playtogether", action_fallback=False)
+        return raw, ordered_tool_calls(calls)
+
+    def _gateway(self):
+        return self._agent.behavior.gateway
+
+    def _run_in_background(self, callable_) -> None:
+        """模型调用与摘要都含网络请求，放 daemon 线程，与既有记忆写入同一做法。"""
+        threading.Thread(target=callable_, daemon=True).start()
+
+
+def install(agent, host) -> PlaytogetherWiring:
+    """装配入口：接线并注入宿主。"""
+    wiring = PlaytogetherWiring(agent)
+    host.wiring = wiring
+    wiring.install(host)
+    return wiring

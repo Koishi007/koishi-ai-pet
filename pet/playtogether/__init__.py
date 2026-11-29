@@ -1,22 +1,20 @@
-"""实时陪玩运行时。
+"""一起玩运行时；带 Qt 的 `qt_host` 与 `<game>/panel.py` 由 `pet/app.py` 按需导入。"""
 
-会话对象经 `get_game_session()` 惰性创建。本模块不导入 `host` 与
-`<game>/panel.py`：那两个子模块带 Qt，由 `pet/app.py` 装配处按需导入。
-"""
-
-from pet.playtogether import yield_to
+from pet.playtogether import desktop_yield
 from pet.playtogether.session import GameSession
 
 _session = None
 _host = None
 
 
-def get_game_session():
-    """取会话单例；首次调用时创建。"""
+def get_game_session(adapter=None):
+    """取会话单例；首次调用时创建，`adapter` 决定该局的配额与节奏。"""
     global _session
     if _session is None:
-        _session = GameSession()
-        yield_to.bind_session(_session)
+        _session = GameSession(adapter=adapter)
+        desktop_yield.bind_session(_session)
+    elif adapter is not None:
+        _session.use_adapter(adapter)
     return _session
 
 
@@ -24,7 +22,7 @@ def init_game_session(session) -> None:
     """由装配入口注入已接好依赖的会话实例。"""
     global _session
     _session = session
-    yield_to.bind_session(session)
+    desktop_yield.bind_session(session)
 
 
 def get_game_host():
@@ -42,4 +40,4 @@ def reset_game_session() -> None:
     global _session, _host
     _session = None
     _host = None
-    yield_to.bind_session(None)
+    desktop_yield.bind_session(None)

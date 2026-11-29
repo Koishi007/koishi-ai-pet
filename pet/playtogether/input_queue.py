@@ -1,24 +1,11 @@
-"""输入队列：条目、熟度与取件。
-
-队列只当台账：不认识会话、不认识阶段、不认识停摆，只回答「现在熟没熟」并提供取件口。
-能不能取由持有者判断。
-
-「墙」是第一条控制条目的位置，没有则队尾。`ripeness`、`wants_answer`、`take_for_call`
-三处都只看墙之前那一段，因此「熟了」与「取得到」是同一个判断的两个投影。
-"""
+"""输入队列：条目、急件与取件。队列只回答「有没有急件」并提供取件口，能不能取由持有者判断。"""
 
 import time
 from dataclasses import dataclass
 
-from pet.playtogether.types import Joins, lookup
+from pet.playtogether.input_types import Joins, lookup
 
 DEFAULT_CAP = 200
-
-LEVEL_MIN = 1
-LEVEL_MAX = 10
-
-# 最长等待按 60000 * level² / 3 毫秒计
-_LONGEST_WAIT_S = 60.0 / 3.0
 
 
 @dataclass(frozen=True)
@@ -34,25 +21,12 @@ class Entry:
     def wakes(self) -> bool:
         return lookup(self.type).delivery.wakes
 
-
-@dataclass(frozen=True)
-class Ripeness:
-    """熟度判定结果。"""
-    ripe: bool
-    urgent: bool
-    reason: str
+    @property
+    def priority(self) -> int:
+        return lookup(self.type).priority
 
 
-def clamp_level(level: int) -> int:
-    return max(LEVEL_MIN, min(LEVEL_MAX, int(level)))
-
-
-def longest_wait_s(level: int) -> float:
-    """该档位下最老一条等待多久即开轮。"""
-    return _LONGEST_WAIT_S * clamp_level(level) ** 2
-
-
-class Inbox:
+class InputQueue:
     """输入队列；不加锁，由持有者保证只在单一线程读写。"""
 
     def __init__(self, cap: int = DEFAULT_CAP):
@@ -74,7 +48,7 @@ class Inbox:
             type=type,
             text=text,
             ts=time.monotonic() if ts is None else ts,
-            urgent=bool(spec.always_urgent or urgent),
+            urgent=spec.effective_urgent(urgent),
         )
         self._next_seq += 1
         self._items.append(entry)
@@ -105,32 +79,23 @@ class Inbox:
                 return index
         return len(self._items)
 
-    def ripeness(self, now: float, level: int) -> Ripeness:
-        """该不该开一轮；只读状态，反复问答案一致。"""
-        segment = self._items[:self._wall()]
-        for entry in segment:
-            if entry.urgent:
-                return Ripeness(True, True, f"急件 {entry.type}")
-        waking = [entry for entry in segment if entry.wakes]
-        if not waking:
-            return Ripeness(False, False, "无唤醒条目")
-        level = clamp_level(level)
-        if len(waking) >= level:
-            return Ripeness(True, False, f"唤醒条目 {len(waking)} 条达到档位 {level}")
-        waited = now - min(entry.ts for entry in waking)
-        if waited >= longest_wait_s(level):
-            return Ripeness(True, False, f"最老一条已等 {waited:.1f}s")
-        return Ripeness(False, False, f"未熟：{len(waking)}/{level} 条，已等 {waited:.1f}s")
+    def urgent_pending(self, priority: int | None = None) -> bool:
+        """墙之前有没有急件；给了 `priority` 就只看那一档。"""
+        return any(
+            entry.urgent and (priority is None or entry.priority == priority)
+            for entry in self._items[:self._wall()])
+
+    def urgent_types(self) -> frozenset[str]:
+        """墙之前急件的类型集合，供持有者判断这批急件要不要错开。"""
+        return frozenset(
+            entry.type for entry in self._items[:self._wall()] if entry.urgent)
 
     def wants_answer(self) -> bool:
         """本来要停时还调不调：墙之前有没有唤醒条目。"""
         return any(entry.wakes for entry in self._items[:self._wall()])
 
     def take_for_call(self, answer_due: bool) -> list[Entry]:
-        """按 `joins` 取件；只取墙之前那一段。
-
-        `answer_due` 为真时这次调用本来就要回话，`OWN_CALL` 的条目随之交出。
-        """
+        """按 `joins` 取件；只取墙之前那一段。"""
         wall = self._wall()
         taken: list[Entry] = []
         for entry in self._items[:wall]:

@@ -85,22 +85,30 @@
 | `pet/game/rps.py` | 猜拳游戏 — 石头剪刀布，三局两胜。 | `RockPaperScissorsGame` |
 | `pet/game/tic_tac_toe.py` | 井字棋游戏 — 3x3 棋盘，开局随机决定先后手（X 先手）。 | `TicTacToeGame` |
 | `pet/game/twenty_questions.py` | 二十问游戏 — 用户心想一个东西，桌宠通过最多 20 个是/否问题猜出它。 | `TwentyQuestionsGame` |
-| `pet/playtogether/__init__.py` | 实时陪玩运行时。 | `get_game_session()` `init_game_session()` `get_game_host()` `set_game_host()` `reset_game_session()` |
-| `pet/playtogether/assembly.py` | 装配：把会话内核接到桌宠的说话通道、事件日志与 LLM 网关。 | `PlaytogetherWiring` `install()` |
-| `pet/playtogether/context.py` | 上下文隔离：会话切换、投影配额与启动恢复。 | `game_budget()` `enter_session()` `leave_session()` `recover_on_startup()` `flatten_events()` `write_summary()` |
-| `pet/playtogether/game_bridge.py` | WS 控制桥客户端：子进程拉起、握手、能力发现与事件分发。 | `BridgeError` `tool_timeout_for()` `bridge_dir()` `parse_ready_line()` `GameBridgeProcess` `GameBridgeClient` |
-| `pet/playtogether/games.py` | 会话发起与收场：开关检查、桥拉起、适配器装配。 | `GameStartError` `GameEntry` `register_game()` `registered_games()` `load_game_settings()` `check_can_start()` |
-| `pet/playtogether/host.py` | Qt 边界：定时器、线程派发与会话持有。 | `GameSessionHost` |
-| `pet/playtogether/inbox.py` | 输入队列：条目、熟度与取件。 | `Entry` `Ripeness` `clamp_level()` `longest_wait_s()` `Inbox` |
+| `pet/playtogether/__init__.py` | 一起玩运行时；带 Qt 的 `qt_host` 与 `<game>/panel.py` 由 `pet/app.py` 按需导入。 | `get_game_session()` `init_game_session()` `get_game_host()` `set_game_host()` `reset_game_session()` |
+| `pet/playtogether/adapter.py` | 游戏适配契约：一款游戏的观察、节奏、收场与配额都在这里，通用运行时不认识具体游戏。 | `GameAdapter` |
+| `pet/playtogether/bridge.py` | WS 控制桥客户端：子进程拉起、握手、能力发现与事件分发。 | `BridgeError` `tool_timeout_for()` `bridge_dir()` `reap_stale_bridges()` `parse_ready_line()` `GameBridgeProcess` |
+| `pet/playtogether/catalog.py` | 游戏登记与配置：有哪些游戏、显示名与面板工厂、各自的私有配置。 | `PlaytogetherEntry` `register_playtogether()` `registered_playtogethers()` `find_playtogether()` `load_game_settings()` |
+| `pet/playtogether/desktop_yield.py` | 让位判定：会话期间哪些桌面机制不参与。会话引用由装配入口注入。 | `bind_session()` `session_active()` |
+| `pet/playtogether/input_queue.py` | 输入队列：条目、急件与取件。队列只回答「有没有急件」并提供取件口，能不能取由持有者判断。 | `Entry` `InputQueue` |
+| `pet/playtogether/input_types.py` | 输入类型表：投递档、登记机制与跨游戏通用的输入类型。 | `Joins` `validate_delivery()` `Delivery` `InputType` `register()` `lookup()` |
+| `pet/playtogether/launcher.py` | 会话发起与收场：依赖检查、桥拉起、适配器装配。本模块不导入 Qt。 | `MissingDependency` `bridge_directory()` `auth_directory()` `check_dependencies()` `missing_report()` `can_auto_install()` |
 | `pet/playtogether/minecraft/__init__.py` | Minecraft 子包：工具载体、start/stop 方法、终端命令与本游戏输入类型的登记。 | `register()` |
-| `pet/playtogether/minecraft/core.py` | Minecraft 适配器：观察字段、节奏与收场判定。 | `observe()` `scene_text()` `next_delay()` `terminal()` |
+| `pet/playtogether/minecraft/core.py` | Minecraft 适配器：观察字段、节奏与收场判定。本模块零 Qt，不描述界面。 | `MinecraftAdapter` |
+| `pet/playtogether/minecraft/install.py` | 桥依赖安装：后台跑 setup_game_bridge.py，把进度逐行交给界面。 | `setup_script()` `InstallProcess` |
+| `pet/playtogether/minecraft/login.py` | 正版登录：拉起设备码授权子进程，把验证码与进度交给面板；凭据落在 app_dir()/minecraft_auth。 | `login_script()` `node_available()` `has_cache()` `clear_cache()` `LoginProcess` `open_browser()` |
 | `pet/playtogether/minecraft/panel.py` | Minecraft 面板：连接设置、运行参数、状态显示与开始结束。 | `config_path()` `example_path()` `load_game_config()` `save_game_config()` `MinecraftPanel` |
-| `pet/playtogether/op_tools.py` | 能力发现：把桥上报的 op 清单转成工具方法。 | `op_args_schema()` `register_ops()` `clear_ops()` |
-| `pet/playtogether/output.py` | 游戏会话的输出规范：`GameSessionOutput` 与行标签解析。 | `GameSessionOutput` `parse()` |
-| `pet/playtogether/prompts.py` | 游戏会话的系统提示：身份段、模式段、人格段与输出规范段。 | `build_system_prompt()` |
-| `pet/playtogether/session.py` | 会话内核：`Run`、`Hold`、单推进点 `pump()`。 | `Phase` `Run` `Hold` `GameSession` |
-| `pet/playtogether/types.py` | 输入类型表：投递档、登记机制与跨游戏通用的输入类型。 | `Joins` `validate_delivery()` `Delivery` `InputType` `register()` `lookup()` |
-| `pet/playtogether/yield_to.py` | 让位判定：会话期间哪些桌面机制不参与。 | `bind_session()` `game_active()` |
+| `pet/playtogether/minecraft/places.py` | 一起玩的坐标记忆：家、矿洞入口、村庄；存应用数据目录，跨会话保留，同名覆盖。 | `Place` `store_path()` `load()` `save()` `remember()` `forget()` |
+| `pet/playtogether/minecraft/style.py` | Minecraft 面板样式：选择器留在本模块，取值走 `pet.theme`。 |  |
+| `pet/playtogether/op_tools.py` | 能力发现：把桥上报的 op 清单转成工具方法；新增游戏不改这里的注册代码。 | `op_args_schema()` `register_ops()` `clear_ops()` |
+| `pet/playtogether/output.py` | 游戏会话的输出规范：`GameSessionOutput` 与行标签解析。字段集不含 `Action`/`Mood`/`Vitals`。 | `GameSessionOutput` `parse()` |
+| `pet/playtogether/prompts.py` | 游戏会话的系统提示：固定段、条件段与任务段分层组装，静态块逐轮不变。 | `build_system_prompt()` |
+| `pet/playtogether/qt_host.py` | Qt 边界：定时器、线程派发与会话持有。`QTimer` 由 `pet/app.py` 注入，顶层不导入 Qt。 | `GameSessionHost` |
+| `pet/playtogether/session.py` | 会话内核：单推进点 `pump()`。内核不含 Qt，也不做 I/O，线程约束由宿主保证。 | `Hold` `GameSession` |
+| `pet/playtogether/session_window.py` | 会话窗口：进入与离开游戏会话、启动恢复、结束摘要写回。事件按 `session_id` 隔离，切会话即切窗口。 | `enter_session()` `leave_session()` `recover_on_startup()` `flatten_events()` `write_summary()` `summary_messages()` |
+| `pet/playtogether/turn.py` | 单轮计算：拼上下文、带工具调模型、执行工具、解析输出。在工作线程执行，不修改会话状态。 | `GameTurn` `_Recorder` `history_messages()` `playtogether_budget()` |
+| `pet/playtogether/wiring.py` | 装配：把会话内核接到桌宠的说话通道、事件日志与 LLM 网关；接线只在 `install()` 一处。 | `_StreamSink` `PlaytogetherWiring` `install()` |
+| `pet/playtogether/wishes.py` | 心愿表：自驱轮「这一步要做什么」的跨轮状态。会话持有，游戏包提议与判定完成。 | `Wish` `WishBoard` |
 | `pet/pulse/__init__.py` | Pulse 层 — 生理与心理状态引擎：vitals(饱食度/精力)、mood(好感/愉悦/理智)，含数值衰减与 SQLite 持久化。 |  |
 | `pet/pulse/mood.py` | 情绪 — 心理数值引擎：好感度、愉悦度、理智值 | `MoodThresholds` `MoodDecayConfig` `Mood` |
 | `pet/pulse/vitals.py` | 体征 — 生理数值引擎：饱食度、精力 | `Thresholds` `Vitals` |
@@ -214,4 +222,4 @@
 | `pet/voice/voice_session.py` | 语音会话编排：麦克风采集 → 讯飞识别 | `VoiceSession` |
 | `pet/voice/xunfei_stt.py` | 讯飞语音听写 (iat) WebSocket API 封装 | `XunfeiSTT` |
 
-共 206 个模块。
+共 214 个模块。

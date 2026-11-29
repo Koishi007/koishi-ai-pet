@@ -36,8 +36,8 @@ from pet.tools.context import TOOL_CTX
 from pet.tools.registry import TOOL_REGISTRY
 from pet.file_intake import KIND_LABELS, load_image, load_text
 from pet.config import config
-from pet.playtogether.assembly import install as install_playtogether
-from pet.playtogether.host import GameSessionHost
+from pet.playtogether.wiring import install as install_playtogether
+from pet.playtogether.qt_host import GameSessionHost
 from pet.playtogether.session import GameSession
 from pet.auto_start import set_auto_start
 from pet.crash_reporter import get_guard
@@ -335,7 +335,7 @@ def main():
             handler(game_name, payload)
     agent.game_board_requested.connect(_dispatch_game_board)
 
-    # 实时陪玩：host 注入 Qt，wiring 注入说话通道与 LLM；面板由托盘菜单按游戏惰性创建
+    # 一起玩：host 注入 Qt，wiring 注入说话通道与 LLM；面板由托盘菜单按游戏惰性创建
     game_host = GameSessionHost(qt=QtCore, session_factory=GameSession)
     install_playtogether(agent, game_host)
 
@@ -413,8 +413,6 @@ def main():
 
     window.show()
     agent.start()
-    # 陪玩定时推进点：只调 pump 与桥存活检查，不往队列推条目
-    game_host.start_ticking(config.PLAY_IDLE_S)
 
     tray = SystemTrayManager(app, window)
     logger.info("SystemTrayManager ready")

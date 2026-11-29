@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from pet.brain.llm_types import StreamEvent
 from pet.playtogether import get_game_host, get_game_session, reset_game_session
 from pet.playtogether.session import GameSession
 
@@ -29,15 +30,20 @@ class FakeWiringAgent:
             def __init__(self, owner):
                 self.owner = owner
 
-            def complete(self, messages, max_tokens=4000, tools=None, **kwargs):
+            def stream(self, messages, max_tokens=4000, tools=None, **kwargs):
                 self.owner.llm_calls.append(messages)
 
-                class _Reply:
-                    content = "Summary: 先砍树\nSpeech: 我动手了\nEmotion: happy\n"
+                class _Stream:
+                    def __iter__(self):
+                        yield StreamEvent(
+                            content="Summary: 先砍树\nSpeech: 我动手了\nEmotion: happy\n")
 
-                return _Reply()
+                    def close(self):
+                        return None
 
-        self.llm = _Gateway(self)
+                return _Stream()
+
+        self.gateway = _Gateway(self)
 
     def apply_speech_and_emotion(self, speech, speech_parts=None,
                                  speech_streamed=False, emotion=""):
@@ -119,21 +125,19 @@ class FakeQt:
         return FakeQt._Signal()
 
 
-def drain(qt, limit: int = 20) -> None:
+def drain(host, limit: int = 20) -> None:
     """跑空排队的 dispatch 回调：每执行一个都可能再排下一个。"""
     for _ in range(limit):
-        pending, qt.single_shots = list(qt.single_shots), []
-        if not pending:
+        if not host._pending:
             return
-        for _ms, callable_ in pending:
-            callable_()
+        host._drain_pending()
 
 
 @pytest.fixture
 def wired(tmp_path):
     from pet.brain.events import EventStore
-    from pet.playtogether.assembly import install
-    from pet.playtogether.host import GameSessionHost
+    from pet.playtogether.wiring import install
+    from pet.playtogether.qt_host import GameSessionHost
 
     reset_game_session()
     store = EventStore(str(tmp_path / "pet.db"))
@@ -141,6 +145,8 @@ def wired(tmp_path):
     qt = FakeQt()
     host = GameSessionHost(qt=qt, session_factory=GameSession)
     install(agent, host)
+    # 计算同步执行：断言不必与后台线程抢时序
+    host.session._run_in_background = lambda fn: fn()
     yield agent, host, qt, store
     host.shutdown()
     reset_game_session()
@@ -155,6 +161,11 @@ class TestAssembly:
         tool = TOOL_REGISTRY.get_tool("minecraft")
         assert tool is not None and tool.meta is True
         assert set(tool.methods) >= {"start", "stop"}
+
+    def test_install_registers_session_singleton(self, wired):
+        """起会话走 `get_game_session()`，取到的必须是接好依赖的宿主会话。"""
+        _agent, host, _qt, _store = wired
+        assert get_game_session() is host.session
 
     def test_session_binds_speak_channel(self, wired):
         agent, host, _qt, _store = wired
@@ -186,6 +197,26 @@ class TestAssembly:
         host.wiring.finish_now("start_failed")
         assert store.current_session_id() == desktop_id
 
+    def test_end_before_mark_started_restores_desktop_session(self, wired):
+        """桥没就绪就结束：没有摘要器，桌面会话仍要切回来。"""
+        _agent, host, _qt, store = wired
+        desktop_id = store.current_session_id()
+        host.wiring.begin()
+        host.session.start()
+        host.session.end(reason="user")
+        assert store.current_session_id() == desktop_id
+
+    def test_begin_again_after_end(self, wired):
+        """结束一局后能重新开始，不被 `already_active` 挡住。"""
+        _agent, host, _qt, _store = wired
+        host.wiring.begin()
+        host.wiring.mark_started()
+        host.session.start()
+        host.session.end(reason="user")
+
+        assert host.wiring.begin()["headline"] == ""
+        host.wiring.finish_now("test")
+
 
 class TestEndToEnd:
     def test_bridge_event_reaches_model_and_speech(self, wired):
@@ -197,7 +228,7 @@ class TestEndToEnd:
         session.start()
 
         session.on_bridge_event("hurt", {"headline": "被僵尸打了一下", "urgent": True})
-        drain(qt)
+        drain(host)
 
         assert agent.llm_calls, "应当触发一次模型调用"
         assert agent.spoken == ["我动手了"]
@@ -212,7 +243,7 @@ class TestEndToEnd:
         session.start()
 
         session.on_bridge_event("chat", {"headline": "有人在吗", "urgent": True})
-        drain(qt)
+        drain(host)
 
         turns = [e for e in store.load(session_id=game_id) if e.type == "assistant_turn"]
         assert turns, "本轮输出应写进游戏会话"
@@ -254,14 +285,18 @@ class TestHostTicking:
             def is_alive():
                 return False
 
+            @staticmethod
+            def stop():
+                return None
+
         session._process = _DeadProcess()
-        host.start_ticking(0.05)
         qt.timers[-1].fire()
         assert session.has_active_session() is False
 
     def test_shutdown_releases_timers(self, wired):
         _agent, host, qt, _store = wired
-        host.start_ticking(1.0)
+        host.session.start()
         ticker = qt.timers[-1]
         host.shutdown()
         assert ticker.stopped is True
+

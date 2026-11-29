@@ -28,9 +28,11 @@ class InkDialog(QDialog):
                  buttons: list[tuple[Answer, str, str]],
                  default: Answer = Answer.REJECT,
                  warning: bool = False,
-                 center_on_screen: bool = False):
+                 center_on_screen: bool = False,
+                 close_returns: Answer | None = None):
         super().__init__(parent)
         self._default = default
+        self._close_returns = default if close_returns is None else close_returns
         self._answer = default
         self._center_on_screen = center_on_screen
         self._buttons: dict[Answer, InkButton] = {}
@@ -105,11 +107,13 @@ class InkDialog(QDialog):
             default_btn.setFocus()
 
     def reject(self):
-        self._finish(self._default)
+        self._finish(self._close_returns)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self._finish(self._default)
+            role = (self._default if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                    else self._close_returns)
+            self._finish(role)
             return
         super().keyPressEvent(event)
 
@@ -117,7 +121,7 @@ class InkDialog(QDialog):
         paint_ink_frame(self)
 
     def _close(self) -> None:
-        self._finish(self._default)
+        self._finish(self._close_returns)
 
     def _finish(self, role: Answer) -> None:
         self._answer = role
@@ -150,8 +154,12 @@ class InkDialog(QDialog):
 def ask(parent=None, *, title: str, text: str, accept: str,
         destructive: str = "", reject: str = "",
         default: Answer = Answer.REJECT, warning: bool = False,
-        center_on_screen: bool = False) -> Answer:
-    """确认框：返回被点按钮的角色；不提供 reject/destructive 时只显示 accept。"""
+        center_on_screen: bool = False,
+        close_returns: Answer | None = None) -> Answer:
+    """确认框：返回被点按钮的角色；不提供 reject/destructive 时只显示 accept。
+
+    `close_returns` 指定关闭按钮与 Esc 的返回值，默认与 `default` 相同。
+    """
     buttons = [(Answer.ACCEPT, accept, BUTTON_PRIMARY_QSS)]
     if destructive:
         buttons.append((Answer.DESTRUCTIVE, destructive, BUTTON_DANGER_QSS))
@@ -159,12 +167,15 @@ def ask(parent=None, *, title: str, text: str, accept: str,
         buttons.append((Answer.REJECT, reject, BUTTON_QSS))
     dialog = InkDialog(parent, title=title, text=text, buttons=buttons,
                        default=default, warning=warning,
-                       center_on_screen=center_on_screen)
+                       center_on_screen=center_on_screen,
+                       close_returns=close_returns)
     dialog.exec()
     return dialog.answer()
 
 
-def notify(parent=None, *, title: str, text: str, warning: bool = False) -> Answer:
+def notify(parent=None, *, title: str, text: str, warning: bool = False,
+           center_on_screen: bool = False) -> Answer:
     """单按钮提示框；按钮文案固定为「确定」。"""
     return ask(parent, title=title, text=text, accept="确定",
-               default=Answer.ACCEPT, warning=warning)
+               default=Answer.ACCEPT, warning=warning,
+               center_on_screen=center_on_screen)

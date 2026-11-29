@@ -1,61 +1,83 @@
 """输入队列：熟度与取件看同一段队列，超限如实记账。"""
 
-from pet.playtogether.inbox import Inbox, longest_wait_s
-from pet.playtogether.types import lookup
+import pytest
+
+from pet.playtogether.input_queue import InputQueue
+from pet.playtogether.input_types import Delivery, lookup, register
 
 
-def fresh(cap: int = 200) -> Inbox:
-    return Inbox(cap=cap)
+@pytest.fixture(autouse=True)
+def steady_type():
+    """登记样本类型：非恒急的唤醒条目、可升格的险情条目。真实游戏类型由子包登记，测试不依赖装配顺序。"""
+    for type_id, delivery in (("steady_probe", Delivery.STEER),
+                              ("danger_probe", Delivery.NOTICE)):
+        try:
+            register(type_id, delivery, owner="test")
+        except ValueError:
+            pass
 
 
-class TestRipeness:
-    def test_urgent_entry_ripens_immediately(self):
+def fresh(cap: int = 200) -> InputQueue:
+    return InputQueue(cap=cap)
+
+
+class TestUrgent:
+    def test_urgent_entry_opens_a_run(self):
         inbox = fresh()
         inbox.push("query", "过来", ts=0.0)
-        assert inbox.ripeness(now=0.0, level=10).ripe
+        assert inbox.urgent_pending()
 
-    def test_ambient_only_never_ripens(self):
+    def test_ambient_only_never_opens_a_run(self):
         inbox = fresh()
         for _ in range(20):
             inbox.push("tick", "到点了", ts=0.0)
-        assert not inbox.ripeness(now=10_000.0, level=1).ripe
+        assert not inbox.urgent_pending()
 
-    def test_waking_entries_reach_threshold(self):
+    def test_non_urgent_waking_entry_never_opens_a_run(self):
+        """非急的唤醒条目只在被取件时捎带，不单独开轮。"""
         inbox = fresh()
-        inbox.push("task_done", "走到目标点", ts=0.0)
-        assert not inbox.ripeness(now=0.0, level=2).ripe
-        inbox.push("task_done", "挖完石头", ts=0.0)
-        assert inbox.ripeness(now=0.0, level=2).ripe
+        for _ in range(20):
+            inbox.push("steady_probe", "走到目标点", ts=0.0)
+        assert not inbox.urgent_pending()
 
-    def test_oldest_entry_waits_long_enough(self):
-        inbox = fresh()
-        inbox.push("task_done", "走到目标点", ts=0.0)
-        assert not inbox.ripeness(now=longest_wait_s(2) - 1, level=2).ripe
-        assert inbox.ripeness(now=longest_wait_s(2) + 1, level=2).ripe
-
-    def test_level_is_clamped_to_1_10(self):
-        assert longest_wait_s(0) == longest_wait_s(1)
-        assert longest_wait_s(99) == longest_wait_s(10)
-
-    def test_ripeness_is_idempotent(self):
+    def test_urgent_pending_is_idempotent(self):
         inbox = fresh()
         inbox.push("task_done", "完成", ts=0.0)
         inbox.push("task_done", "又完成", ts=0.0)
-        assert inbox.ripeness(0.0, 2) == inbox.ripeness(0.0, 2)
+        assert inbox.urgent_pending() is True
+        assert inbox.urgent_pending() is True
+
+    def test_ambient_ignores_sender_urgency(self):
+        inbox = fresh()
+        inbox.push("tick", "到点了", ts=0.0, urgent=True)
+        assert not inbox.urgent_pending()
+
+    def test_notice_escalates_when_sender_marks_urgent(self):
+        inbox = fresh()
+        inbox.push("danger_probe", "脚下踩空", ts=0.0, urgent=True)
+        assert inbox.urgent_pending()
+
+    def test_urgent_types_stop_at_the_wall(self):
+        inbox = fresh()
+        inbox.push("query", "过来", ts=0.0)
+        inbox.push("task_done", "完成", ts=0.0)
+        inbox.push("end", "", ts=0.0)
+        inbox.push("query", "再过来", ts=0.0)
+        assert inbox.urgent_types() == frozenset({"query", "task_done"})
 
 
 class TestTakeForCall:
-    def test_ripe_always_yields_non_empty_take(self):
+    def test_urgent_take_is_never_empty(self):
         inbox = fresh()
         inbox.push("task_done", "完成", ts=0.0)
         inbox.push("task_done", "又完成", ts=0.0)
-        assert inbox.ripeness(0.0, 2).ripe
+        assert inbox.urgent_pending()
         assert inbox.take_for_call(answer_due=True)
 
     def test_ambient_joins_any_call_without_waking(self):
         inbox = fresh()
         inbox.push("tick", "到点了", ts=0.0)
-        assert not inbox.ripeness(0.0, 2).ripe
+        assert not inbox.urgent_pending()
         assert not inbox.wants_answer()
         taken = inbox.take_for_call(answer_due=True)
         assert [entry.type for entry in taken] == ["tick"]
@@ -78,7 +100,7 @@ class TestWall:
         inbox = fresh()
         inbox.push("end", "", ts=0.0)
         inbox.push("query", "过来", ts=0.0)
-        assert not inbox.ripeness(0.0, 1).ripe
+        assert not inbox.urgent_pending()
         assert not inbox.wants_answer()
         assert inbox.take_for_call(answer_due=True) == []
 
@@ -86,7 +108,7 @@ class TestWall:
         inbox = fresh()
         inbox.push("query", "过来", ts=0.0)
         inbox.push("end", "", ts=0.0)
-        assert inbox.ripeness(0.0, 1).ripe
+        assert inbox.urgent_pending()
         assert [entry.type for entry in inbox.next_controls()] == ["end"]
 
     def test_control_entry_itself_is_not_taken_for_call(self):
