@@ -105,18 +105,19 @@ class BridgeServer {
 
   _connectGame() {
     const emit = (name, payload) => this._offerEvent(name, payload);
-    this._impl.connect(this.settings || {}, emit);
-    this._broadcast(protocol.event('ready', {
+    const onReady = () => this._broadcast(protocol.event('ready', {
       game: this.game,
-      ops: this._impl.ops(),
+      ops: this._impl ? this._impl.ops() : [],
     }));
+    this._impl.connect(this.settings || {}, emit, onReady);
   }
 
   _offerEvent(name, payload) {
     const meta = (payload && payload.__delivery) || {};
     const eventClass = meta.cls || CLASSES.IMMEDIATE;
     const mergeKey = meta.key || name;
-    const decision = this._throttle.offer(eventClass, mergeKey, payload, meta.severity);
+    const severity = (payload && payload.severity) || meta.severity;
+    const decision = this._throttle.offer(eventClass, mergeKey, payload, severity);
     if (decision.emit) {
       this._broadcast(protocol.event(name, payload));
       return;

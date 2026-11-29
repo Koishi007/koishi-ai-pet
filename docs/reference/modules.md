@@ -85,10 +85,11 @@
 | `pet/game/rps.py` | 猜拳游戏 — 石头剪刀布，三局两胜。 | `RockPaperScissorsGame` |
 | `pet/game/tic_tac_toe.py` | 井字棋游戏 — 3x3 棋盘，开局随机决定先后手（X 先手）。 | `TicTacToeGame` |
 | `pet/game/twenty_questions.py` | 二十问游戏 — 用户心想一个东西，桌宠通过最多 20 个是/否问题猜出它。 | `TwentyQuestionsGame` |
-| `pet/playtogether/__init__.py` | 实时陪玩运行时。 | `get_game_session()` `reset_game_session()` |
+| `pet/playtogether/__init__.py` | 实时陪玩运行时。 | `get_game_session()` `init_game_session()` `get_game_host()` `set_game_host()` `reset_game_session()` |
+| `pet/playtogether/assembly.py` | 装配：把会话内核接到桌宠的说话通道、事件日志与 LLM 网关。 | `PlaytogetherWiring` `install()` |
 | `pet/playtogether/context.py` | 上下文隔离：会话切换、投影配额与启动恢复。 | `game_budget()` `enter_session()` `leave_session()` `recover_on_startup()` `flatten_events()` `write_summary()` |
 | `pet/playtogether/game_bridge.py` | WS 控制桥客户端：子进程拉起、握手、能力发现与事件分发。 | `BridgeError` `tool_timeout_for()` `bridge_dir()` `parse_ready_line()` `GameBridgeProcess` `GameBridgeClient` |
-| `pet/playtogether/games.py` | 会话发起与收场：开关检查、桥拉起、适配器装配。 | `GameStartError` `load_game_settings()` `check_can_start()` `bridge_directory()` `start_game()` `stop_game()` |
+| `pet/playtogether/games.py` | 会话发起与收场：开关检查、桥拉起、适配器装配。 | `GameStartError` `GameEntry` `register_game()` `registered_games()` `load_game_settings()` `check_can_start()` |
 | `pet/playtogether/host.py` | Qt 边界：定时器、线程派发与会话持有。 | `GameSessionHost` |
 | `pet/playtogether/inbox.py` | 输入队列：条目、熟度与取件。 | `Entry` `Ripeness` `clamp_level()` `longest_wait_s()` `Inbox` |
 | `pet/playtogether/minecraft/__init__.py` | Minecraft 子包：工具载体、start/stop 方法、终端命令与本游戏输入类型的登记。 | `register()` |
@@ -99,7 +100,7 @@
 | `pet/playtogether/prompts.py` | 游戏会话的系统提示：身份段、模式段、人格段与输出规范段。 | `build_system_prompt()` |
 | `pet/playtogether/session.py` | 会话内核：`Run`、`Hold`、单推进点 `pump()`。 | `Phase` `Run` `Hold` `GameSession` |
 | `pet/playtogether/types.py` | 输入类型表：投递档、登记机制与跨游戏通用的输入类型。 | `Joins` `validate_delivery()` `Delivery` `InputType` `register()` `lookup()` |
-| `pet/playtogether/yield_to.py` | 让位判定：会话期间哪些桌面机制不参与。 | `game_active()` |
+| `pet/playtogether/yield_to.py` | 让位判定：会话期间哪些桌面机制不参与。 | `bind_session()` `game_active()` |
 | `pet/pulse/__init__.py` | Pulse 层 — 生理与心理状态引擎：vitals(饱食度/精力)、mood(好感/愉悦/理智)，含数值衰减与 SQLite 持久化。 |  |
 | `pet/pulse/mood.py` | 情绪 — 心理数值引擎：好感度、愉悦度、理智值 | `MoodThresholds` `MoodDecayConfig` `Mood` |
 | `pet/pulse/vitals.py` | 体征 — 生理数值引擎：饱食度、精力 | `Thresholds` `Vitals` |
@@ -213,4 +214,4 @@
 | `pet/voice/voice_session.py` | 语音会话编排：麦克风采集 → 讯飞识别 | `VoiceSession` |
 | `pet/voice/xunfei_stt.py` | 讯飞语音听写 (iat) WebSocket API 封装 | `XunfeiSTT` |
 
-共 205 个模块。
+共 206 个模块。

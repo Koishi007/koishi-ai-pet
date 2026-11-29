@@ -51,6 +51,7 @@ def save_game_config(values: dict) -> None:
 class MinecraftPanel(QWidget):
     """四区域面板。状态经 `refresh()` 从会话快照读，不参与推进。"""
 
+    GAME_ID = GAME_ID
     REFRESH_MS = 1000
 
     def __init__(self, parent=None):

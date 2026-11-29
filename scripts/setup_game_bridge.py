@@ -9,6 +9,7 @@
 """
 
 import argparse
+import json
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BRIDGE = ROOT / "game-bridge"
+NODE = shutil.which("node")
 
 
 def find_node() -> str | None:
@@ -26,8 +28,24 @@ def find_npm() -> str | None:
     return shutil.which("npm")
 
 
+_REQUIRED_PACKAGES = ("ws", "mineflayer", "mineflayer-pathfinder", "vec3")
+
+
 def deps_installed() -> bool:
-    return (BRIDGE / "node_modules").is_dir()
+    """逐个校验桥声明的包能否解析；目录存在不代表安装完成。"""
+    if NODE is None:
+        return False
+    result = subprocess.run(
+        [NODE, "-e",
+         "const pkgs = %s;"
+         "const missing = pkgs.filter((name) => {"
+         "  try { require.resolve(name); return false; } catch (e) { return true; }"
+         "});"
+         "process.stdout.write(missing.join(','));" % json.dumps(_REQUIRED_PACKAGES)],
+        cwd=BRIDGE, capture_output=True, text=True, encoding="utf-8")
+    if result.returncode != 0:
+        return False
+    return not (result.stdout or "").strip()
 
 
 def main(argv: list[str]) -> int:

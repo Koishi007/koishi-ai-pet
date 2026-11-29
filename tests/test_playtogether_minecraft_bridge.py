@@ -19,8 +19,16 @@ needs_node = pytest.mark.skipif(
 
 
 def run_node(snippet: str, timeout=60):
-    """跑一段 node 脚本；结果走 stderr 之外的独立标记行，避免与运行时日志混淆。"""
+    """跑一段 node 脚本；结果走 stderr 之外的独立标记行。
+
+    这里顶替 `src/index.js` 的角色，因此同样安装未捕获异常的兜底：
+    mineflayer 在连接失败时会抛出未捕获异常，桥进程靠 index.js 兜住。
+    """
     script = (
+        "process.on('uncaughtException', (e) => {"
+        " process.stderr.write('uncaught: ' + (e && e.message) + '\\n'); });"
+        "process.on('unhandledRejection', (e) => {"
+        " process.stderr.write('unhandled: ' + (e && e.message) + '\\n'); });"
         "const MARK = '__RESULT__';"
         "const out = (r) => process.stdout.write(MARK + JSON.stringify(r) + '\\n');"
         f"(async () => {{ {snippet} }})()"
@@ -103,8 +111,8 @@ class TestTaskQueue:
         out = run_node(
             "const m = require('./src/games/minecraft.js');"
             "const r = await m.call('cancel', {});"
-            "return r.data.headline;")
-        assert "取消" in out
+            "return r.data.task === undefined || r.data.task === null;")
+        assert out is True
 
 
 @needs_node

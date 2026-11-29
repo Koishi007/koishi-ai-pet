@@ -23,6 +23,7 @@ from pet.action.registry import EDGE_ACTION_NAMES
 from pet.brain.prompts import (INTERACT_GRABBED, INTERACT_RELEASED,
                                INTERACT_WINDOW_DISAPPEARED, interact_file_reject_prompt)
 from pet.tools.registry import TOOL_REGISTRY
+from pet.playtogether.games import registered_games
 from pet.config import config
 
 logger = logging.getLogger(__name__)
@@ -210,6 +211,7 @@ class PetWindow(TransparentWindow):
         self._confirm_card = None
         self._chat_history_window = None
         self._memory_window = None
+        self._playtogether_panels: dict = {}
         self._log_relay = None
         self._app = None
         self._event_reaction = False
@@ -740,6 +742,11 @@ class PetWindow(TransparentWindow):
             settings_action.triggered.connect(lambda: self._open_settings())
             menu.addAction(settings_action)
 
+            # 陪玩子菜单：每款已登记的游戏一项，点开该游戏面板
+            play_menu = self._build_playtogether_menu(menu)
+            if play_menu is not None:
+                menu.addMenu(play_menu)
+
             # 工具子菜单（每工具支持独立子菜单）
             tool_menu = StickyMenu("工具", menu)
             for name in TOOL_REGISTRY.tool_names:
@@ -825,6 +832,31 @@ class PetWindow(TransparentWindow):
 
     def set_log_relay(self, relay):
         self._log_relay = relay
+
+    def _build_playtogether_menu(self, parent):
+        """陪玩子菜单：遍历已登记的游戏，菜单项与工具子菜单同形。"""
+        games = registered_games()
+        if not games:
+            return None
+        play_menu = StickyMenu("陪玩", parent)
+        for entry in games:
+            action = play_menu.addAction(entry.label)
+            action.triggered.connect(
+                lambda checked=False, e=entry: self._show_playtogether_panel(e.game_id))
+        return play_menu
+
+    def _show_playtogether_panel(self, game_id: str):
+        """展示该游戏的面板；首次打开时才创建。"""
+        panel = self._playtogether_panels.get(game_id)
+        if panel is None:
+            entry = next((e for e in registered_games() if e.game_id == game_id), None)
+            if entry is None or entry.panel_factory is None:
+                return
+            panel = entry.panel_factory()
+            self._playtogether_panels[game_id] = panel
+        panel.show()
+        panel.activateWindow()
+        panel.raise_()
 
     def _show_log_window(self):
         if self._log_window is None:

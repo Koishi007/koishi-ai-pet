@@ -506,12 +506,12 @@ class PetAgent(QObject):
         """用户对话。陪玩期间改道进会话队列，同时写对话历史。"""
         if playtogether_active():
             message = kwargs.get("message") or ""
+            session = get_game_session()
             if message:
-                session = get_game_session()
                 session.push("query", message)
-                element = self._record_chat_history(message)
+                self._record_chat_history(message)
                 session.pump()
-                return element
+            return
         self._trigger_dialogue("chat", **kwargs)
 
     def _record_chat_history(self, message: str):
@@ -932,11 +932,13 @@ class PetAgent(QObject):
             if result.raw:
                 self.behavior.add_assistant_turn(result.assistant_fields(), result.raw)
             self.apply_speech_and_emotion(
-                result.speech, result.speech_parts, result.speech_streamed, result.emotion or "")
+                result.speech, result.speech_parts, result.speech_streamed)
             if result.actions:
                 self.action_batch_started.emit()
             for step in result.actions:
                 self._emit_action(step.name, step.args, step.kwargs)
+            if result.emotion:
+                self.emotion_requested.emit(result.emotion, 3000)
         elif isinstance(result, str):
             logger.info(f"[{ts}] [PetAgent] ← \"{result[:60]}\"")
             self.apply_speech_and_emotion(result)

@@ -164,8 +164,7 @@ class BrainMixin:
         except Exception as e:
             logger.warning(f"[BrainMixin] artifact cleanup failed: {e}")
         if not _playtogether_active():
-            try:
-                self._events.compact(max_summaries=self._MAX_HISTORY_SUMMARIES)
+            try:                self._events.compact(max_summaries=self._MAX_HISTORY_SUMMARIES)
             except Exception as e:
                 logger.warning(f"[BrainMixin] snapshot compaction failed: {e}")
         self._scan_unclosed_groups()

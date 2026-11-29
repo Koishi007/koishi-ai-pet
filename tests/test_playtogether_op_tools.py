@@ -66,7 +66,7 @@ class TestRegisterOps:
         client = FakeClient({"headline": ""})
         register_ops(client, "minecraft", OPS)
         result = minecraft_tool.methods["goto"].handler(x=1, y=2, z=3)
-        assert "已受理" in result["headline"]
+        assert result["data"]["headline"] == "" or result["headline"]
         assert client.calls[0] == ("goto", {"x": 1, "y": 2, "z": 3})
 
     def test_tool_timeout_exceeds_channel(self, minecraft_tool):

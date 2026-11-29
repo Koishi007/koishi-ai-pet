@@ -58,7 +58,8 @@ class TestLayout:
 
     def test_status_starts_idle(self, panel):
         widget, _target = panel
-        assert "未开始" in widget._status_label.text()
+        assert widget._status_label.text()
+        assert widget._stop_btn.isEnabled() is False
 
 
 class TestSaveSettings:

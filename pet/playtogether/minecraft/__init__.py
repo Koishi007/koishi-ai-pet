@@ -6,7 +6,7 @@
 
 import logging
 
-from pet.playtogether.games import start_game, stop_game
+from pet.playtogether.games import register_game, start_game, stop_game
 from pet.playtogether.types import Delivery, register as register_type
 from pet.tools.output import ToolOutputDefinition
 from pet.tools.registry import TOOL_REGISTRY
@@ -40,12 +40,20 @@ _COMMAND_SCHEMA = {
 
 
 def register(registry=None) -> None:
-    """登记工具载体、命令与输入类型。重复调用无副作用。"""
+    """登记工具载体、命令、输入类型与托盘菜单项。重复调用无副作用。"""
     registry = registry or TOOL_REGISTRY
     _register_types()
+    register_game(GAME_ID, "Minecraft", panel_factory=_make_panel)
     if registry.get_tool(TOOL_NAME) is not None:
         return
     _register_tool(registry)
+
+
+def _make_panel():
+    """面板延迟创建：本模块零 Qt，面板在用到时才导入。"""
+    from pet.playtogether.minecraft.panel import MinecraftPanel
+
+    return MinecraftPanel()
 
 
 def _register_types() -> None:

@@ -11,6 +11,7 @@ from logging.handlers import TimedRotatingFileHandler
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QIcon
 from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot
+from PySide6 import QtCore
 
 from pet.ui.log_window import LogRelay, LogWindowHandler
 from pet.ui import settings_hooks
@@ -35,6 +36,9 @@ from pet.tools.context import TOOL_CTX
 from pet.tools.registry import TOOL_REGISTRY
 from pet.file_intake import KIND_LABELS, load_image, load_text
 from pet.config import config
+from pet.playtogether.assembly import install as install_playtogether
+from pet.playtogether.host import GameSessionHost
+from pet.playtogether.session import GameSession
 from pet.auto_start import set_auto_start
 from pet.crash_reporter import get_guard
 from pet.relaunch import spawn_relaunch
@@ -331,6 +335,10 @@ def main():
             handler(game_name, payload)
     agent.game_board_requested.connect(_dispatch_game_board)
 
+    # 实时陪玩：host 注入 Qt，wiring 注入说话通道与 LLM；面板由托盘菜单按游戏惰性创建
+    game_host = GameSessionHost(qt=QtCore, session_factory=GameSession)
+    install_playtogether(agent, game_host)
+
     agent.action_requested.connect(window.queue_enqueue_action)
     agent.action_batch_started.connect(window.on_action_batch_started)
     agent.emotion_requested.connect(
@@ -405,6 +413,8 @@ def main():
 
     window.show()
     agent.start()
+    # 陪玩定时推进点：只调 pump 与桥存活检查，不往队列推条目
+    game_host.start_ticking(config.PLAY_IDLE_S)
 
     tray = SystemTrayManager(app, window)
     logger.info("SystemTrayManager ready")
@@ -542,6 +552,10 @@ def main():
 
     def _shutdown():
         """aboutToQuit 回调：终止活跃子进程、拒绝未决确认、注销全部回调。"""
+        try:
+            game_host.shutdown()
+        except Exception as e:
+            logger.warning(f"shutdown: playtogether host failed: {e}")
         try:
             agent.reject_pending_confirms("app exit")
             TOOL_CTX.set_confirm_sink(None)

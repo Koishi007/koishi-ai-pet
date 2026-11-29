@@ -106,6 +106,14 @@ async function main() {
   const port = await server.listen();
   process.stdout.write(`${readyLine(port, options.game)}\n`);
 
+  // 游戏库在连接失败等场景会抛未捕获异常，兜住它：桥不该因单次连接失败退出
+  process.on('uncaughtException', (error) => {
+    process.stderr.write(`uncaught: ${error && error.stack || error}\n`);
+  });
+  process.on('unhandledRejection', (reason) => {
+    process.stderr.write(`unhandled rejection: ${reason}\n`);
+  });
+
   const shutdown = () => {
     server.close();
     process.exit(0);

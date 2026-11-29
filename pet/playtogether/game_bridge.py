@@ -30,6 +30,9 @@ CODE_NOT_CONNECTED = "not_connected"
 
 _READY_TIMEOUT_S = 30.0
 
+# 启动失败时并入原因的 stderr 尾部行数
+_STDERR_TAIL_LINES = 5
+
 
 class BridgeError(Exception):
     """桥侧返回的错误；`code` 是稳定标识，`reason` 供日志与界面显示。"""
@@ -87,6 +90,8 @@ class GameBridgeProcess:
         self._token = token or secrets.token_hex(16)
         self._proc: subprocess.Popen | None = None
         self._ready: dict | None = None
+        self._stderr_tail: list[str] = []
+        self._stderr_thread: threading.Thread | None = None
 
     @property
     def token(self) -> str:
@@ -109,12 +114,41 @@ class GameBridgeProcess:
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             encoding="utf-8", errors="replace", bufsize=1,
         )
+        self._start_stderr_drain()
         ready = self._read_ready_line(timeout_s)
         if ready is None:
+            reason = "桥未在超时内报告就绪行"
+            tail = self._stderr_tail_text()
             self.stop()
-            raise BridgeError("bridge_start_failed", "桥未在超时内报告就绪行")
+            raise BridgeError("bridge_start_failed",
+                              f"{reason}：{tail}" if tail else reason)
         self._ready = ready
         return ready
+
+    def _start_stderr_drain(self) -> None:
+        """常驻排空 stderr：缓冲填满会让子进程阻塞在写，桥假死。
+
+        保留最后几行，启动失败时并入原因，便于看出是不是缺依赖。
+        """
+        proc = self._proc
+        if proc is None or proc.stderr is None:
+            return
+
+        def _drain():
+            for line in proc.stderr:
+                text = line.strip()
+                if not text:
+                    continue
+                logger.debug(f"[GameBridge] {text}")
+                self._stderr_tail.append(text)
+                if len(self._stderr_tail) > _STDERR_TAIL_LINES:
+                    del self._stderr_tail[0]
+
+        self._stderr_thread = threading.Thread(target=_drain, daemon=True)
+        self._stderr_thread.start()
+
+    def _stderr_tail_text(self) -> str:
+        return " | ".join(self._stderr_tail[-_STDERR_TAIL_LINES:])
 
     def _read_ready_line(self, timeout_s: float) -> dict | None:
         """阻塞读 stdout 直到就绪行或进程退出。"""
@@ -151,6 +185,9 @@ class GameBridgeProcess:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+        if self._stderr_thread is not None:
+            self._stderr_thread.join(timeout=2)
+            self._stderr_thread = None
         for stream in (proc.stdout, proc.stderr):
             if stream is not None:
                 try:
@@ -176,11 +213,12 @@ class GameBridgeClient:
         self._names: dict[int, str] = {}
         self._next_id = 1
         self._lock = threading.Lock()
-        self.ops: list[dict] = []
+        self.ops: list[dict] | None = None
         self.game = ""
         self.closed = False
         self.on_event = None
         self._handshake_error: BridgeError | None = None
+        self._failure: BridgeError | None = None
 
     def start(self, timeout_s: float = REPLY_TIMEOUT_S) -> list[dict]:
         """连上桥并完成握手，返回 op 清单。
@@ -197,7 +235,9 @@ class GameBridgeClient:
             self.stop()
             raise error
         if self.ops is None:
-            raise BridgeError("bridge_start_failed", "握手未完成")
+            error = self._failure or BridgeError("bridge_start_failed", "握手未完成")
+            self.stop()
+            raise error
         return self.ops
 
     def _run_loop(self) -> None:
@@ -225,9 +265,14 @@ class GameBridgeClient:
                     self._on_message(raw)
         except Exception as e:
             logger.warning(f"[GameBridge] connection ended: {e}")
+            self._failure = BridgeError("connection_failed", str(e))
         finally:
+            # 只有在握手完成之后断开才算「连接结束」；握手前的失败由 start 报出具体原因
+            if self.ops is None and self._handshake_error is None:
+                if self._failure is None:
+                    self._failure = BridgeError("bridge_start_failed", "连接在握手前结束")
             self.closed = True
-            self._fail_pending(BridgeError("disconnected", "桥连接已断开"))
+            self._fail_pending(self._failure or BridgeError("disconnected", "桥连接已断开"))
             self._ready_event.set()
             self._ws = None
 

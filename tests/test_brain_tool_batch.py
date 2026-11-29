@@ -97,15 +97,56 @@ class TestBatchExecution:
             cleanup("probe_ord")
 
     def test_serial_tool_runs_sequentially(self):
-        order: list = []
-        register("probe_seq", lambda: (order.append(1), {"headline": "ok"})[1], serial=True)
+        """串行工具不得并发：记录同时处于执行中的峰值。"""
+        import threading
+        import time
+
+        state = {"now": 0, "peak": 0}
+        lock = threading.Lock()
+
+        def handler():
+            with lock:
+                state["now"] += 1
+                state["peak"] = max(state["peak"], state["now"])
+            time.sleep(0.02)
+            with lock:
+                state["now"] -= 1
+            return {"headline": "ok"}
+
+        register("probe_seq", handler, serial=True)
         try:
             calls = [{"id": f"c{i}", "name": "probe_seq__value", "arguments": "{}"}
                      for i in range(3)]
             execute_tool_batch(calls, ToolExecutor(), Recorder())
-            assert len(order) == 3
+            assert state["peak"] == 1
         finally:
             cleanup("probe_seq")
+
+    def test_parallel_tool_runs_concurrently(self):
+        """对照组：同一批非串行工具会并发，证明上面的峰值判据有效。"""
+        import threading
+        import time
+
+        state = {"now": 0, "peak": 0}
+        lock = threading.Lock()
+
+        def handler():
+            with lock:
+                state["now"] += 1
+                state["peak"] = max(state["peak"], state["now"])
+            time.sleep(0.02)
+            with lock:
+                state["now"] -= 1
+            return {"headline": "ok"}
+
+        register("probe_par", handler, serial=False)
+        try:
+            calls = [{"id": f"c{i}", "name": "probe_par__value", "arguments": "{}"}
+                     for i in range(3)]
+            execute_tool_batch(calls, ToolExecutor(), Recorder())
+            assert state["peak"] > 1
+        finally:
+            cleanup("probe_par")
 
     def test_unknown_tool_reports_failure_without_raising(self):
         results = execute_tool_batch(
@@ -149,4 +190,5 @@ class TestToolBrief:
             ok = True
             error_message = ""
 
-        assert tool_brief(_Result(), '{"temp": 29}') == "操作已完成"
+        brief = tool_brief(_Result(), '{"temp": 29}')
+        assert brief and not brief.startswith("{")

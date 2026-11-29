@@ -12,6 +12,8 @@ from enum import Enum
 
 from pet.config import config
 from pet.playtogether.inbox import Inbox
+from pet.playtogether.output import parse
+from pet.playtogether.prompts import build_system_prompt
 from pet.playtogether.types import clear_on_interrupt_types, lookup
 
 logger = logging.getLogger(__name__)
@@ -45,6 +47,9 @@ _MOBILITY = (Hold.DEAD, Hold.DISCONNECTED)
 # 用户说话与急件能解除的停牌
 _USER_RELEASABLE = (Hold.BLOCKED, Hold.FAILED)
 
+# 桥上报即收场的事件：控制面消失或重连用尽
+_BRIDGE_FATAL = ("bridge_give_up", "bridge_gone")
+
 
 class GameSession:
     """实时陪玩会话，与会话同生命周期。
@@ -61,6 +66,9 @@ class GameSession:
         self._speak = speak or (lambda text: None)
         self._show_emotion = show_emotion or (lambda name: None)
         self._finish = finish or (lambda reason: None)
+        self._llm = None
+        self._observe = None
+        self._record = None
         self._inbox = inbox if inbox is not None else Inbox(cap=config.PLAY_INBOX_CAP)
         self._level = config.PLAY_INITIATIVE if level is None else level
         self._min_turn_gap_ms = (
@@ -110,6 +118,30 @@ class GameSession:
             client.on_event = self.on_bridge_event
         self.start()
 
+    @property
+    def client(self):
+        return self._client
+
+    @property
+    def process(self):
+        return self._process
+
+    def bind(self, speak=None, show_emotion=None, finish=None,
+             llm=None, observe=None, record=None) -> None:
+        """注入外部依赖；未传的项保持原值。装配入口调用一次。"""
+        if speak is not None:
+            self._speak = speak
+        if show_emotion is not None:
+            self._show_emotion = show_emotion
+        if finish is not None:
+            self._finish = finish
+        if llm is not None:
+            self._llm = llm
+        if observe is not None:
+            self._observe = observe
+        if record is not None:
+            self._record = record
+
     def set_hold(self, hold: Hold | None, reason: str = "") -> None:
         """置停牌；`DEAD` 与 `DISCONNECTED` 不会被可解除档覆盖。"""
         if hold is not None and self._hold in _MOBILITY and hold not in _MOBILITY:
@@ -150,9 +182,7 @@ class GameSession:
             return False
         if self._run is not None:
             return False
-        if self._hold in _MOBILITY:
-            return False
-        if self._hold is None and self._can_start_run():
+        if self._hold not in _MOBILITY and self._hold is None and self._can_start_run():
             self._start_run()
             return True
         return self._run_controls()
@@ -208,7 +238,7 @@ class GameSession:
     def end(self, reason: str = "") -> None:
         """结束会话：先让界面恢复，再补记录。
 
-        第 1、2 步在主线程：作废在飞调用、清队列。第 3、4 步交给注入的
+        第 1、2 步在主线程：作废在飞调用、释放桥、清队列。第 3、4 步交给注入的
         `finish(reason)`，它负责切回桌面会话并在后台生成摘要。
         摘要在主线程做会冻结界面，因此不在这里同步调用模型。
         """
@@ -222,16 +252,34 @@ class GameSession:
         self._gap_pending = False
         self._inbox.clear_types(*clear_on_interrupt_types())
         self._inbox.clear_all()
+        self._release_bridge()
         self._finish(reason)
 
     def shutdown(self) -> None:
-        """进程退出：跳过摘要，只作废在飞调用并停用会话。"""
+        """进程退出：跳过摘要，作废在飞调用、释放桥并停用会话。"""
         self._run = None
         self._hold = None
         self._hold_reason = ""
         self._active = False
         self._gap_pending = False
         self._inbox.clear_all()
+        self._release_bridge()
+
+    def _release_bridge(self) -> None:
+        """断开 WS 客户端并关掉桥子进程；先解绑事件回调，避免关闭期间仍有事件入队。"""
+        client, self._client = self._client, None
+        process, self._process = self._process, None
+        if client is not None:
+            client.on_event = None
+            try:
+                client.stop()
+            except Exception as e:
+                logger.warning(f"[GameSession] client stop failed: {e}")
+        if process is not None:
+            try:
+                process.stop()
+            except Exception as e:
+                logger.warning(f"[GameSession] bridge stop failed: {e}")
 
     def _run_model_step(self, run_id: int) -> None:
         """一次调用的单步：取件、注入、调模型。
@@ -246,8 +294,55 @@ class GameSession:
         self.call_model(run_id, entries, note)
 
     def call_model(self, run_id: int, entries: list, note: str | None) -> None:
-        """把取到的条目交给模型。"""
+        """把取到的条目交给模型：拼上下文、解析输出、落地。
+
+        没有接注入的模型时只结算，便于内核独立测试。
+        """
+        if self._llm is None:
+            self._settle_run(run_id)
+            return
+        try:
+            messages = self._build_messages(entries, note)
+            content = self._llm(messages, None)
+        except Exception as e:
+            logger.warning(f"[GameSession] call failed: {e}")
+            self.on_call_failed(run_id)
+            return
+        output = parse(content)
+        self.apply_output(output)
+        self._record_turn(output)
         self._settle_run(run_id)
+
+    def _build_messages(self, entries: list, note: str | None) -> list:
+        """系统提示 + 实时场面 + 本批条目。系统前缀逐轮不变。"""
+        scene = ""
+        if self._observe is not None:
+            try:
+                observation = self._observe()
+                scene = observation.get("scene") or ""
+            except Exception as e:
+                logger.warning(f"[GameSession] observe failed: {e}")
+        user_parts = [part for part in (scene,) if part]
+        for entry in entries:
+            user_parts.append(entry.text)
+        if note:
+            user_parts.append(note)
+        return [
+            {"role": "system", "content": build_system_prompt(self._game_id or "游戏")},
+            {"role": "user", "content": "\n".join(user_parts) or "（暂无新事件）"},
+        ]
+
+    def _record_turn(self, output) -> None:
+        """把本轮输出写进事件日志；会话已结束时丢弃。"""
+        if not self._active:
+            return
+        recorder = self._record
+        if recorder is None:
+            return
+        try:
+            recorder(output)
+        except Exception as e:
+            logger.warning(f"[GameSession] record turn failed: {e}")
 
     def apply_output(self, output) -> None:
         """落地一次游戏会话输出：台词与表情。
@@ -307,6 +402,13 @@ class GameSession:
             if self._hold is Hold.DISCONNECTED:
                 self.set_hold(None)
             return
+        if name in _BRIDGE_FATAL:
+            self.end(reason=name)
+            return
+        if name == "death":
+            self.set_hold(Hold.DEAD, "角色死亡")
+        elif name == "respawn" and self._hold is Hold.DEAD:
+            self.set_hold(None)
         text = payload.get("headline") or payload.get("text") or name
         urgent = bool(payload.get("urgent"))
         try:

@@ -8,8 +8,15 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
+# 表情名与 payload 版本号与桌面共用同一份定义
 from pet.brain.events import ASSISTANT_TURN_VERSION
 from pet.brain.output import normalize_emotion
+
+# 桌面规范的标签：出现即跳过，不能当成上一个字段的续行
+_FOREIGN_TAGS = tuple(
+    re.compile(rf"^\s*{name}[:：]", re.IGNORECASE)
+    for name in ("Action", "Mood", "Vitals", "Memory")
+)
 
 # 标签：只认游戏会话定义的四个，未知标签按正文丢弃
 _TAGS: dict[str, re.Pattern] = {

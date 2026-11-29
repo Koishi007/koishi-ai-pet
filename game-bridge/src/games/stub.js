@@ -37,10 +37,12 @@ module.exports = {
     return OPS;
   },
 
-  connect(settings, emitFn) {
+  connect(settings, emitFn, onReady) {
     emit = emitFn || (() => {});
     counter = 0;
     currentTask = null;
+    // 桩实现没有真实连接，握手后立即可用
+    if (typeof onReady === 'function') onReady();
   },
 
   disconnect() {

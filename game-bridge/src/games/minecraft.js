@@ -34,6 +34,7 @@ let task = null;
 let reconnectAttempts = 0;
 let reconnectTimer = null;
 let lastDeath = null;
+let onReadyCallback = null;
 
 function freshState() {
   return {
@@ -126,16 +127,21 @@ function attachHandlers() {
     state.position = vecOf(bot.entity);
     state.errors = 0;
     task = null;
+    if (onReadyCallback) {
+      const callback = onReadyCallback;
+      onReadyCallback = null;
+      callback();
+    }
     emit('spawn', { headline: '已进入世界', position: state.position });
   });
 
   bot.on('end', (reason) => {
     const why = typeof reason === 'string' ? reason : '连接结束';
     task = null;
-    if (!reconnectTimer) {
-      emit('disconnected', { headline: `与服务器断开：${why}` });
-      scheduleReconnect();
-    }
+    emit('disconnected', { headline: `与服务器断开：${why}` });
+    // 必须清掉 bot 引用：connect() 以 bot 非空作为「已在连接」的判据
+    detachBot();
+    scheduleReconnect();
   });
 
   bot.on('error', (error) => {
@@ -144,6 +150,11 @@ function attachHandlers() {
     if (state.errors <= ERROR_LIMIT) {
       emit('bridge_error', { headline: `mineflayer 报错：${error && error.message}` });
     }
+  });
+
+  // 连接失败时 minecraft-protocol 会额外抛未捕获异常，不兜住会带崩整个桥进程
+  bot.on('kicked', (reason) => {
+    emit('disconnected', { headline: `被服务器踢出：${reason}` });
   });
 
   bot.on('chat', (username, message, translate, jsonMsg, matches) => {
@@ -232,6 +243,12 @@ function attachHandlers() {
   });
 }
 
+function detachBot() {
+  if (!bot) return;
+  try { bot.removeAllListeners(); } catch (error) { /* 已经断开 */ }
+  bot = null;
+}
+
 function connect() {
   if (bot) return;
   let mineflayer;
@@ -273,9 +290,9 @@ function disconnect() {
   }
   reconnectAttempts = 0;
   if (bot) {
-    try { bot.removeAllListeners(); } catch (error) { /* 关闭阶段忽略 */ }
-    try { bot.quit(); } catch (error) { /* 可能已经断开 */ }
-    bot = null;
+    const current = bot;
+    detachBot();
+    try { current.quit(); } catch (error) { /* 可能已经断开 */ }
   }
   task = null;
   state = null;
@@ -292,11 +309,12 @@ function startTask(op, args, run) {
   if (task) {
     return { ok: false, code: 'busy', reason: `正在执行 ${task.op}` };
   }
-  const current = { op, state: 'running', startedAt: Date.now() };
+  const current = { op, state: 'running', startedAt: Date.now(), cancelled: false };
   task = current;
   Promise.resolve()
-    .then(() => run(args))
+    .then(() => run(current))
     .then(() => {
+      if (current.cancelled) return;
       current.state = 'done';
       if (task === current) task = null;
       emit('task_done', {
@@ -304,6 +322,7 @@ function startTask(op, args, run) {
       });
     })
     .catch((error) => {
+      if (current.cancelled) return;
       current.state = 'failed';
       if (task === current) task = null;
       emit('task_done', {
@@ -313,6 +332,27 @@ function startTask(op, args, run) {
       });
     });
   return { ok: true, data: { headline: `${op} 已受理`, task: { op, state: 'running' } } };
+}
+
+/** 等一个事件，超时按 ms 计算；用于把 mineflayer 的回调变成可 await 的任务。 */
+function waitFor(eventName, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    if (!bot) {
+      reject(new Error('还没连上服务器'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      bot.removeListener(eventName, handler);
+      reject(new Error(`${eventName} 超时`));
+    }, timeoutMs);
+    if (timer.unref) timer.unref();
+    function handler() {
+      clearTimeout(timer);
+      bot.removeListener(eventName, handler);
+      resolve();
+    }
+    bot.once(eventName, handler);
+  });
 }
 
 function itemByName(name) {
@@ -361,9 +401,10 @@ module.exports = {
     return OPS;
   },
 
-  connect(gameSettings, emitFn) {
+  connect(gameSettings, emitFn, onReady) {
     settings = gameSettings || {};
     emitEvent = emitFn || (() => {});
+    onReadyCallback = typeof onReady === 'function' ? onReady : null;
     reconnectAttempts = 0;
     connect();
   },
@@ -463,21 +504,32 @@ module.exports = {
     }
 
     if (op === 'cancel') {
+      const cancelled = task;
       if (bot && bot.pathfinder) {
         try { bot.pathfinder.stop(); } catch (error) { /* 未在寻路 */ }
       }
-      task = null;
+      if (cancelled) {
+        cancelled.cancelled = true;
+        cancelled.state = 'cancelled';
+        task = null;
+        emit('task_done', {
+          headline: `${cancelled.op} 已取消`, kind: cancelled.op, ok: false,
+          key: `task_done:${cancelled.op}`,
+        });
+      }
       return { ok: true, data: { headline: '已取消当前动作' } };
     }
 
     if (op === 'goto') {
       const missing = requireBot();
       if (missing) return missing;
-      return startTask('goto', args, async () => {
+      return startTask('goto', args, async (current) => {
         const { goals } = require('mineflayer-pathfinder');
         const range = Number(args.range || 1);
         bot.pathfinder.setGoal(
           new goals.GoalNear(Number(args.x), Number(args.y), Number(args.z), range));
+        await waitFor('goal_reached', Number(args.timeoutMs || 60000));
+        if (current.cancelled) throw new Error('已取消');
       });
     }
 

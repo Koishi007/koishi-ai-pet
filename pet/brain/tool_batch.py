@@ -96,14 +96,20 @@ def _dispatch(calls: list, indices: list, executor: ToolExecutor, session,
     return results
 
 
+def _parse_args(raw) -> dict:
+    """把 arguments 解成 dict；模型给的形态不合法时按空参数处理。"""
+    try:
+        args = json.loads(raw or "{}")
+    except (json.JSONDecodeError, TypeError, RecursionError):
+        return {}
+    return args if isinstance(args, dict) else {}
+
+
 def _exec_one(calls: list, index: int, executor: ToolExecutor, session,
               speak_aside) -> BatchResult:
     """执行单个调用：校验参数、跑 handler、校验输出契约、渲染失败视图。"""
     call_spec = calls[index]
-    try:
-        args = json.loads(call_spec["arguments"] or "{}")
-    except json.JSONDecodeError:
-        args = {}
+    args = _parse_args(call_spec.get("arguments"))
     # 通用 aside 参数：模型调用工具时可带自言自语，播出后不传给 handler
     aside = args.pop("aside", None)
     if aside and speak_aside is not None:
@@ -172,12 +178,9 @@ def _record(session, calls: list, indices: list, results: dict) -> None:
     call_rows, result_rows = [], []
     for index in indices:
         item = results[index]
-        try:
-            args = json.loads(item.call["arguments"] or "{}")
-        except json.JSONDecodeError:
-            args = {}
         call_rows.append({
-            "id": item.call["id"], "name": item.call["name"], "args": args,
+            "id": item.call["id"], "name": item.call["name"],
+            "args": _parse_args(item.call.get("arguments")),
             "side_effect": TOOL_REGISTRY.is_side_effect(item.call["name"]),
         })
         result_rows.append({

@@ -70,7 +70,13 @@ class GameSessionHost:
         self._ticker = None
 
     def _tick(self) -> None:
-        self._session.pump()
+        """定时推进点：先查桥是否还活着，再推进。"""
+        session = self._session
+        process = getattr(session, "process", None)
+        if session.has_active_session() and process is not None and not process.is_alive():
+            session.end(reason="bridge_gone")
+        else:
+            session.pump()
         self._signal.emit()
 
     def shutdown(self) -> None:
