@@ -253,7 +253,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 | `pet/ui/` | 界面层：宠物窗口、各类气泡、表情、粒子、拖拽惯性钟摆、贴边几何、设置/调试/记忆面板、托盘、终端窗口与命令确认卡片 | `pet_window.py`、`particle.py`、`swing.py`、`edge_dock.py`、`settings_window.py`、`terminal_window.py`、`confirm_card.py` |
 | `pet/food/` | 觅食：需求驱动的地面食物生成与食用 | `food.py` |
 | `pet/game/` | 小游戏：猜数字、猜拳、井字棋、二十问、猜高低 | `gamebase.py` 与各游戏 |
-| `pet/playtogether/` | 一起玩：输入队列与投递档、急件判定、停牌与推进、会话窗口切换与摘要写回、单轮计算与工具轮次、自驱心愿表、坐标记忆、WS 控制桥客户端；每款游戏一个子包，业务零 Qt，Qt 只在 `qt_host.py` 与 `<game>/panel.py` | `session.py`、`input_queue.py`、`input_types.py`、`wishes.py`、`turn.py`、`bridge.py`、`qt_host.py`、`catalog.py`、`launcher.py`、`minecraft/core.py`、`minecraft/places.py`、`minecraft/panel.py` |
+| `pet/playtogether/` | 一起玩：输入队列与投递档、急件判定、停牌与推进、会话窗口切换与摘要写回、单轮计算与工具轮次、自驱心愿表、WS 控制桥客户端与依赖安装通道；每款游戏一个子包，游戏语义（含系统提示块与登录前置检查）在子包里，业务零 Qt，Qt 只在 `qt_host.py` 与 `<game>/panel.py` | `session.py`、`input_queue.py`、`input_types.py`、`wishes.py`、`turn.py`、`bridge.py`、`bridge_install.py`、`qt_host.py`、`playtogether_catalog.py`、`launcher.py`、`minecraft/core.py`、`minecraft/prompt_guide.py`、`minecraft/panel.py` |
 | `pet/voice/` | 语音输入：热键、麦克风采集、讯飞听写 | `voice_session.py` |
 | `assets/` | 素材：每个动作一个目录（`<name>.json` + 帧 webp） | `assets/actions/` |
 | `tests/` | pytest 用例（CI 在 ubuntu + windows 上跑） | 见 `CONTRIBUTING.md`；结构红线见 [test_architecture_contracts.py](../tests/test_architecture_contracts.py) |

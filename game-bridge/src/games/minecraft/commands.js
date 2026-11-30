@@ -14,6 +14,7 @@ const MAX_LENGTH = 200;
 const FAILURE_HINTS = [
   'unknown', 'error', 'invalid', 'not found', 'no player', 'permission',
   'usage:', 'cannot', 'could not', 'failed', 'too many', 'not loaded', 'out of range',
+  'no structure', 'no biome', '[here]',
 ];
 
 /** 校验一条指令；不通过时给模型可读的原因。 */

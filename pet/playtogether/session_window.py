@@ -13,10 +13,10 @@ def enter_session(store) -> str:
     """进入游戏会话：记下桌面会话 id，切到新的游戏会话。返回游戏会话 id。"""
     parent = store.current_session_id()
     store.meta_set(PARENT_KEY, parent)
-    game_id = store.new_session()
-    store.meta_set(ACTIVE_KEY, game_id)
-    logger.info(f"[playtogether] session {game_id} entered, parent {parent}")
-    return game_id
+    playtogether_id = store.new_session()
+    store.meta_set(ACTIVE_KEY, playtogether_id)
+    logger.info(f"[playtogether] session {playtogether_id} entered, parent {parent}")
+    return playtogether_id
 
 
 def leave_session(store) -> str:
@@ -77,10 +77,10 @@ def flatten_events(events: list) -> str:
     return "\n".join(lines)
 
 
-def write_summary(store, game_session_id: str, desktop_session_id: str,
+def write_summary(store, playtogether_session_id: str, desktop_session_id: str,
                   gateway, build_messages) -> bool:
     """摊平游戏会话事件，交一次模型调用，把摘要写回桌面会话；失败不写，返回 False。"""
-    events = store.load(session_id=game_session_id)
+    events = store.load(session_id=playtogether_session_id)
     transcript = flatten_events(events)
     if not transcript.strip():
         return False
@@ -116,29 +116,29 @@ class SessionFinisher:
         self._clock = clock or time.monotonic
         self._skip_under_s = skip_under_s
         self._started_at = 0.0
-        self._game_id = ""
+        self._playtogether_id = ""
 
-    def mark_started(self, game_session_id: str) -> None:
+    def mark_started(self, playtogether_session_id: str) -> None:
         """进入会话时记下起点，供时长跳过条件使用。"""
-        self._game_id = game_session_id
+        self._playtogether_id = playtogether_session_id
         self._started_at = self._clock()
 
     def finish(self, reason: str = "") -> None:
         """切回桌面会话，把摘要派到后台。"""
-        game_id = self._game_id
-        self._game_id = ""
+        playtogether_id = self._playtogether_id
+        self._playtogether_id = ""
         desktop_id = leave_session(self._store)
-        if not game_id or self._too_short():
+        if not playtogether_id or self._too_short():
             return
         self._run_in_background(
-            lambda: self._write_summary(game_id, desktop_id, reason))
+            lambda: self._write_summary(playtogether_id, desktop_id, reason))
 
     def _too_short(self) -> bool:
         return (self._clock() - self._started_at) < self._skip_under_s
 
-    def _write_summary(self, game_id: str, desktop_id: str, reason: str) -> None:
+    def _write_summary(self, playtogether_id: str, desktop_id: str, reason: str) -> None:
         """摊平事件、调模型、写回桌面会话。"""
         try:
-            write_summary(self._store, game_id, desktop_id, self._gateway, summary_messages)
+            write_summary(self._store, playtogether_id, desktop_id, self._gateway, summary_messages)
         except Exception as e:
             logger.warning(f"[playtogether] summary failed ({reason}): {e}")

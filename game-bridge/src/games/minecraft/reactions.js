@@ -4,12 +4,19 @@
 
 const { isEdible, swingAt } = require('./util');
 const { hostilesNear } = require('./perception');
+const { goalsNear } = require('./actions');
 
 // 相邻两次同一反应的冷却，避免抖动式重复触发
 const REACTION_COOLDOWN_MS = 800;
 
 // 受击后多少毫秒内自动反击攻击者
 const RETALIATE_WINDOW_MS = 2000;
+
+// 主人挨打后多少毫秒内继续替他出手
+const OWNER_HURT_WINDOW_MS = 5000;
+
+// 赶去支援的冷却：路上不重复下寻路目标
+const DEFEND_COOLDOWN_MS = 2000;
 
 const FALLING_BLOCKS = ('sand gravel concrete_powder anvil pointed_dripstone').split(' ');
 const FIRE_BLOCKS = ('lava fire soul_fire magma_block campfire soul_campfire').split(' ');
@@ -27,11 +34,12 @@ function createReactions(ctx) {
   let lastAt = {};
   let attacker = null;
   let speaker = null;
+  let ownerHurt = null;
 
-  /** 反应冷却：同一反应在短窗口内只触发一次，避免周期性抖动。 */
-  function cooled(name, now) {
+  /** 反应冷却：同一反应在窗口内只触发一次，避免周期性抖动。 */
+  function cooled(name, now, windowMs) {
     const last = lastAt[name] || 0;
-    if (now - last < REACTION_COOLDOWN_MS) return false;
+    if (now - last < (windowMs || REACTION_COOLDOWN_MS)) return false;
     lastAt[name] = now;
     return true;
   }
@@ -84,7 +92,7 @@ function createReactions(ctx) {
     }, 800);
   }
 
-  /** 往后退开：贴脸肉搏由模型决定，本地只保证不站着挨打。 */
+  /** 后退一段：浇灭岩浆后离开原地。 */
   function retreat(bot) {
     bot.setControlState('sprint', true);
     bot.setControlState('back', true);
@@ -147,24 +155,15 @@ function createReactions(ctx) {
       return;
     }
 
-    // 怪贴脸：有家伙就还手，没有就先退开。去留由模型决定，这里只保命
+    // 怪贴脸：有家伙就还手，打不过不动，怎么处理由模型决定
     const close = hostilesNear(bot, 5)[0];
     if (close && (bot.health || 0) > 8) {
-      if (cooled('hostile', now)) {
-        if (canFight(bot, close.name)) {
-          swingAt(bot, close.entity).catch(() => {});
-          ctx.emit('reaction', {
-            headline: `${close.name} 靠过来了，先还手`, act: 'fight',
-            key: 'reaction:fight',
-          });
-        } else {
-          ctx.tasks.abort('怪物靠近');
-          retreat(bot);
-          ctx.emit('reaction', {
-            headline: `${close.name} 靠过来了，先退开`, act: 'retreat',
-            urgent: true, key: 'reaction:retreat',
-          });
-        }
+      if (cooled('hostile', now) && canFight(bot, close.name)) {
+        swingAt(bot, close.entity).catch(() => {});
+        ctx.emit('reaction', {
+          headline: `${close.name} 靠过来了，先还手`, act: 'fight',
+          key: 'reaction:fight',
+        });
       }
       return;
     }
@@ -248,8 +247,33 @@ function createReactions(ctx) {
       return;
     }
 
-    retaliate();
+    // 一次 tick 只出手一次：自己被打优先，其次替主人打
+    if (!retaliate()) defendOwner();
     faceSpeaker();
+  }
+
+  /** 主人在挨打：放下手上的事，赶到主人身边的敌人那里；贴脸后的还手由上面的分支接手。 */
+  function defendOwner() {
+    const bot = ctx.bot;
+    const now = Date.now();
+    if (!ownerHurt || now - ownerHurt.at > OWNER_HURT_WINDOW_MS) {
+      ownerHurt = null;
+      return;
+    }
+    const record = bot.players && bot.players[ownerHurt.name];
+    const ownerEntity = record && record.entity;
+    if (!ownerEntity || !ownerEntity.position) return;
+    const target = hostilesNear(bot, 5, ownerEntity)[0];
+    if (!target || !target.entity.position) return;
+    if (!canFight(bot, target.name)) return;
+    if (!cooled('defend', now, DEFEND_COOLDOWN_MS)) return;
+    const at = target.entity.position;
+    ctx.tasks.abort('去帮主人');
+    if (bot.pathfinder) bot.pathfinder.setGoal(goalsNear(at.x, at.y, at.z, 3));
+    ctx.emit('reaction', {
+      headline: `${ownerHurt.name} 在挨打，先去 ${target.name} 那边`,
+      act: 'defend_owner', key: 'reaction:defend',
+    });
   }
 
   /** 受击后短暂窗口内自动回击攻击者；不能代替模型的战斗决策，只保证不站着挨打。 */
@@ -258,21 +282,22 @@ function createReactions(ctx) {
     const now = Date.now();
     if (!attacker || now - attacker.at > RETALIATE_WINDOW_MS) {
       attacker = null;
-      return;
+      return false;
     }
-    if (!cooled('retaliate', now)) return;
+    if (!cooled('retaliate', now)) return false;
     const target = bot.entities && bot.entities[attacker.id];
     if (!target || !target.position) {
       attacker = null;
-      return;
+      return false;
     }
     const distance = bot.entity.position.distanceTo(target.position);
-    if (distance > 4) return;
+    if (distance > 4) return false;
     swingAt(bot, target).catch(() => {});
     ctx.emit('reaction', {
       headline: `被${target.name || target.username || '攻击者'}打了，还手`,
       act: 'retaliate', key: 'reaction:retaliate',
     });
+    return true;
   }
 
   /** 有人对 Bot 说话时转头看他；不做决策，只是眼神跟过去。 */
@@ -319,6 +344,7 @@ function createReactions(ctx) {
     lastAt = {};
     attacker = null;
     speaker = null;
+    ownerHurt = null;
   }
 
   return {
@@ -326,6 +352,15 @@ function createReactions(ctx) {
     stop,
     noteAttacker(id) {
       attacker = { id, at: Date.now() };
+    },
+    /** 记下挨打的玩家；owner_names 为空时所有人都算。 */
+    noteOwnerHurt(name) {
+      const owners = (ctx.settings && ctx.settings.owner_names) || [];
+      const wanted = String(name || '').toLowerCase();
+      const isOwner = !owners.length
+        || owners.some((owner) => String(owner).toLowerCase() === wanted);
+      if (!isOwner) return;
+      ownerHurt = { name, at: Date.now() };
     },
     noteSpeaker(id) {
       speaker = { id, at: Date.now() };

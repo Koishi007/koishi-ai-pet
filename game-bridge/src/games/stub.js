@@ -32,6 +32,10 @@ module.exports = {
     return OPS;
   },
 
+  catalog() {
+    return OPS;
+  },
+
   connect(settings, emitFn, onReady) {
     emit = emitFn || (() => {});
     counter = 0;

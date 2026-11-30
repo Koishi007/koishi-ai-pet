@@ -12,8 +12,8 @@ from PySide6.QtWidgets import (QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLin
 
 from pet import theme
 from pet.config import config
-from pet.playtogether import get_game_session
-from pet.playtogether.launcher import auth_directory, start_playtogether, stop_playtogether
+from pet.playtogether import get_playtogether_session
+from pet.playtogether.launcher import start_playtogether, stop_playtogether
 from pet.playtogether.minecraft import login, style
 
 logger = logging.getLogger(__name__)
@@ -55,7 +55,7 @@ class MinecraftPanel(QWidget):
     session_started = Signal(dict)
     session_stopped = Signal(dict)
 
-    game_id = PLAYTOGETHER_ID
+    playtogether_id = PLAYTOGETHER_ID
     TITLE = "Minecraft"
     WIDTH = 330
     REFRESH_MS = 1000
@@ -375,7 +375,7 @@ class MinecraftPanel(QWidget):
             return
 
         self._login = login.LoginProcess(
-            account, auth_directory(), node=config.PLAY_BRIDGE_NODE)
+            account, login.auth_directory(), node=config.PLAY_BRIDGE_NODE)
         self._login_btn.setEnabled(False)
         self._show_login_hint("正在申请设备码…")
         self._login.start(
@@ -386,7 +386,7 @@ class MinecraftPanel(QWidget):
     def _logged_in(self) -> bool:
         """已登录 = 填了账号且存在缓存；账号清空即视为未登录。"""
         account = self._connection_inputs["auth_account"].text().strip()
-        return bool(account) and login.has_cache(auth_directory())
+        return bool(account) and login.has_cache(login.auth_directory())
 
     def _on_login_btn(self) -> None:
         """登录态下按钮是「退出登录」，否则是「登录」。"""
@@ -400,7 +400,7 @@ class MinecraftPanel(QWidget):
         if self._login is not None:
             self._login.stop()
             self._login = None
-        login.clear_cache(auth_directory())
+        login.clear_cache(login.auth_directory())
         self._refresh_login_state()
         self._show_login_hint("已退出登录")
         QTimer.singleShot(1500, self._clear_logout_hint)
@@ -567,7 +567,7 @@ class MinecraftPanel(QWidget):
 
     def refresh(self) -> None:
         """刷新状态区并切换设置区的可用性。"""
-        snapshot = get_game_session().snapshot()
+        snapshot = get_playtogether_session().snapshot()
         running = bool(snapshot.get("active"))
         for widget in self._settings_widgets():
             widget.setEnabled(not running)

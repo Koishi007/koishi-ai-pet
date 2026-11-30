@@ -37,8 +37,8 @@ from pet.tools.registry import TOOL_REGISTRY
 from pet.file_intake import KIND_LABELS, load_image, load_text
 from pet.config import config
 from pet.playtogether.wiring import install as install_playtogether
-from pet.playtogether.qt_host import GameSessionHost
-from pet.playtogether.session import GameSession
+from pet.playtogether.qt_host import PlaytogetherSessionHost
+from pet.playtogether.session import PlaytogetherSession
 from pet.auto_start import set_auto_start
 from pet.crash_reporter import get_guard
 from pet.relaunch import spawn_relaunch
@@ -336,8 +336,8 @@ def main():
     agent.game_board_requested.connect(_dispatch_game_board)
 
     # 一起玩：host 注入 Qt，wiring 注入说话通道与 LLM；面板由托盘菜单按游戏惰性创建
-    game_host = GameSessionHost(qt=QtCore, session_factory=GameSession)
-    install_playtogether(agent, game_host)
+    playtogether_host = PlaytogetherSessionHost(qt=QtCore, session_factory=PlaytogetherSession)
+    install_playtogether(agent, playtogether_host)
 
     agent.action_requested.connect(window.queue_enqueue_action)
     agent.action_batch_started.connect(window.on_action_batch_started)
@@ -551,7 +551,7 @@ def main():
     def _shutdown():
         """aboutToQuit 回调：终止活跃子进程、拒绝未决确认、注销全部回调。"""
         try:
-            game_host.shutdown()
+            playtogether_host.shutdown()
         except Exception as e:
             logger.warning(f"shutdown: playtogether host failed: {e}")
         try:

@@ -16,7 +16,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def setup_script() -> Path:
-    return Path(__file__).resolve().parents[3] / "scripts" / "setup_game_bridge.py"
+    return Path(__file__).resolve().parents[2] / "scripts" / "setup_game_bridge.py"
 
 
 class InstallProcess:

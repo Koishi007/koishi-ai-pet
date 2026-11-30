@@ -1,0 +1,75 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert');
+
+const { run } = require('../src/games/minecraft/script');
+
+function fakeCallOp(table) {
+  const calls = [];
+  const callOp = async (name, args) => {
+    calls.push({ name, args });
+    const entry = table[name];
+    if (!entry) return { ok: false, code: 'unknown_op', reason: name };
+    return typeof entry === 'function' ? entry(args) : entry;
+  };
+  return { callOp, calls };
+}
+
+test('脚本返回值进 headline', async () => {
+  const result = await run({}, { code: 'return 1 + 2' }, { cancelled: false },
+                            fakeCallOp({}).callOp);
+  assert.strictEqual(result.data.headline, '3');
+  assert.strictEqual(result.data.result, 3);
+});
+
+test('循环里能拿到 op 的 data 并带参数继续调', async () => {
+  const { callOp, calls } = fakeCallOp({
+    find_block: () => ({ ok: true, data: { found: true, position: { x: 10, y: 64, z: 5 } } }),
+    dig: () => ({ ok: true, data: { headline: '挖开' } }),
+  });
+  const code = `
+    const hit = await bot.find_block({ name: 'stone' });
+    if (!hit.found) return '没找到';
+    for (let i = 0; i < 3; i += 1) {
+      await bot.dig({ x: hit.position.x, y: hit.position.y, z: hit.position.z });
+    }
+    return hit.position.x;
+  `;
+  const result = await run({}, { code }, { cancelled: false }, callOp);
+  assert.strictEqual(result.data.headline, '10');
+  assert.strictEqual(calls.filter((item) => item.name === 'dig').length, 3);
+  // 沙箱里的对象原型不同，用宽松比较
+  assert.deepEqual(calls[1].args, { x: 10, y: 64, z: 5 });
+});
+
+test('op 返回 ok:false 时脚本中断', async () => {
+  const { callOp } = fakeCallOp({
+    dig: () => ({ ok: false, code: 'no_block', reason: '该坐标没有方块' }),
+  });
+  await assert.rejects(
+    run({}, { code: 'await bot.dig({ x: 1, y: 2, z: 3 }); return "不该到这"' },
+        { cancelled: false }, callOp),
+    /dig: 该坐标没有方块/);
+});
+
+test('log 进 body，取最后 20 行', async () => {
+  const code = 'for (let i = 0; i < 3; i += 1) log("第", i, "步"); return "done"';
+  const result = await run({}, { code }, { cancelled: false }, fakeCallOp({}).callOp);
+  assert.match(result.body, /第 0 步/);
+  assert.match(result.body, /第 2 步/);
+  assert.strictEqual(result.data.lines, 3);
+});
+
+test('外部取消后脚本抛已取消', async () => {
+  const current = { cancelled: false };
+  setTimeout(() => { current.cancelled = true; }, 80);
+  await assert.rejects(
+    run({}, { code: 'await sleep(300); return 1' }, current, fakeCallOp({}).callOp),
+    /已取消/);
+});
+
+test('空 code 直接拒绝', async () => {
+  await assert.rejects(run({}, { code: '   ' }, { cancelled: false }, fakeCallOp({}).callOp),
+                       /code 为空/);
+});

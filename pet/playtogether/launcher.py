@@ -5,12 +5,10 @@ import os
 from pathlib import Path
 
 from pet.config import config
-from pet.playtogether import get_game_host, get_game_session
-from pet.playtogether.bridge import (BridgeError, GameBridgeClient, GameBridgeProcess,
+from pet.playtogether import get_playtogether_host, get_playtogether_session
+from pet.playtogether.bridge import (BridgeError, PlaytogetherBridgeClient, PlaytogetherBridgeProcess,
                                      bridge_dir, reap_stale_bridges, CONNECT_TIMEOUT_S)
-from pet.playtogether.catalog import find_playtogether, load_game_settings
-from pet.playtogether.op_tools import register_ops
-from pet.settings import app_dir
+from pet.playtogether.playtogether_catalog import find_playtogether, load_playtogether_settings
 
 logger = logging.getLogger(__name__)
 
@@ -64,11 +62,6 @@ def bridge_directory() -> str:
     return bridge_dir(config.PLAY_BRIDGE_DIR)
 
 
-def auth_directory() -> str:
-    """正版登录缓存目录；与 scripts/login_minecraft.js 写的是同一处。"""
-    return str(Path(app_dir()) / "minecraft_auth")
-
-
 def check_dependencies(entry) -> list[MissingDependency]:
     """校验一款游戏的运行依赖，返回缺失清单；空列表表示可运行。"""
     missing: list[MissingDependency] = []
@@ -107,72 +100,52 @@ def can_auto_install(missing: list[MissingDependency]) -> bool:
     return bool(missing) and all(item.kind == "package" for item in missing)
 
 
-def _bridge_settings(settings: dict) -> dict:
-    """交给桥的配置：正版登录补上缓存目录的绝对路径。"""
-    payload = dict(settings)
-    if payload.get("auth") == "microsoft":
-        payload["profiles_folder"] = auth_directory()
-    return payload
-
-
-def _microsoft_login_missing(settings: dict) -> str:
-    """正版登录的前置检查，通过时返回空串。"""
-    account = (settings.get("auth_account") or "").strip()
-    if not account:
-        return "正版登录缺少账号名，在面板填「登录账号」后保存"
-    cache = Path(auth_directory())
-    if not cache.is_dir():
-        return f"还没有正版登录，在面板点「登录」完成 {account} 的授权"
-    return ""
-
-
-def start_playtogether(game_id: str):
+def start_playtogether(playtogether_id: str):
     """起会话：切窗口、拉起桥、把 op 清单注册成工具。"""
-    session = get_game_session()
+    session = get_playtogether_session()
     if session.has_active_session():
         return {"headline": "已经在一起玩，先结束当前会话"}
 
-    host = get_game_host()
+    host = get_playtogether_host()
     wiring = getattr(host, "wiring", None) if host is not None else None
     if wiring is None:
         return {"headline": "一起玩运行时未装配，重启客户端后重试",
                 "data": {"code": "not_installed"}}
 
-    settings = load_game_settings(game_id)
+    entry = find_playtogether(playtogether_id)
+    if entry is None or entry.adapter_factory is None:
+        return {"headline": f"没有登记这款游戏：{playtogether_id}",
+                "data": {"code": "playtogether_unknown"}}
 
-    adapter = getattr(wiring, "adapter", None)
-    if adapter is not None:
-        adapter.settings = settings
-        session.use_adapter(adapter)
+    settings = load_playtogether_settings(playtogether_id)
+    adapter = entry.adapter_factory()
+    adapter.settings = settings
+    session.use_adapter(adapter)
+    wiring.use_adapter(adapter)
 
-    entry = find_playtogether(game_id)
-    if entry is not None:
-        missing = check_dependencies(entry)
-        if missing:
-            return {"headline": missing_report(missing),
-                    "data": {"code": "missing_dependency",
-                             "missing": [item.describe() for item in missing]}}
+    missing = check_dependencies(entry)
+    if missing:
+        return {"headline": missing_report(missing),
+                "data": {"code": "missing_dependency",
+                         "missing": [item.describe() for item in missing]}}
 
     directory = bridge_directory()
     if not os.path.isdir(directory):
         return {"headline": f"控制桥目录不存在：{directory}",
                 "data": {"code": "bridge_missing"}}
 
-    if settings.get("auth") == "microsoft":
-        missing = _microsoft_login_missing(settings)
-        if missing:
-            return {"headline": missing, "data": {"code": "auth_required"}}
+    blocked = adapter.preflight(settings)
+    if blocked is not None:
+        return blocked
 
     begun = wiring.begin()
     if begun.get("headline"):
         return begun
 
     reap_stale_bridges(directory)
-    process = GameBridgeProcess(
-        node=config.PLAY_BRIDGE_NODE, directory=directory, game=game_id,
-        settings=_bridge_settings(settings),
-        windows={"event_merge_ms": settings.get("event_merge_ms", 2000),
-                 "event_urgent_ms": settings.get("event_urgent_ms", 1000)})
+    process = PlaytogetherBridgeProcess(
+        node=config.PLAY_BRIDGE_NODE, directory=directory, playtogether=playtogether_id,
+        settings=adapter.bridge_settings(settings))
     try:
         ready = process.start()
     except BridgeError as e:
@@ -180,7 +153,7 @@ def start_playtogether(game_id: str):
         return {"headline": f"控制桥启动失败：{e.reason or e.code}",
                 "data": {"code": e.code}}
 
-    client = GameBridgeClient(ready["port"], process.token)
+    client = PlaytogetherBridgeClient(ready["port"], process.token)
     try:
         ops = client.start(timeout_s=CONNECT_TIMEOUT_S)
     except BridgeError as e:
@@ -190,9 +163,8 @@ def start_playtogether(game_id: str):
         return {"headline": f"连接游戏失败：{e.reason or e.code}",
                 "data": {"code": e.code}}
 
-    tool_group = getattr(adapter, "tool_group", "") or game_id
     try:
-        register_ops(client, tool_group, ops)
+        adapter.attach_tools(client)
     except KeyError as e:
         client.stop()
         process.stop()
@@ -200,16 +172,17 @@ def start_playtogether(game_id: str):
         return {"headline": str(e), "data": {"code": "tool_missing"}}
 
     wiring.mark_started()
-    session.attach(game_id=game_id, process=process, client=client)
-    return {"headline": f"开始一起玩 {game_id}",
-            "data": {"game": game_id, "ops": [op.get("name") for op in ops]}}
+    session.attach(playtogether_id=playtogether_id, process=process, client=client)
+    return {"headline": f"开始一起玩 {entry.label}",
+            "data": {"playtogether": playtogether_id, "ops": [op.get("name") for op in ops]}}
 
 
-def stop_playtogether(game_id: str):
+def stop_playtogether(playtogether_id: str):
     """结束会话：投递 end 控制条目，由推进点执行。"""
-    session = get_game_session()
+    session = get_playtogether_session()
     if not session.has_active_session():
         return {"headline": "当前没有进行中的一起玩会话"}
     session.push("end", "")
     session.pump()
-    return {"headline": f"结束一起玩 {game_id}"}
+    entry = find_playtogether(playtogether_id)
+    return {"headline": f"结束一起玩 {entry.label if entry is not None else playtogether_id}"}

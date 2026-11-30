@@ -56,10 +56,10 @@
 ## §2 非目标
 
 - 不改造 `Scheduler`、`Behavior`、`PetState` 使其支持实时：会话期间它们不参与，不为其增加实时语义。
-- 不给 `PetState` 增加表示长活的枚举值，会话存活与否由 `get_game_session().has_active_session()` 回答，与既有 `GAME.has_active_session()` 同形。
+- 不给 `PetState` 增加表示长活的枚举值，会话存活与否由 `get_playtogether_session().has_active_session()` 回答，与既有 `GAME.has_active_session()` 同形。
 - 不使用 MCP：控制桥是自定的四类消息协议。
 - 不做游戏画面理解：观察来自桥的结构化状态，不截游戏窗口。
-- 不做多会话并行：同一时刻只有一个 `GameSession`，一个桥实例服务一个游戏端。
+- 不做多会话并行：同一时刻只有一个 `PlaytogetherSession`，一个桥实例服务一个游戏端。
 - 不做多 bot 编队与多人协作。
 - 不做通用 Node 守护：桥由 Python 按需拉起，会话结束即关闭。
 - 不把实时运行时用于桌面自主行为：会话结束后由既有 `Scheduler` 恢复。
@@ -140,16 +140,16 @@
 
 `pump` 只在一条线程上执行，即 Qt 主线程。这是硬约束：`_pumping`、`_again`、`Run`、`Hold` 都是无锁字段，跨线程访问就是数据竞争。
 
-`GameSession` 自身不含 Qt（见 §4.1），线程约束由宿主 `GameSessionHost` 保证：
+`PlaytogetherSession` 自身不含 Qt（见 §4.1），线程约束由宿主 `PlaytogetherSessionHost` 保证：
 
 | 来源 | 原生线程 | 到主线程的方式 |
 |---|---|---|
-| 桥 WS 的 `event` 推送 | WS 客户端的读线程 | `GameBridgeClient` 回调里调注入的 `dispatch(lambda: ...)` |
+| 桥 WS 的 `event` 推送 | WS 客户端的读线程 | `PlaytogetherBridgeClient` 回调里调注入的 `dispatch(lambda: ...)` |
 | 用户输入（聊天窗、面板） | Qt 主线程 | 直接调 `push()` 与 `pump()` |
-| 定时器到点 | Qt 主线程 | `GameSessionHost` 的 `QTimer` 直接调 `pump()` |
+| 定时器到点 | Qt 主线程 | `PlaytogetherSessionHost` 的 `QTimer` 直接调 `pump()` |
 | 模型与工具回调 | 脑线程 / 守护线程 | 同样经 `dispatch` 回到主线程，槽内核对 `run.id` |
 
-宿主注入给 `GameSession` 的 `dispatch(callable)` 在主线程排队执行，实现是 `QTimer.singleShot(0, callable)`。`EventQueue` 因此只在主线程被读写，与 `GameBase._sessions` 的约束一致。
+宿主注入给 `PlaytogetherSession` 的 `dispatch(callable)` 在主线程排队执行，实现是 `QTimer.singleShot(0, callable)`。`EventQueue` 因此只在主线程被读写，与 `GameBase._sessions` 的约束一致。
 
 **run 是单步异步状态机，不是后台线程里的循环。** 这条决定了一个实现细节：每轮只把单次模型调用或单批工具调用派发到后台，完成后经 `dispatch` 回主线程，再由主线程取件、落库、开下一步。不能把 `turn → tools → turn` 整段塞进一个 `QThread` 函数，那样工具批结束后注入新输入时会跨线程读无锁队列。
 
@@ -216,7 +216,7 @@ def _step(self) -> bool:
 |---|---|
 | 在飞模型调用 | 请求照跑照计费，回调到达时因令牌失效被丢弃 |
 | 在飞工具批 | 未结算的调用标记作废，迟到结果丢弃 |
-| 迟到的台词 | `TOOL_CTX.speech()` 无条件发 `speak_requested`（`pet/tools/context.py:44-59`），不经过任何会话订阅回调，因此无法在那里拦截。改为游戏会话的台词不经 `TOOL_CTX`，而是由 `GameSessionOutput` 解析后直接调宿主注入的 `speak(text)`，宿主内部查"本会话已结束"标记再决定是否发出 |
+| 迟到的台词 | `TOOL_CTX.speech()` 无条件发 `speak_requested`（`pet/tools/context.py:44-59`），不经过任何会话订阅回调，因此无法在那里拦截。改为游戏会话的台词不经 `TOOL_CTX`，而是由 `PlaytogetherSessionOutput` 解析后直接调宿主注入的 `speak(text)`，宿主内部查"本会话已结束"标记再决定是否发出 |
 | 迟到的 `task_done` | 事件入队时携带游戏会话 id，会话已销毁则不入队 |
 
 真取消需要改造 `llm_gateway` 的传输层，单列为可选项，不在本设计范围内。
@@ -229,12 +229,12 @@ def _step(self) -> bool:
 
 | 机制 | 会话期间的处理 | 改动 |
 |---|---|---|
-| `Scheduler` 的 `mid` 自主决策 | 跳过。`_autonomous` 开头检查 `get_game_session().has_active_session()` | 1 处 |
+| `Scheduler` 的 `mid` 自主决策 | 跳过。`_autonomous` 开头检查 `get_playtogether_session().has_active_session()` | 1 处 |
 | `PetAgent.trigger_once` | 跳过。它不经过 `_autonomous`，是启动 5s 后的独立入口，必须在自己的开头判断 | 1 处 |
 | `trigger()` 的 `chat` | 改道。投递为 `query` 进会话队列，同时照原样写 `conversation_store` | 1 处 |
 | `trigger()` 的 `interact` | 分类。`request_interact` 这类工具提醒转成 `tick` 事件；`grabbed` / `released` / `window_lost` 这类桌面窗口事件在游戏期间忽略 | 1 处 |
 | `trigger()` 的 `analyze` | 拒绝。文件分析需要 `attachment_text` / `attachment_image`，队列类型表没有承载附件的字段，游戏期间提示用户稍后再试 | 1 处 |
-| `Scheduler` 的空闲暂停 | 不影响会话：`GameSession` 用自己的定时器，不注册到 `Scheduler` | 无 |
+| `Scheduler` 的空闲暂停 | 不影响会话：`PlaytogetherSession` 用自己的定时器，不注册到 `Scheduler` | 无 |
 | `PetState` | 不新增取值。会话期间保持 `IDLE` | 无 |
 | 无意识化动作 | 跳过。`_unconsciousness` 开头判断 | 1 处 |
 | `_brain_watchdog` | 会话期间不触发。它只在 `AUTONOMOUS` / `INTERACTING` 下工作；另加保险：`is_game_active()` 并入会话判断 | 1 处 |
@@ -265,14 +265,16 @@ game-bridge/                    Node 侧，独立 npm 包
     ├── throttle.js            按档位合并事件
     ├── runtime/
     │   ├── context.js         运行时上下文：bot、state、emit、tasks
+    │   ├── op.js              op 基类：状态、超时、取消与结果
     │   └── tasks.js           任务队列、计划执行、回执拼装（游戏无关）
     └── games/
         ├── registry.js        游戏名 → 实现
         └── minecraft/         本游戏的全部实现
-            ├── index.js       组装与连接生命周期，导出五项
-            ├── ops.js         op 声明表与分发表
-            ├── actions.js     原子动作与同步查询
-            ├── navigation.js  寻路与跟随
+            ├── index.js       组装与连接生命周期，导出 catalog 与入口
+            ├── ops.js         op 注册表：名称、参数、超时与用途
+            ├── ops/           每类 op 一个继承 Op 的类，按查询、移动、方块、合成、农业、生存、脚本切分
+            ├── actions.js     原子动作的公共件
+            ├── navigation.js  寻路公共件
             ├── perception.js  状态快照
             ├── reactions.js   本地反射弧
             ├── events.js      bot 事件映射与分档表
@@ -280,26 +282,27 @@ game-bridge/                    Node 侧，独立 npm 包
             └── util.js        坐标、等事件、名字查找
 
 pet/playtogether/              一起玩，一个包收全部
-├── __init__.py                会话单例：get_game_session / init_game_session
+├── __init__.py                会话单例：get_playtogether_session / init_playtogether_session
 ├── wiring.py                  装配：接线、工具与命令登记
-├── catalog.py                 游戏登记与私有配置读取
+├── playtogether_catalog.py    游戏登记与私有配置读取
 ├── launcher.py                会话发起与收场：依赖检查、桥拉起
 ├── adapter.py                 游戏适配基类
 ├── input_queue.py             队列：条目、投递档、急件、墙、取件口
 ├── input_types.py             类型表机制与四个通用类型：query、end、tick、task_done
-├── session.py                 GameSession：run、hold、推进、结束
+├── session.py                 PlaytogetherSession：run、hold、推进、结束
 ├── turn.py                    单轮计算：拼上下文、工具轮次、输出解析
 ├── session_window.py          会话窗口切换、投影配额、结束摘要写回、启动恢复
-├── output.py                  GameSessionOutput 与标签解析
-├── prompts.py                 游戏会话系统提示的分段组装
-├── op_tools.py                桥的 op 清单 → 工具方法
-├── bridge.py                  GameBridgeProcess + GameBridgeClient(WS)、能力发现
+├── playtogether_output.py     PlaytogetherSessionOutput 与标签解析
+├── playtogether_prompts.py    游戏会话系统提示的分段组装
+├── bridge.py                  PlaytogetherBridgeProcess + PlaytogetherBridgeClient(WS)、能力发现
+├── bridge_install.py          桥依赖安装的进度通道
 ├── qt_host.py                 Qt：QTimer、信号桥、线程派发
 ├── desktop_yield.py           会话期间哪些桌面机制让位
 └── minecraft/                 一款游戏一个子包，照工具子包的样子切文件
     ├── __init__.py            register()：工具与命令登记（零 Qt）
+    ├── tools.py               会话工具：script 与三个配套，随会话登记与移除（零 Qt）
     ├── core.py                适配器：observe / next_delay / terminal（零 Qt）
-    ├── install.py             桥依赖安装的进度通道
+    ├── prompt_guide.py        该游戏的系统提示块（零 Qt）
     ├── login.py               正版登录子进程
     ├── style.py               面板样式
     └── panel.py               该游戏的设置与操作面板（Qt）
@@ -310,12 +313,14 @@ pet/playtogether/              一起玩，一个包收全部
 | `session` | run、hold、pump、结束 | 否 | 不读 |
 | `turn` | 单轮计算与工具轮次 | 否 | 不读 |
 | `session_window` | `new_session()` 切换、`Budget` 配额、摘要写回、崩溃恢复 | 否 | 不读 |
-| `output` / `prompts` | 输出规范解析、系统提示分段 | 否 | 不读 |
-| `bridge` / `op_tools` | 子进程、WS、op 转工具方法 | 否 | 不读 |
+| `playtogether_output` / `playtogether_prompts` | 输出规范解析、系统提示分段 | 否 | 不读 |
+| `bridge` | 子进程、WS、能力发现 | 否 | 不读 |
+| `bridge_install` | 桥依赖安装的进度通道，与具体游戏无关 | 否 | 不读 |
 | `wiring` / `catalog` / `launcher` | 接线、游戏登记、会话发起与收场 | 否 | 不读 |
 | `adapter` | 游戏适配基类 | 否 | 不读 |
 | `qt_host` | 定时器、信号、线程派发 | 是 | 不读 |
 | `<game>/__init__.py` | 工具与终端命令登记 | 否 | 新写 |
+| `<game>/tools.py` | 会话期间的方法登记与移除 | 否 | 新写 |
 | `<game>/core.py` | 观察字段、节奏、收场判定 | 否 | 新写 |
 | `<game>/panel.py` | 该游戏的设置与操作面板 | 是 | 新写 |
 | `game-bridge/src/games/<game>/` | 该游戏的 op、动作、感知、事件与反射 | 不适用 | 新写 |
@@ -354,7 +359,7 @@ pet/playtogether/              一起玩，一个包收全部
 |---|---|---|
 | `qt_host.py` | 是 | 三段，不在放行名单。只被 `pet/app.py` 装配处按需导入 |
 | `<game>/panel.py` | 是 | 四段且末段 `panel.py`，**放行** |
-| `session.py` / `input_queue.py` / `input_types.py` / `output.py` / `session_window.py` / `bridge.py` | 否 | 必须保持零 Qt，也不得导入 `qt_host` |
+| `session.py` / `input_queue.py` / `input_types.py` / `playtogether_output.py` / `session_window.py` / `bridge.py` | 否 | 必须保持零 Qt，也不得导入 `qt_host` |
 | `<game>/__init__.py` / `<game>/core.py` | 否 | 同上 |
 | `__init__.py` | 否 | 惰性导出，不在顶层导入 `host` 或 `<game>/panel.py` |
 
@@ -363,12 +368,12 @@ pet/playtogether/              一起玩，一个包收全部
 `qt_host.py` 是唯一需要靠"按需导入"兜底的 Qt 文件。它的接线集中在 `pet/app.py`（装配入口），与既有单例接线同一处：
 
 ```python
-from pet.playtogether.qt_host import GameSessionHost   # 装配处按需导入
+from pet.playtogether.qt_host import PlaytogetherSessionHost   # 装配处按需导入
 ```
 
-`ARCH009` 仍适用于本包：单例用 `get_game_session()` 惰性工厂，不写 `SESSION = GameSession()`（`tests/test_architecture_contracts.py:846-867`）。
+`ARCH009` 仍适用于本包：单例用 `get_playtogether_session()` 惰性工厂，不写 `SESSION = PlaytogetherSession()`（`tests/test_architecture_contracts.py:846-867`）。
 
-`pet/playtogether/session.py` 的 `GameSession` 不继承 `QObject`。它对外暴露同步的 `pump()`，异步的模型与工具回调通过注入的 `dispatch(callable)` 回到主线程，宿主的实现是 `QTimer.singleShot(0, callable)`。
+`pet/playtogether/session.py` 的 `PlaytogetherSession` 不继承 `QObject`。它对外暴露同步的 `pump()`，异步的模型与工具回调通过注入的 `dispatch(callable)` 回到主线程，宿主的实现是 `QTimer.singleShot(0, callable)`。
 
 这与 `pet/terminal/` 与 `pet/cli/` 的做法一致：纯逻辑模块不带 Qt，调度与界面在上层。
 
@@ -376,9 +381,9 @@ from pet.playtogether.qt_host import GameSessionHost   # 装配处按需导入
 
 ### 5.1 会话
 
-`GameSession` 是长活对象，由 `pet/playtogether/__init__.py` 的 `get_game_session()` 惰性工厂持有，与既有 `GAME` 同形。它的存活就是"实时交互正在进行"，对外只暴露 `has_active_session()`。
+`PlaytogetherSession` 是长活对象，由 `pet/playtogether/__init__.py` 的 `get_playtogether_session()` 惰性工厂持有，与既有 `GAME` 同形。它的存活就是"实时交互正在进行"，对外只暴露 `has_active_session()`。
 
-构造时记录桌面会话 id 并切换到新的 `session_id`，销毁时写回摘要并切回，见 §9.5。会话内的历史由事件日志投影，`GameSession` 自己不持有历史对象。
+构造时记录桌面会话 id 并切换到新的 `session_id`，销毁时写回摘要并切回，见 §9.5。会话内的历史由事件日志投影，`PlaytogetherSession` 自己不持有历史对象。
 
 ### 5.2 run
 
@@ -436,17 +441,17 @@ class Run:
 
 ### 5.5 生命周期
 
-`GameSession` 由 `get_game_session()` 惰性工厂持有，构造与销毁只有一个入口。
+`PlaytogetherSession` 由 `get_playtogether_session()` 惰性工厂持有，构造与销毁只有一个入口。
 
 | 环节 | 负责方 | 说明 |
 |---|---|---|
 | 发起 | 用户经游戏面板或终端命令 `:minecraft start` | 读该游戏子包配置，校验依赖后拉起桥 |
-| 构造 | `session.py` 的 `start_game(game_id)` | 分配会话、记桌面 session id、切 `session_id`、拉桥子进程 |
-| 桥就绪 | `GameBridgeProcess` 的 stdout 就绪行 | 超时未就绪按启动失败处理，销毁会话并通知用户 |
-| 运行 | `GameSession.pump()` | 只在主线程 |
+| 构造 | `session.py` 的 `start_playtogether(playtogether_id)` | 分配会话、记桌面 session id、切 `session_id`、拉桥子进程 |
+| 桥就绪 | `PlaytogetherBridgeProcess` 的 stdout 就绪行 | 超时未就绪按启动失败处理，销毁会话并通知用户 |
+| 运行 | `PlaytogetherSession.pump()` | 只在主线程 |
 | 正常结束 | `end` 控制条目 | 按 §5.4 四步执行 |
 | 异常结束 | 桥崩溃、断线重连用尽、连续观察失败 | 同上，摘要标记为异常收场 |
-| 进程退出 | `PetAgent.stop()` | 调 `GameSession.shutdown()`，跳过摘要，只清理与切回 |
+| 进程退出 | `PetAgent.stop()` | 调 `PlaytogetherSession.shutdown()`，跳过摘要，只清理与切回 |
 
 会话结束（无论正常或异常）后立即回到桌面模式：`has_active_session()` 变假，`mid` tick 的自主决策自然恢复，不需要额外代码。若结束于深夜，`Scheduler` 的 15 分钟空闲暂停会接管，她不说话也不行动。
 
@@ -636,10 +641,14 @@ token 经环境变量传给子进程，不走命令行参数：命令行会出�
   {"name":"goto","async":true,"timeout":10,
    "args":{"x":"number","y":"number","z":"number","range":"number?"},
    "desc":"寻路到坐标，受理即返回，完成推 task_done"}
+ ],
+ "catalog":[
+  {"name":"goto","args":{"x":"number","y":"number","z":"number","range":"number?"},
+   "desc":"寻路到坐标，受理即返回，完成推 task_done"}
 ]}
 ```
 
-Python 侧把 `ops` 逐个转成工具注册，`async` 为真时方法只负责受理。新增游戏只要桥上报 op 清单，工具注册代码不动。
+`ops` 是直接暴露的入口，用于服务端校验直连调用；`catalog` 是全量 op 清单，脚本里可调的每个 op 都在里面。适配器把 `catalog` 逐行写进系统提示的游戏段，模型据此知道有哪些 op、各要什么参数。两者分开是因为直连只放行 `ops` 里的入口，隐藏 op 只能经 `script` 调用。
 
 ### 7.3 op 与工具的对应
 
@@ -649,18 +658,25 @@ Python 侧把 `ops` 逐个转成工具注册，`async` 为真时方法只负责�
 | `goto` / `dig` / `place` / `equip` / `attack` | 异步动作 | 受理 |
 | `find_block` / `players` / `look` | 同步查询或转向 | 同步 |
 | `task` / `cancel` | 查进度 / 取消当前动作 | 同步 |
-| `plan` | 一次下发最多 32 步顺序执行，失败或打断即停 | 受理，结束后一条 `task_done` |
+| `script` | 一段 JS 在沙箱里按序调用 op，可循环、判断、读中间结果 | 受理，结束后一条 `task_done` |
+| `script_status` | 脚本每一步 op 的调用结果、在不在跑、已跑多久、排队几个 | 同步 |
 | `chat` / `toss` | 发一句游戏内聊天 / 丢出背包物品 | 同步 |
 | `till` / `plant` / `harvest` / `breed` | 农业：开垦、播种、收割、喂动物 | 受理 |
+| `bonemeal` | 用骨粉催熟 8 格内没熟的作物，最多 16 个骨粉 | 受理 |
 | `fill` | 用背包方块填一片长方体，一次最多 32 格 | 受理 |
 | `pillar` | 垫脚上升：按住跳跃连发往脚下放置，最多 16 格 | 受理 |
 | `give_to_player` | 走到 1.5 格内把物品丢到玩家脚边 | 受理 |
+| `pickup` | 走到掉落物上拾取，可按物品名过滤 | 受理 |
+| `sneak` / `jump` | 原地蹲起 / 跳跃，各最多 10 次 | 受理 |
+| `explore` | 朝指定或随机方向分段走一段，回报实际走了多远 | 受理 |
 | `survey` | 广域粗看：按步长采样周围，给地带画像 | 同步 |
-| `command` | 执行服务器指令（白名单 + 无选择器 + 配置开关） | 受理，结果取服务器回执 |
+| `command` | 执行服务器指令（白名单 + 无选择器 + 配置开关） | 同步，结果取服务器回执 |
 
 异步 op 的受理回执只有「已受理」，结果由结束时的 `task_done` 带出：`headline` 取任务体返回的 `data.headline`，例如「fill 完成：填了 3/3 格 sand」。没有这条，模型只知道动作跑完了，不知道跑成什么样。
 
-`plan` 的步骤是 `{"op", "args"}` 数组，只允许动作与查询类 op，不能嵌套 `plan`、`cancel`、`task`。步骤在桥内内联执行，不占队列、不发中间回执；回执的 `headline` 逐行列出每步结果，被打断时写明停在第几步。
+`script` 收到一段 JS，在 `node:vm` 的独立上下文里执行。沙箱只注入三样：`bot`（41 个 op 包成 async 函数，返回 `data`）、`log()`、`sleep()`；不注入 `require`、`process` 与网络能力。脚本里的 op 走 `ops.call(..., {inline: true})` 内联执行，不占队列、不发中间回执。
+
+上报给模型的入口只有四个：`script`（脚本）、`script_status`（查脚本进度）、`state`（看场面）、`cancel`（急停），其余 op 一律藏在 script 里，`declarations()` 按 `VISIBLE_OPS` 过滤。整段脚本默认 120 秒上限，超时与取消都由 op 基类打断，脚本内部每一步也是 op 实例，`script_status` 据它们的 `status` 与 `headline` 汇报进度。隐藏不等于不可知：`catalog()` 不过滤，全量清单经 `ready` 交给适配器，逐轮写进系统提示。
 
 ### 7.4 输出契约
 
@@ -750,8 +766,8 @@ OP_OUTPUT = {
 ### 8.1 三处差异
 
 ```python
-class GameAdapter:
-    game_id: str                  # 唯一标识，同时是工具分组名
+class PlaytogetherAdapter:
+    playtogether_id: str                  # 唯一标识，同时是工具分组名
     tool_group: str
 
     def register(self, registry) -> None: ...
@@ -763,6 +779,15 @@ class GameAdapter:
 
     def scene_text(self, observation: dict) -> str:
         """实时场面注入文本，供 user 段使用。"""
+
+    def prompt_guide(self) -> str:
+        """本游戏的系统提示块；注入位置紧跟人格段，逐轮不变。"""
+
+    def bridge_settings(self, settings: dict) -> dict:
+        """交给桥的配置：需要补的绝对路径与派生键由游戏自己填。"""
+
+    def preflight(self, settings: dict) -> dict | None:
+        """起桥前的前置检查；可启动返回 None，否则返回 {headline, data}。"""
 
     def rhythm(self) -> dict:
         """节奏与收场判定所需的轻量状态；读桥缓存，不产生游戏网络往返。"""
@@ -797,9 +822,11 @@ class GameAdapter:
         """把挑中的那条心愿写成注入文本；wish 为空表示这次不开轮。"""
 ```
 
-`GameAdapter` 提供通用默认实现；具体游戏覆盖观察、场面、节奏与收场四项。配额取值方法从该游戏的私有配置读，因此会话与上下文只认适配器，不认识具体游戏。
+`PlaytogetherAdapter` 提供通用默认实现；具体游戏覆盖观察、场面、节奏与收场四项。配额取值方法从该游戏的私有配置读，因此会话与上下文只认适配器，不认识具体游戏。
 
-`register()` 一次做三件事：注册 `start` / `stop` 两个命令方法（§7.8）、登记 `:<game>` 终端命令、登记该游戏的工具组名。这三个都在装配时完成，不依赖桥连接；桥上报的 op 要等 `ready` 之后才动态加成工具方法。
+与启动链路相关的三件事也归子包：`prompt_guide()` 给系统提示里的游戏段，`bridge_settings()` 补桥需要的绝对路径与派生键，`preflight()` 决定这次能不能起、起不来怎么说。通用启动器只调用这三者，不判断具体游戏的登录方式与配置键。
+
+`register()` 一次做四件事：注册 `start` / `stop` 两个命令方法（§7.8）、登记 `:<game>` 终端命令、登记该游戏的工具组名、把该游戏登进 `catalog` 并给出适配器与面板工厂。这些都在装配时完成，不依赖桥连接；桥上报的 op 要等 `ready` 之后才动态加成工具方法。
 
 适配器只回答游戏语义，不描述界面：面板是 `<game>/panel.py` 自己的事，它读写哪些配置键、显示哪些状态，都由它自己决定，不经过适配器转运。
 
@@ -808,7 +835,8 @@ class GameAdapter:
 | 位置 | 内容 |
 |---|---|
 | `<game>/__init__.py` | `register()`：`start` / `stop` 命令方法、`:<game>` 终端命令 |
-| `<game>/core.py` | 适配器：`observe` / `scene_text` / `rhythm` / `next_delay` / `terminal`、自驱四项与心愿两项（§8.4、§8.5）与配额取值 |
+| `<game>/core.py` | 适配器：`observe` / `scene_text` / `rhythm` / `next_delay` / `terminal`、`prompt_guide`、自驱四项与心愿两项（§8.4、§8.5）与配额取值 |
+| `<game>/prompt_guide.py` | 该游戏的系统提示块：工具用法、命名约定与游戏内习惯 |
 | `<game>/panel.py` | 该游戏的设置与操作面板 |
 | `<game>/config.example.json` | 该游戏的私有配置模板 |
 | `game-bridge/src/games/<game>.js` | 状态采集、动作实现 |
@@ -943,7 +971,7 @@ Minecraft 的心愿与优先级：
 | 环节 | 复用还是新写 |
 |---|---|
 | 行标签解析 | 新写。`parsing._TAGS` 是模块级常量，新增一套标签不修改既有解析器 |
-| 输出数据结构 | 新写 `GameSessionOutput`，不复用 `BehaviorOutput`（后者的字段集与桌面绑定） |
+| 输出数据结构 | 新写 `PlaytogetherSessionOutput`，不复用 `BehaviorOutput`（后者的字段集与桌面绑定） |
 | 台词落地 | 新写。经宿主注入的 `speak(text)`，不走 `TOOL_CTX.speech`，原因见 §3.8 |
 | 表情落地 | 复用现有表情通道 |
 | 记忆写入 | 不写 `MemoryStore`，见 §9.5 |
@@ -954,7 +982,7 @@ Minecraft 的心愿与优先级：
 
 | 块 | 内容 | 位置 |
 |---|---|---|
-| 系统提示 | 身份、人格、说话规则、游戏工具使用规则、输出规范、当前所处模式 | 前缀，逐轮不变 |
+| 系统提示 | 身份、人格、说话规则、游戏工具使用规则、输出规范、当前所处模式 | 前缀，逐轮不变；游戏相关的规则段与 op 清单来自适配器的 `prompt_guide()`，紧跟人格段 |
 | 实时场面 | 游戏名、当前动作与进度、当前坐标与血量、最近一次观察摘要 | user 段 |
 | 事件 | 队列取出的条目，按时间排 | user 段 |
 | 玩家的话 | 队列取出的 `query` 条目 | user 段末尾 |
@@ -984,7 +1012,7 @@ Minecraft 的心愿与优先级：
 
 | 步骤 | 做法 |
 |---|---|
-| 进入时记录 | `GameSession` 启动前记下当时的 `current_session_id()` 作为桌面会话 id，写 `meta_set("gamesession_parent", 桌面会话 id)` |
+| 进入时记录 | `PlaytogetherSession` 启动前记下当时的 `current_session_id()` 作为桌面会话 id，写 `meta_set("playtogether_parent", 桌面会话 id)` |
 | 切换 | 调 `new_session()` 建立游戏会话，同时写 `meta_set("playtogether_active", 游戏会话 id)` |
 | 结束触发 | `end` 控制条目执行完第 2 步后，在后台线程 |
 | 跳过条件 | 会话时长低于 2 分钟不写：太短的会话摘要价值低于一次调用的成本 |
@@ -1162,7 +1190,7 @@ Minecraft 的心愿与优先级：
 | 模块 | 原因 |
 |---|---|
 | `brain.parsing` | `_TAGS` 与 `ACTION_NAMES` 校验指向桌面动作表，游戏输出另写一套，见 §9.2 |
-| `brain.output.BehaviorOutput` | 字段集与桌面行为绑定，游戏会话用 `GameSessionOutput` |
+| `brain.output.BehaviorOutput` | 字段集与桌面行为绑定，游戏会话用 `PlaytogetherSessionOutput` |
 | `brain.context_builder` | 每种用途一套 prompt 拼装，游戏会话的上下文组成与它们都不同 |
 | `brain.behavior` | 会话生命周期、模式矩阵、RLock 都不适用 |
 | `BrainMixin._context` | 内存池是桌面场景的调试快照，游戏会话不写入，见 §9.4 |
@@ -1183,7 +1211,7 @@ Minecraft 的心愿与优先级：
 
 | 文件 | 改动 |
 |---|---|
-| `pet/agent/pet_agent.py` | 从 `_on_brain_result` 提取"应用一次输出"的方法，供既有路径与 `GameSession` 共用 |
+| `pet/agent/pet_agent.py` | 从 `_on_brain_result` 提取"应用一次输出"的方法，供既有路径与 `PlaytogetherSession` 共用 |
 
 提取的边界必须写清，否则会把桌面管线的状态带进会话路径。
 
@@ -1229,7 +1257,7 @@ serial = bool(tool and tool.serial)
 | 终止条件 | 模型不再返回 `tool_calls` | 队列里没有 `wantsAnswer()` 的条目 |
 | 每轮开始时 | 直接调模型 | 先从队列取件、注入 |
 | 轮次上限 | `max_rounds` | 无上限，靠急件判定与两道频次闸 |
-| 返回 | `BehaviorOutput` | `GameSessionOutput` |
+| 返回 | `BehaviorOutput` | `PlaytogetherSessionOutput` |
 
 另有两处写死的提示词带桌面语义（`pet/brain/tool_loop.py:187-200`）：回忆衔接那句要求"不必再输出 Memory 行"，最终轮那句要求输出 `Summary+Speech+Action`。游戏会话不产出 `Memory` 与 `Action`，这两句直接注入会给出错误引导。
 
@@ -1255,15 +1283,16 @@ execute_tool_batch(calls, executor, session, ...) -> list[RenderedResult]
 |---|---|---|
 | Node 依赖 | `game-bridge/` 需 `npm install`，用户环境须有 Node | 沿用工具目录的依赖自装模式，首次启用时安装并写标记；安装输出不进就绪行，就绪行只认带固定前缀的那一行 |
 | 两套输出规范 | 桌面与游戏各一套，字段语义不一致时人格表现可能分裂 | 身份段与台词通道同源；两套规范的差异只在动作与数值两项，见 §9.1、§9.3 |
-| 两套决策路径 | 桌面走 `Behavior`，游戏走 `GameSession` | 会话摘要写到桌面会话（§9.5）保证回到桌面后仍有连续性 |
+| 两套决策路径 | 桌面走 `Behavior`，游戏走 `PlaytogetherSession` | 会话摘要写到桌面会话（§9.5）保证回到桌面后仍有连续性 |
 | 无轮次上限 | 世界一直有事件时可持续运行 | 急件判定、调用间隔与同类型重入窗口共同控制频率（§3.5、§7.7）；自驱另有退避与翻倍封顶（§8.4） |
 | 自驱推高成本 | 没人说话时也会按间隔调模型 | 三道闸（退避、让位、到点）加间隔翻倍封顶；`self_start_enabled` 可整项关掉 |
 | 自驱喧宾夺主 | 事件高峰期间自驱排队，事后补跑一串 | 事件入队即清掉待跑的自驱并把间隔归零，不补跑 |
 | 急件推高成本 | 战斗场景每条事件都唤醒 | 1 秒短窗合并、`min_turn_gap_ms` 与同类型急件重入窗口 |
 | 切断不是真取消 | `llm_gateway` 无取消接口，在飞请求照跑照计费 | 令牌作废与迟到回调丢弃；迟到的台词由会话结束标记拦截（§3.8） |
 | 摘要延迟写回 | 摘要在后台生成，桌面场景可能先开始自主行动 | 摘要用途是"下次聊天时知道玩过什么"，不是立刻影响下一轮（§5.4） |
-| 桥崩溃 | Node 进程异常退出后失去控制面 | `GameBridgeProcess` 监听退出，非主动关闭立即收场，随即回到桌面模式 |
+| 桥崩溃 | Node 进程异常退出后失去控制面 | `PlaytogetherBridgeProcess` 监听退出，非主动关闭立即收场，随即回到桌面模式 |
 | 无视觉输入 | 桥不提供画面 | 观察全文本；不为此引入桌面截图 |
+| 大范围方块扫描 | 48 格全量扫描 114ms，范围再放大会到秒级 | 靠采样与缓存压住成本：`surveyOf` 按步长采样、20 秒缓存，`state` 命中缓存 1ms；不靠换语言，见 §14 技术选型 |
 | 协议约束 | 不能往 `tool_calls` 与结果之间插 user 消息 | 抢占只在工具批结算后；切断是唯一的立即中断 |
 | 队列上限丢弃 | 长时间无人取件会丢最老的捎带条目 | 记账并在取件时如实补一句 |
 | 工具组 token 低估 | `_Item.text()` 不计参数与结果，估算偏小 | 游戏会话显式传 `context_groups=40`，不依赖比例派生（§9.6） |
@@ -1277,17 +1306,17 @@ execute_tool_batch(calls, executor, session, ...) -> list[RenderedResult]
 
 阶段 1 先建包并同步架构文档，因为 `tests/test_docs.py::test_architecture_describes_every_package_and_module` 要求每个 `pet/*/` 出现在 `architecture.md` 里，包一建好该项就会失败。
 
-`pet/playtogether/` 的内核模块（`input_queue` / `input_types` / `session` / `session_window` / `output` / `bridge`，以及 `<game>/__init__.py` 与 `<game>/core.py`）不得在顶层导入 Qt，也不得导入同包的 `qt_host` 与 `<game>/panel.py`，阶段 1 就要过 `ARCH001`、`ARCH005`、`ARCH009`。
+`pet/playtogether/` 的内核模块（`input_queue` / `input_types` / `session` / `session_window` / `playtogether_output` / `bridge`，以及 `<game>/__init__.py` 与 `<game>/core.py`）不得在顶层导入 Qt，也不得导入同包的 `qt_host` 与 `<game>/panel.py`，阶段 1 就要过 `ARCH001`、`ARCH005`、`ARCH009`。
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| 1 | 建 `pet/playtogether/` 骨架 + `architecture.md` 补模块说明 + `input_queue` / `input_types`：条目、投递档自检、墙、急件判定、取件口 + `get_game_session()` 惰性工厂 | `pytest tests/test_docs.py` 与 `pytest tests/test_architecture_contracts.py` 通过；单测覆盖档位声明可推出全部行为、有急件时取件必非空、超限如实记账 |
+| 1 | 建 `pet/playtogether/` 骨架 + `architecture.md` 补模块说明 + `input_queue` / `input_types`：条目、投递档自检、墙、急件判定、取件口 + `get_playtogether_session()` 惰性工厂 | `pytest tests/test_docs.py` 与 `pytest tests/test_architecture_contracts.py` 通过；单测覆盖档位声明可推出全部行为、有急件时取件必非空、超限如实记账 |
 | 2 | `session.py`：run、hold、`pump`、单步异步边界、调用间隔的定时器闭环；`qt_host.py` 的 `dispatch` / `schedule` 注入 | 单测覆盖急件开轮、非急件不开轮、两道间隔未到不开、停摆时 `pump` 无输出、run 内不重入、失败重试一次 |
-| 3 | 输出规范：`output.py` 的 `GameSessionOutput`、标签解析、身份段与输出规范段 | 能解析出合法 `GameSessionOutput`；未知标签被忽略而非报错 |
+| 3 | 输出规范：`playtogether_output.py` 的 `PlaytogetherSessionOutput`、标签解析、身份段与输出规范段 | 能解析出合法 `PlaytogetherSessionOutput`；未知标签被忽略而非报错 |
 | 4 | 输出落地：台词与表情的应用方法提取、`_on_brain_result` 改为调用它；台词走注入的 `speak()` 而非 `TOOL_CTX` | 既有测试全绿；提取前后状态机与线程状态无差异 |
 | 5 | 上下文隔离：`context.py` 的 `new_session()` 切换、两个 meta 键、投影独立配额含 `context_groups`、启动恢复 | 游戏事件不进桌面投影；配额生效；模拟崩溃后能切回 |
 | 6 | 会话结束：先释放在主线程（关桥、切回、注销），摘要后台生成后写回 | 结束后桌面会话多一条 `summary` 事件；结束调用不阻塞主线程；摘要失败不影响收场 |
-| 7 | `game-bridge/`：WS 服务端、握手与错误码、四类消息、就绪行（不混安装输出）、分档节流；Python 侧 `bridge.py` 的 `GameBridgeProcess` / `GameBridgeClient` | 桩桥完成 `call` 往返与 `event` 接收；三种握手失败各有错误码；急件合并生效 |
+| 7 | `game-bridge/`：WS 服务端、握手与错误码、四类消息、就绪行（不混安装输出）、分档节流；Python 侧 `bridge.py` 的 `PlaytogetherBridgeProcess` / `PlaytogetherBridgeClient` | 桩桥完成 `call` 往返与 `event` 接收；三种握手失败各有错误码；急件合并生效 |
 | 8 | 能力发现转工具注册；抽出 `pet/brain/tool_batch.py` 的 `execute_tool_batch()`，`run_tool_loop` 改为调用它；`serial` 标记与查找路径；`:minecraft` 命令的 `start` / `stop` 方法与会话后禁用 | 桩桥上报的 op 自动成为工具；`run_tool_loop` 对外行为不变（既有测试全绿）；全名拆分查 `serial` 正确；会话结束后游戏工具不出现在桌面工具表 |
 | 9 | `game-bridge/src/games/minecraft/`：mineflayer 接入、任务执行、状态缓存、本地反射、重连 | 本地局域网服中能连、能移动、能挖、断线能重连 |
 | 10 | `minecraft/core.py`：观察字段、节奏、收场 | 完整会话跑通，事件唤醒生效 |
@@ -1316,9 +1345,23 @@ execute_tool_batch(calls, executor, session, ...) -> list[RenderedResult]
 | 蓝图建造 | 没有可用插件：`mineflayer-schematic` 已不存在，`mineflayer-builder` 停在 2022 年且依赖 pathfinder 的 GitHub 分支；`prismarine-schematic` 只是 .schem 读写库 | 需要时自建薄建造器：`prismarine-schematic` 解析 + 现成的逐块放置，再加一个面板选文件的入口 |
 | 多模态接入 | 正版经设备码登录，缓存进 `app_dir()` | 缓存失效时需重新点面板的「登录」 |
 
+### 技术选型：不引入原生模块
+
+方块检索全部留在 JS，不引入 C++/Rust 原生层。实测依据（256³ 体素数组，48 格范围 91 万格，取五次最快）：
+
+| 实现 | 耗时 |
+|---|---|
+| JS 对象数组，模仿 mineflayer 的方块对象 | 11.1ms |
+| JS 紧凑数组 `Uint16Array` | 2.2ms |
+| C++ 紧凑数组（DLL + FFI 调用） | 1.6ms |
+
+同一份数据上，换成紧凑数组快 5 倍，再换成 C++ 只快 1.4 倍；扫描范围放大到 1677 万格时 C++ 是 1.8 倍。真实 `findBlock` 的 114ms 主要花在区块索引与 `Block` 对象构造，不在循环本身。
+
+若将来引入，替换范围限于四个位置：`perception.surveyOf`、`util.findNearestBlock`、`actions.collect` / `harvest` / `bonemeal` 里的 `findBlocks`。前置条件是常驻体素镜像加 `blockUpdate` 增量同步，否则每次查询仍要遍历区块，省不下主要开销。不接管协议解析、物理仿真与寻路 - 这三块与 mineflayer 的 world 强耦合，搬走等于 fork。
+
 ### 实现状态
 
-全部十二个阶段已实现并提交在 `feat/game-session` 分支。与设计稿的两处偏差，均由既有架构红线决定：
+全部十二个阶段已实现并提交在 `feat/playtogether-session` 分支。与设计稿的两处偏差，均由既有架构红线决定：
 
 | 项 | 设计稿 | 实现 | 原因 |
 |---|---|---|---|

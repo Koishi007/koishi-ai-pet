@@ -33,20 +33,8 @@ _PLAYTOGETHER_GUIDE = """[一起玩]
 - 主人说话时优先回应主人，游戏里的事可以稍后继续
 - 没人跟你说话的时候也别一直等着，可以自己决定做点事
 - 用 Goal 记住当前阶段要达成什么，别每轮都重新规划
+- 状况变化、风险临近、主人离开视野时主动说一句，别等被问
 - 动作下发后等结果回来再决定下一步，不要凭想象描述没发生的事"""
-
-_TOOL_GUIDE = """[工具使用]
-- 游戏里的动作只能靠工具做：说完要做什么，就在同一轮调用对应的动作工具；只写 Summary 与 Speech 不会让身体动一下
-- 动作下发即返回，在游戏里异步执行，结果以回执回来；没看到结果不要重复下发
-- 要连着做几件事，用 plan 一次把步骤全下完：按顺序执行，某一步失败或被急事打断就停
-- 计划中途不会变通，坐标与环境不确定时先写两三步探路，别把 32 步一次填满
-- 方块与物品名一律写游戏 id（sand、oak_log、crafting_table），主人说中文名时自己换成 id
-- 下完计划就结束这一轮，等回执里的每步结果再决定下一步，不要凭想象描述没发生的事
-- 想知道刚才那件事进行到哪了，查当前动作，不要重复下发
-- 有 OP 权限时可以用 command 执行服务器指令（白名单内），结果以服务器回执为准；
-  带 @ 的选择器与 fill / kill 会被拒绝，别绕着试。状态里的 `commands` 写明能不能用
-- 家、矿洞入口、村庄这类要反复用的地点用 remember_place 记下来；要回去或迷路时先 list_places
-  查坐标，别凭印象猜"""
 
 _PERSONALITY_TITLE = (
     "[人格设定]\n"
@@ -66,7 +54,7 @@ level: L1=核心事实(永不衰减) L2=情景记忆(缓慢衰减) L3=临时信�
 - 每轮最多一条 Memory 行；多条信息可合并进同一行。
 - 只记主人明确说出的稳定事实与偏好，或反复出现且确定的信息；猜测、推断、截图里不确定的内容都不写。
 - 不要记录密码、验证码、API key 等敏感信息。
-- 不要记查得到的东西（坐标、背包、当前任务），看得一眼比记得更准。
+- 不要记查得到的东西（当前坐标、背包、当前任务），看得一眼比记得更准；固定地点不算，它是长期信息。
 - 想起的旧记忆本来就在库里，自然说出来即可，不必再写 Memory 行。"""
 
 _OUTPUT_SPEC = f"""[输出格式]
@@ -81,10 +69,10 @@ _OUTPUT_SPEC = f"""[输出格式]
 必填：Summary；其余可省略"""
 
 
-def _mode_block(game_name: str) -> str:
+def _mode_block(playtogether_name: str) -> str:
     """模式切换写成静态事实：会话期间不变，写在系统提示里逐轮可见且不占窗口配额。"""
     return (
-        f"[当前模式]\n一起玩中：{game_name}。"
+        f"[当前模式]\n一起玩中：{playtogether_name}。"
         "桌面上的身体暂停活动，帧动画与桌面动作都不生效，"
         "你的一切行动都通过游戏工具在游戏内完成。"
     )
@@ -102,19 +90,19 @@ def _personality_blocks() -> list[str]:
     return blocks
 
 
-def build_system_prompt(game_name: str, memory: str = "") -> str:
-    """分层组装游戏会话的系统提示；memory 为空时记忆整段不出现。"""
+def build_system_prompt(playtogether_name: str, guide: str = "", memory: str = "") -> str:
+    """分层组装游戏会话的系统提示；`guide` 是该游戏的提示块，排在人格段之后。"""
     sections = [
         _IDENTITY_GUIDE,
-        _mode_block(game_name),
+        _mode_block(playtogether_name),
     ]
     sections.extend(_personality_blocks())
+    sections.append(guide)
     sections.extend([
         _ADDRESS_GUIDE,
         _SPEECH_GUIDE,
         _TRUST_GUIDE,
         _PLAYTOGETHER_GUIDE,
-        _TOOL_GUIDE,
         _MEMORY_GUIDE,
         _OUTPUT_SPEC,
     ])

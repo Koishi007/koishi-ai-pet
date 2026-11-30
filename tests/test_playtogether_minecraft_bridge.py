@@ -51,37 +51,40 @@ def run_node(snippet: str, timeout=60):
 
 @needs_node
 class TestOpList:
-    def test_all_documented_ops_present(self):
+    def test_exposed_ops_are_script_and_its_helpers(self):
+        """只暴露 script 与三个配套入口，其余 op 全部藏在脚本里。"""
         out = run_node(
             "const m = require('./src/games/minecraft');"
             "return m.ops().map(o => o.name);")
-        assert sorted(out) == sorted([
-            "state", "goto", "dig", "place", "find_block", "equip",
-            "attack", "chat", "command", "look", "task", "cancel", "players", "plan",
-            "collect", "goto_block", "craft", "smelt", "container",
-            "sleep", "fish", "eat", "toss", "read_sign", "scoreboard",
-            "follow", "stop_follow", "recipe",
-            "till", "plant", "harvest", "breed", "fill", "survey", "pillar",
-            "give_to_player"])
+        assert sorted(out) == ["cancel", "script", "script_status", "state"]
 
-    def test_async_ops_are_the_action_ops(self):
+    def test_async_ops_are_action_and_script(self):
         out = run_node(
             "const m = require('./src/games/minecraft');"
             "return m.ops().filter(o => o.async).map(o => o.name);")
-        assert sorted(out) == ["attack", "breed", "collect", "command", "container",
-                               "craft", "dig", "eat", "fill", "fish", "follow",
-                               "give_to_player", "goto", "goto_block", "harvest",
-                               "pillar", "place", "plan", "plant", "sleep", "smelt",
-                               "till"]
+        assert sorted(out) == ["script"]
 
     def test_sync_ops_stay_instant(self):
-        """同步 op 会占住 WS 消息处理，只允许毫秒级的查询与瞬时动作。"""
         out = run_node(
             "const m = require('./src/games/minecraft');"
             "return m.ops().filter(o => !o.async).map(o => o.name);")
-        assert sorted(out) == ["cancel", "chat", "equip", "find_block", "look",
-                               "players", "read_sign", "recipe", "scoreboard",
-                               "state", "stop_follow", "survey", "task", "toss"]
+        assert sorted(out) == ["cancel", "script_status", "state"]
+
+    def test_exposed_ops_match_python_session_methods(self):
+        """桥上报的入口必须与 Python 侧登记的入口一一对应。"""
+        from pet.playtogether.minecraft.tools import SESSION_METHODS
+
+        out = run_node(
+            "const m = require('./src/games/minecraft');"
+            "return m.ops().map(o => o.name);")
+        assert sorted(out) == sorted(SESSION_METHODS)
+
+    def test_all_ops_remain_callable_from_script(self):
+        """隐藏只是不上报，脚本里 41 个 op 仍然可调。"""
+        out = run_node(
+            "const m = require('./src/games/minecraft/ops');"
+            "return Object.keys(m.OPS).length;")
+        assert out == 42
 
     def test_every_op_declares_timeout(self):
         out = run_node(
@@ -114,34 +117,6 @@ class TestWithoutConnection:
             "return await m.call('teleport', {});")
         assert out["ok"] is False
         assert out["code"] == "unknown_op"
-
-
-@needs_node
-class TestPlanArgs:
-    """计划步骤在连服务器之前就能判：结构错、步数超限、op 不认识。"""
-
-    def check(self, steps):
-        return run_node(
-            "const m = require('./src/games/minecraft');"
-            f"return await m.call('plan', {{steps: {json.dumps(steps)}}});")
-
-    def test_empty_steps_rejected(self):
-        assert self.check([])["code"] == "bad_plan"
-
-    def test_too_many_steps_rejected(self):
-        steps = [{"op": "dig", "args": {"x": 0, "y": 0, "z": 0}}] * 33
-        assert self.check(steps)["code"] == "bad_plan"
-
-    def test_unknown_step_op_rejected(self):
-        assert self.check([{"op": "teleport", "args": {}}])["code"] == "bad_plan"
-
-    def test_nested_plan_rejected(self):
-        assert self.check([{"op": "plan", "args": {"steps": []}}])["code"] == "bad_plan"
-
-    def test_valid_plan_reports_not_connected(self):
-        out = self.check([{"op": "dig", "args": {"x": 0, "y": 0, "z": 0}}])
-        assert out["ok"] is False
-        assert out["code"] == "not_connected"
 
 
 @needs_node

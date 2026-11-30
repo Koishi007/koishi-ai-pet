@@ -74,14 +74,15 @@ function farmOf(bot, radius = 12) {
   return value;
 }
 
-/** 指定距离内的敌对生物，按距离从近到远。 */
-function hostilesNear(bot, maxDistance = 16) {
+/** 指定距离内的敌对生物，按距离从近到远；origin 省略时以自己为中心。 */
+function hostilesNear(bot, maxDistance = 16, origin) {
   const out = [];
   if (!bot || !bot.entity || !bot.entity.position) return out;
+  const center = (origin && origin.position) || bot.entity.position;
   for (const entity of Object.values(bot.entities || {})) {
     if (!entity || entity === bot.entity || !entity.position) continue;
     if (!HOSTILE_NAMES.has(entity.name)) continue;
-    const distance = bot.entity.position.distanceTo(entity.position);
+    const distance = center.distanceTo(entity.position);
     if (distance > maxDistance) continue;
     out.push({ entity, name: entity.name, distance: Math.round(distance * 10) / 10 });
   }

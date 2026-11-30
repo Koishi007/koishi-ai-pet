@@ -1,16 +1,28 @@
 'use strict';
 
-/** 寻路：坐标、最近方块、跟随。都靠 mineflayer-pathfinder，返回受理后的任务体。 */
+/** 寻路的公共件：位置格式化、卡住判定、寻路等待与视线避让。 */
 
-const { waitForGoal, findNearestBlock, findPlayerEntity, unknownBlock,
-  physicsStalled, haltPath } = require('./util');
+const { physicsStalled, haltPath, findPlayerEntity, waitForGoal } = require('./util');
 const { goalsNear } = require('./actions');
 const { log } = require('../../log');
 
-// 这么久没挪动就判定卡住，别让模型干等到 60 秒超时
+// 这么久没挪动就判定卡住，别让模型干等到超时
 const STALL_MS = 10000;
 const STALL_EPSILON = 0.3;
 const PROGRESS_LOG_MS = 5000;
+
+// 站在主人视线正前方这个距离内就挪开，挪到身后这么远
+const AVOID_RADIUS = 2;
+const AVOID_BACK = 2.5;
+// 避让点最多每 2 秒重下一次；回到跟随后 1.2 秒内不再判避让
+const AVOID_RETRY_MS = 2000;
+const AVOID_RESUME_MS = 1200;
+
+// 探索按段走：每段 16 格，一段走不通就停在这一段
+const EXPLORE_SEGMENT = 16;
+const EXPLORE_MAX = 128;
+const EXPLORE_SEGMENT_TIMEOUT_MS = 30000;
+const COMPASS = ['东', '东南', '南', '西南', '西', '西北', '北', '东北'];
 
 function positionOf(bot) {
   const position = bot && bot.entity && bot.entity.position;
@@ -88,103 +100,41 @@ async function walkTo(ctx, label, goal, timeoutMs) {
   }
 }
 
-async function goto(ctx, args, current) {
-  const bot = ctx.bot;
-  const range = Number(args.range || 1);
-  await walkTo(ctx, `goto (${args.x}, ${args.y}, ${args.z})`,
-               goalsNear(Number(args.x), Number(args.y), Number(args.z), range),
-               Number(args.timeoutMs || 60000));
-  if (current.cancelled) throw new Error('已取消');
-  return { ok: true, data: { headline: `走到 (${Number(args.x)}, ${Number(args.y)}, ${Number(args.z)})` } };
+/**
+ * 是否挡在主人视线正前方：水平 2 格内且与朝向的夹角不到 60 度。
+ * mineflayer 的 yaw 是弧度，朝向向量为 (-sin, -cos)。
+ */
+function blocksView(bot, target) {
+  const here = bot && bot.entity && bot.entity.position;
+  const owner = target && target.position;
+  if (!here || !owner) return false;
+  const dx = here.x - owner.x;
+  const dz = here.z - owner.z;
+  const flat = Math.hypot(dx, dz);
+  if (flat > AVOID_RADIUS || flat < 0.01) return false;
+  const yaw = Number(target.yaw) || 0;
+  return (dx * -Math.sin(yaw) + dz * -Math.cos(yaw)) / flat > 0.5;
 }
 
-async function gotoBlock(ctx, args, current) {
-  const bot = ctx.bot;
-  const distance = Number(args.maxDistance || 48);
-  const bad = unknownBlock(bot, String(args.block));
-  if (bad) throw new Error(bad);
-  const block = findNearestBlock(bot, String(args.block), distance);
-  if (!block) throw new Error(`${distance} 格内没找到 ${args.block}`);
-  const position = block.position;
-  await walkTo(ctx, `goto_block ${args.block}`,
-               goalsNear(position.x, position.y, position.z, 2),
-               Number(args.timeoutMs || 60000));
-  if (current.cancelled) throw new Error('已取消');
-  return { ok: true, data: { headline: `走到 ${args.block} 旁边` } };
+/** 把跟随目标换成主人身后：视线正前方不放身位。 */
+function stepAside(bot, target) {
+  const owner = target.position;
+  const yaw = Number(target.yaw) || 0;
+  bot.pathfinder.setGoal(goalsNear(
+    owner.x + Math.sin(yaw) * AVOID_BACK, owner.y,
+    owner.z + Math.cos(yaw) * AVOID_BACK, 1));
 }
 
-/** 跟随前先确认目标在视野内，否则当场回错误码而不是等回执。 */
-function checkFollow(ctx, args) {
-  const target = findPlayerEntity(ctx.bot, String(args.name));
-  if (!target) return { ok: false, code: 'no_player', reason: `视野里没有 ${args.name}` };
-  return null;
+/** 角度换成八方位名：0 是东，逆时针每 45 度一档。 */
+function bearingName(angle) {
+  const full = Math.PI * 2;
+  const normalized = ((angle % full) + full) % full;
+  const index = Math.round(normalized / (Math.PI / 4)) % 8;
+  return COMPASS[index];
 }
 
-async function follow(ctx, args, current) {
-  const bot = ctx.bot;
-  const name = String(args.name);
-  if (physicsStalled(ctx)) {
-    throw new Error('身体动不了：服务器没给位置更新，物理未运行');
-  }
-  const target = findPlayerEntity(bot, name);
-  if (!target) throw new Error(`视野里没有 ${name}`);
-  const { goals } = require('mineflayer-pathfinder');
-  const range = Math.max(1, Number(args.range || 3));
-  const distance = bot.entity ? bot.entity.position.distanceTo(target.position) : null;
-  log('nav', `follow ${name} 起始 ${positionOf(bot)}，距目标 `
-    + `${distance === null ? '未知' : distance.toFixed(1)} 格，range ${range}`);
-  if (distance !== null && distance <= range) {
-    log('nav', `已在 ${range} 格内，跟随只在对方移动时生效`);
-  }
-
-  // 目标站着不动时停在原地是正常的，只看位置、不判卡住
-  const watch = watchProgress(bot, `follow ${name}`, 0);
-  let noPath = 0;
-  let lastStatus = '';
-  const onUpdate = (result) => {
-    if (!result) return;
-    if (result.status !== lastStatus) {
-      lastStatus = result.status;
-      log('nav', `follow ${name} 寻路状态 ${result.status}`);
-    }
-    if (result.status === 'noPath') {
-      noPath += 1;
-      // 目标翻个坎、绕个弯都会短暂无路，连续多次才算跟不过去
-      if (noPath >= 3) log('nav', `follow ${name} 连续无路 ${noPath} 次`);
-    } else {
-      noPath = 0;
-    }
-    if (result.status === 'arrived') log('nav', `follow ${name} 已跟上`);
-  };
-  bot.on('path_update', onUpdate);
-  try {
-    bot.pathfinder.setGoal(new goals.GoalFollow(target, range), true);
-    // 跟随不设终点：直到被取消、目标离开、连续无路，或者目标在范围外而自己不动
-    let anchor = null;
-    let movedAt = Date.now();
-    while (!current.cancelled) {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      if (!bot || !bot.entity) break;
-      if (!target.isValid) throw new Error(`${name} 不见了`);
-      if (noPath >= 3) throw new Error(`跟不上 ${name}：找不到路`);
-      const here = bot.entity.position;
-      if (!anchor) anchor = here.clone();
-      if (here.distanceTo(anchor) > STALL_EPSILON) {
-        anchor = here.clone();
-        movedAt = Date.now();
-        continue;
-      }
-      const gap = target.position ? here.distanceTo(target.position) : 0;
-      if (gap > range && Date.now() - movedAt >= STALL_MS) {
-        throw new Error(`跟不上 ${name}：${STALL_MS / 1000} 秒没挪动`);
-      }
-    }
-  } finally {
-    bot.removeListener('path_update', onUpdate);
-    watch.stop();
-    haltPath(bot);
-  }
-  return { ok: true, data: { headline: `停止跟随 ${name}` } };
-}
-
-module.exports = { goto, gotoBlock, checkFollow, follow, watchProgress, STALL_MS };
+module.exports = {
+  positionOf, watchProgress, logPathStatus, walkTo, blocksView, stepAside, bearingName,
+  STALL_MS, STALL_EPSILON, AVOID_RETRY_MS, AVOID_RESUME_MS,
+  EXPLORE_SEGMENT, EXPLORE_MAX, EXPLORE_SEGMENT_TIMEOUT_MS,
+};

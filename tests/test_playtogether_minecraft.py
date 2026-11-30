@@ -1,5 +1,7 @@
 """Minecraft 适配器：观察字段、实时场面、节奏与收场判定。"""
 
+from types import SimpleNamespace
+
 from pet.playtogether.minecraft.core import (
     OBSERVE_FAIL_LIMIT, MinecraftAdapter,
 )
@@ -90,6 +92,23 @@ class TestSceneText:
         assert "oak_log" in text
 
 
+class TestPromptGuide:
+    def test_guide_teaches_script_ops(self):
+        text = make_adapter().prompt_guide()
+        assert "bot.<op名>" in text
+        assert "script" in text
+
+    def test_guide_lists_bridge_catalog(self):
+        adapter = make_adapter()
+        adapter.client.catalog = [
+            {"name": "goto", "args": {"x": "number", "range": "number?"}, "desc": "寻路到坐标"},
+            {"name": "script", "args": {"code": "string"}, "desc": "脚本自身不列"},
+        ]
+        text = adapter.prompt_guide()
+        assert "- goto(x:number, range:number?) 寻路到坐标" in text
+        assert "\n- script(" not in text
+
+
 class TestRhythm:
     def test_event_pending_uses_wake(self):
         adapter = make_adapter()
@@ -128,6 +147,148 @@ class TestRhythm:
         adapter = make_adapter(client)
         adapter.rhythm()
         assert client.calls == ["state"]
+
+
+class TestSelfStartWishes:
+    """自驱心愿：背包接近满时提议整理。"""
+
+    @staticmethod
+    def inventory(slots):
+        return [{"name": f"item_{index}", "count": 1} for index in range(slots)]
+
+    def keys(self, slots):
+        return [item["key"] for item in
+                make_adapter().self_start_wishes({"inventory": self.inventory(slots)})]
+
+    def test_stash_wish_appears_when_nearly_full(self):
+        assert "stash" in self.keys(32)
+
+    def test_stash_wish_absent_below_threshold(self):
+        assert "stash" not in self.keys(31)
+
+    def test_stash_ranks_before_wander(self):
+        keys = self.keys(32)
+        assert keys.index("stash") < keys.index("wander")
+
+    def test_stash_done_after_slots_freed(self):
+        adapter = make_adapter()
+        wish = SimpleNamespace(key="stash")
+        assert adapter.wish_done(wish, {"inventory": self.inventory(28)}) is True
+        assert adapter.wish_done(wish, {"inventory": self.inventory(29)}) is False
+
+    @staticmethod
+    def heal_text(rhythm):
+        wishes = make_adapter().self_start_wishes(rhythm)
+        return next(item["text"] for item in wishes if item["key"] == "heal")
+
+    def test_heal_asks_to_run_when_hostile_is_close(self):
+        text = self.heal_text({"health": 6,
+                               "danger": {"hostiles": [{"name": "zombie", "distance": 3}]}})
+        assert "zombie" in text
+        assert "跑开" in text
+
+    def test_heal_asks_for_cover_when_quiet(self):
+        text = self.heal_text({"health": 6, "danger": {"hostiles": []}})
+        assert "背靠墙" in text
+
+
+class TestTools:
+    """会话工具：四个入口随会话出现与消失，start 与 stop 常驻。"""
+
+    @staticmethod
+    def tool():
+        from pet.playtogether.minecraft import TOOL_NAME, register
+        from pet.tools.registry import TOOL_REGISTRY
+
+        register()
+        return TOOL_REGISTRY.get_tool(TOOL_NAME)
+
+    def test_registration_is_meta_and_serial(self):
+        tool = self.tool()
+        assert tool.meta is True
+        assert tool.serial is True
+        assert {"start", "stop"} <= set(tool.methods)
+
+    def test_attach_adds_session_entries(self):
+        tool = self.tool()
+        adapter = make_adapter()
+        adapter.attach_tools(FakeClient())
+        try:
+            assert {"script", "script_status", "state", "cancel"} <= set(tool.methods)
+        finally:
+            adapter.detach_tools()
+
+    def test_detach_keeps_start_and_stop(self):
+        tool = self.tool()
+        adapter = make_adapter()
+        adapter.attach_tools(FakeClient())
+        adapter.detach_tools()
+        assert {"start", "stop"} <= set(tool.methods)
+        assert not {"script", "script_status", "state", "cancel"} & set(tool.methods)
+
+    def test_script_declares_code_and_timeout(self):
+        tool = self.tool()
+        adapter = make_adapter()
+        adapter.attach_tools(FakeClient())
+        try:
+            args = tool.methods["script"].args
+            assert args["code"]["required"] is True
+            assert args["timeout"]["required"] is False
+            assert tool.methods["script"].timeout >= 20.0
+        finally:
+            adapter.detach_tools()
+
+    def test_state_handler_returns_bridge_fields(self):
+        tool = self.tool()
+        client = FakeClient({"headline": "在 (0, 64, 0)", "body": "", "data": {"x": 0}})
+        adapter = make_adapter(client)
+        adapter.attach_tools(client)
+        try:
+            out = tool.methods["state"].handler()
+            assert out["headline"] == "在 (0, 64, 0)"
+            assert client.calls == ["state"]
+        finally:
+            adapter.detach_tools()
+
+    def test_script_handler_passes_code(self):
+        tool = self.tool()
+        client = FakeClient({"headline": "script 已受理", "data": {}})
+        adapter = make_adapter(client)
+        adapter.attach_tools(client)
+        try:
+            out = tool.methods["script"].handler(code="return 1", timeout=30)
+            assert "受理" in out["headline"]
+            assert client.calls == ["script"]
+        finally:
+            adapter.detach_tools()
+
+    def test_sync_handler_raises_bridge_error(self):
+        import pytest
+
+        from pet.playtogether.bridge import BridgeError
+
+        tool = self.tool()
+        client = FakeClient(raises=BridgeError("timeout"))
+        adapter = make_adapter(client)
+        adapter.attach_tools(client)
+        try:
+            with pytest.raises(BridgeError):
+                tool.methods["state"].handler()
+        finally:
+            adapter.detach_tools()
+
+    def test_async_handler_reports_refusal(self):
+        from pet.playtogether.bridge import BridgeError
+
+        tool = self.tool()
+        client = FakeClient(raises=BridgeError("timeout"))
+        adapter = make_adapter(client)
+        adapter.attach_tools(client)
+        try:
+            out = tool.methods["script"].handler(code="return 1")
+            assert "未受理" in out["headline"]
+        finally:
+            adapter.detach_tools()
 
 
 class TestTerminal:

@@ -23,9 +23,9 @@ from pet.action.registry import EDGE_ACTION_NAMES
 from pet.brain.prompts import (INTERACT_GRABBED, INTERACT_RELEASED,
                                INTERACT_WINDOW_DISAPPEARED, interact_file_reject_prompt)
 from pet.tools.registry import TOOL_REGISTRY
-from pet.playtogether.catalog import find_playtogether, registered_playtogethers
+from pet.playtogether.playtogether_catalog import find_playtogether, registered_playtogethers
 from pet.playtogether.launcher import can_auto_install, check_dependencies, missing_report
-from pet.playtogether.minecraft import install as mc_install
+from pet.playtogether.bridge_install import InstallProcess
 from pet.config import config
 
 logger = logging.getLogger(__name__)
@@ -863,7 +863,7 @@ class PetWindow(TransparentWindow):
         """安装期间再来一次直接忽略；`_dep_install` 非空即表示还在装。"""
         if self._dep_install is not None:
             return
-        proc = mc_install.InstallProcess()
+        proc = InstallProcess()
         self._dep_install = proc
         self._dep_entry = entry
         proc.start(on_done=lambda error: self.dep_install_done.emit(error))
@@ -900,23 +900,23 @@ class PetWindow(TransparentWindow):
             return
         notify(self, title="依赖安装完成", text=f"{entry.label} 的依赖已装好。",
                center_on_screen=True)
-        self._show_playtogether_panel(entry.game_id)
+        self._show_playtogether_panel(entry.playtogether_id)
 
     def _build_playtogether_menu(self, parent):
         """一起玩子菜单：遍历已登记的游戏，菜单项与工具子菜单同形。"""
-        games = registered_playtogethers()
-        if not games:
+        entries = registered_playtogethers()
+        if not entries:
             return None
         play_menu = StickyMenu("一起玩", parent)
-        for entry in games:
+        for entry in entries:
             action = play_menu.addAction(entry.label)
             action.triggered.connect(
-                lambda checked=False, e=entry: self._show_playtogether_panel(e.game_id))
+                lambda checked=False, e=entry: self._show_playtogether_panel(e.playtogether_id))
         return play_menu
 
-    def _show_playtogether_panel(self, game_id: str):
+    def _show_playtogether_panel(self, playtogether_id: str):
         """展示该游戏的面板；首次打开时才创建。依赖不全则弹提示不打开。"""
-        entry = find_playtogether(game_id)
+        entry = find_playtogether(playtogether_id)
         if entry is None:
             return
         missing = check_dependencies(entry)
@@ -924,12 +924,12 @@ class PetWindow(TransparentWindow):
             self._notify_missing_deps(entry, missing)
             return
 
-        panel = self._playtogether_panels.get(game_id)
+        panel = self._playtogether_panels.get(playtogether_id)
         if panel is None:
             if entry.panel_factory is None:
                 return
             panel = entry.panel_factory()
-            self._playtogether_panels[game_id] = panel
+            self._playtogether_panels[playtogether_id] = panel
         panel.show()
         panel.activateWindow()
         panel.raise_()

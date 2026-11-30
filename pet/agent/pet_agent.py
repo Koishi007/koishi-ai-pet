@@ -18,7 +18,7 @@ from pet.brain.conversation_store import ConversationStore
 from pet.action.registry import default_duration, has_duration
 from pet.tools.registry import TOOL_REGISTRY
 from pet.game.gamebase import GAME
-from pet.playtogether import get_game_session
+from pet.playtogether import get_playtogether_session
 from pet.playtogether.session_window import recover_on_startup
 from pet.playtogether.desktop_yield import session_active as playtogether_active
 from pet.pulse.vitals import Vitals
@@ -221,7 +221,7 @@ class PetAgent(QObject):
             self._food_tool_was_enabled = False
 
     def start(self):
-        self._recover_game_session()
+        self._recover_playtogether_session()
         self.scheduler.init(
             auto_fast=config.SCHEDULER_AUTO_START_FAST,
             auto_mid=config.SCHEDULER_AUTO_START_MID,
@@ -230,7 +230,7 @@ class PetAgent(QObject):
         if config.SCHEDULER_AUTO_START_MID:
             self.trigger_once(5000)
 
-    def _recover_game_session(self):
+    def _recover_playtogether_session(self):
         """上次未正常收场时切回桌面会话，避免从游戏会话重建上下文。"""
         store = self.behavior.events
         if store is None or not store.available:
@@ -238,7 +238,7 @@ class PetAgent(QObject):
         try:
             recover_on_startup(store)
         except Exception as e:
-            logger.warning(f"[PetAgent] game session recover failed: {e}")
+            logger.warning(f"[PetAgent] playtogether session recover failed: {e}")
 
     def trigger_once(self, delay_ms: int = 2000, stream: bool = True,
                       screenshot: bool = True):
@@ -270,7 +270,7 @@ class PetAgent(QObject):
         self.screen_reader.disable()
         # 进程退出不等摘要：只作废在飞调用与停用会话
         try:
-            get_game_session().shutdown()
+            get_playtogether_session().shutdown()
         except Exception:
             logger.warning("[PetAgent] playtogether shutdown failed")
         # 唤醒等待中的游戏会话，避免脑线程卡在等待用户落子导致退出挂起
@@ -414,7 +414,7 @@ class PetAgent(QObject):
         `grabbed` / `released` / `window_lost` 描述桌面窗口状态，游戏期间忽略。
         """
         if hint == "request_interact":
-            session = get_game_session()
+            session = get_playtogether_session()
             session.push("tick", "到点了，可以做点什么")
             session.pump()
             return
@@ -506,7 +506,7 @@ class PetAgent(QObject):
         """用户对话。一起玩期间改道进会话队列，同时写对话历史。"""
         if playtogether_active():
             message = kwargs.get("message") or ""
-            session = get_game_session()
+            session = get_playtogether_session()
             if message:
                 session.push("query", message)
                 self._record_chat_history(message)

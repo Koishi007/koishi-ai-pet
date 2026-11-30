@@ -1,0 +1,166 @@
+'use strict';
+
+/** 生存、姿态与社交类 op：睡、钓、吃、打、递东西、蹲、跳。 */
+
+const Vec3 = require('vec3');
+const {
+  vecOf, requireBot, itemByName, findNearestBlock, findPlayerEntity, isEdible, waitFor,
+  waitForGoal, unknownBlock, haltPath, swingAt, physicsStalled,
+} = require('../util');
+const perception = require('../perception');
+const { surveyOf } = perception;
+const recipes = require('../recipes');
+const { checkCommand, looksFailed } = require('../commands');
+const {
+  waitReplies, placeAt, blocksSelf, hasSupport, cropAge, bestBlock, waitForClear,
+  waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear,
+  MATURE_AGE, CROP_NAMES, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE,
+  GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,
+} = require('../actions');
+const { Op } = require('../../../runtime/op');
+
+class SleepOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    const bed = bot.findBlock({
+      matching: (candidate) => candidate && candidate.name.endsWith('_bed'),
+      maxDistance: 32,
+    });
+    if (!bed) throw new Error('32 格内没有床');
+    bot.pathfinder.setGoal(goalsNear(bed.position.x, bed.position.y, bed.position.z, 2));
+    await waitForGoal(bot, 20000);
+    await bot.sleep(bed);
+    return { ok: true, data: { headline: '睡下了' } };
+  }
+}
+
+class FishOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    const rod = bot.inventory.items().find((item) => item.name === 'fishing_rod');
+    if (!rod) throw new Error('背包里没有鱼竿');
+    await bot.equip(rod, 'hand');
+    const caught = await bot.fish();
+    return { ok: true, data: { headline: caught ? `钓到 ${caught.name}` : '钓上来一条鱼' } };
+  }
+}
+
+class EatOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    const food = bot.inventory.items().find(isEdible);
+    if (!food) throw new Error('背包里没有吃的');
+    await bot.equip(food, 'hand');
+    await bot.consume();
+    if (this.ctx.state) {
+      this.ctx.state.food = bot.food;
+      this.ctx.state.inventory = perception.snapshotInventory(bot);
+    }
+    return { ok: true, data: { headline: `吃了 ${food.name}，饥饿 ${bot.food}/20` } };
+  }
+}
+
+class AttackOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    const wanted = String(this.args.name);
+    // 玩家实体的 name 恒为 'player'，先按 username 找人，再退回实体类型名
+    const target = findPlayerEntity(bot, wanted)
+      || Object.values(bot.entities).find(
+        (entity) => entity !== bot.entity && entity.name === wanted);
+    if (!target) throw new Error(`附近没有 ${wanted}`);
+    await swingAt(bot, target);
+    return { ok: true, data: { headline: `攻击了 ${wanted}` } };
+  }
+}
+
+class GiveToPlayerOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    const who = String(this.args.name || '').trim();
+    if (!who) throw new Error('要递给谁，用 name 指定玩家');
+    const target = findPlayerEntity(bot, who);
+    if (!target) throw new Error(`附近没有 ${who}`);
+    const wanted = String(this.args.item || '').trim();
+    const item = itemByName(bot, wanted);
+    if (!item) throw new Error(`背包里没有 ${wanted}`);
+    const amount = Number(this.args.count || 0);
+    const count = Math.min(item.count, amount > 0 ? amount : item.count);
+    const gap = bot.entity.position.distanceTo(target.position);
+    if (gap > 32) throw new Error(`离 ${who} 太远（${Math.round(gap)} 格），先走过去`);
+    if (gap > 1.5) {
+      bot.pathfinder.setGoal(goalsNear(target.position.x, target.position.y, target.position.z, 1));
+      await waitForGoal(bot, 20000);
+    }
+    if (this.cancelled) throw new Error('已取消');
+    await bot.lookAt(target.position.offset(0, 0.5, 0), true);
+    await bot.toss(item.type, null, count);
+    if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
+    const left = itemByName(bot, item.name);
+    return { ok: true, data: {
+      headline: `把 ${item.name}×${count} 丢到 ${who} 脚边，背包里还剩 ${left ? left.count : 0}`,
+      count, remaining: left ? left.count : 0,
+    } };
+  }
+}
+
+class SneakOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    const count = Math.min(MAX_GESTURE_COUNT, Math.max(1, Number(this.args.count || 3)));
+    let done = 0;
+    try {
+      for (let i = 0; i < count; i += 1) {
+        if (this.cancelled) break;
+        bot.setControlState('sneak', true);
+        await pause(GESTURE_HOLD_MS);
+        bot.setControlState('sneak', false);
+        done += 1;
+        await pause(GESTURE_GAP_MS);
+      }
+    } finally {
+      try { bot.setControlState('sneak', false); } catch (error) { /* 已断开 */ }
+    }
+    if (!done) throw new Error('已取消');
+    return { ok: true, data: { headline: `蹲起 ${done} 次` } };
+  }
+}
+
+class JumpOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    const count = Math.min(MAX_GESTURE_COUNT, Math.max(1, Number(this.args.count || 3)));
+    let done = 0;
+    let stopReason = '';
+    try {
+      for (let i = 0; i < count; i += 1) {
+        if (this.cancelled) { stopReason = '已取消'; break; }
+        await waitForGround(bot, 1500);
+        bot.setControlState('jump', true);
+        const airborne = await waitForAirborne(bot, 600);
+        bot.setControlState('jump', false);
+        if (!airborne) {
+          stopReason = '跳不起来：头顶被挡住或物理没在跑';
+          break;
+        }
+        done += 1;
+        await waitForGround(bot, 2000);
+      }
+    } finally {
+      try { bot.setControlState('jump', false); } catch (error) { /* 已断开 */ }
+    }
+    if (!done) throw new Error(stopReason || '一次也没跳起来');
+    return { ok: true, data: {
+      headline: `跳了 ${done} 次${stopReason ? `，后面停住：${stopReason}` : ''}`,
+    } };
+  }
+}
+
+module.exports = { SleepOp, FishOp, EatOp, AttackOp, GiveToPlayerOp, SneakOp, JumpOp };

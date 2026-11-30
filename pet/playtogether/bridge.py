@@ -96,7 +96,7 @@ def reap_stale_bridges(directory: str) -> int:
                 continue
         killed += 1
     if killed:
-        logger.info(f"[GameBridge] 回收遗留桥进程 {killed} 个")
+        logger.info(f"[PlaytogetherBridge] 回收遗留桥进程 {killed} 个")
     return killed
 
 
@@ -113,17 +113,15 @@ def parse_ready_line(line: str) -> dict | None:
     return payload
 
 
-class GameBridgeProcess:
+class PlaytogetherBridgeProcess:
     """拉起桥子进程并读出就绪行。"""
 
-    def __init__(self, node: str, directory: str, game: str, settings: dict,
-                 windows: dict | None = None, token: str | None = None):
+    def __init__(self, node: str, directory: str, playtogether: str, settings: dict,
+                 token: str | None = None):
         self._node = node
         self._dir = directory
-        self._game = game
+        self._playtogether = playtogether
         self._settings = dict(settings)
-        if windows:
-            self._settings.update(windows)
         self._token = token or secrets.token_hex(16)
         self._proc: subprocess.Popen | None = None
         self._ready: dict | None = None
@@ -143,11 +141,11 @@ class GameBridgeProcess:
         # token 走环境变量不走命令行：命令行会出现在进程列表里
         env = {**os.environ,
                "KOISHI_BRIDGE_TOKEN": self._token,
-               "KOISHI_BRIDGE_GAME": self._game,
+               "KOISHI_BRIDGE_GAME": self._playtogether,
                "KOISHI_BRIDGE_SETTINGS": json.dumps(self._settings, ensure_ascii=False)}
         entry = os.path.join(self._dir, "src", "index.js")
         self._proc = subprocess.Popen(
-            [self._node, entry, "--port", "0", "--game", self._game],
+            [self._node, entry, "--port", "0", "--game", self._playtogether],
             cwd=self._dir, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             encoding="utf-8", errors="replace", bufsize=1,
@@ -175,7 +173,7 @@ class GameBridgeProcess:
                 text = line.strip()
                 if not text:
                     continue
-                logger.info(f"[GameBridge] {text}")
+                logger.info(f"[PlaytogetherBridge] {text}")
                 self._stderr_tail.append(text)
                 if len(self._stderr_tail) > _STDERR_TAIL_LINES:
                     del self._stderr_tail[0]
@@ -232,7 +230,7 @@ class GameBridgeProcess:
                     pass
 
 
-class GameBridgeClient:
+class PlaytogetherBridgeClient:
     """WS 客户端：请求 id 配对、事件分发与重连。"""
 
     def __init__(self, port: int, token: str):
@@ -247,7 +245,8 @@ class GameBridgeClient:
         self._next_id = 1
         self._lock = threading.Lock()
         self.ops: list[dict] | None = None
-        self.game = ""
+        self.catalog: list[dict] = []
+        self.playtogether = ""
         self.closed = False
         self.on_event = None
         self._handshake_error: BridgeError | None = None
@@ -294,7 +293,7 @@ class GameBridgeClient:
                 async for raw in ws:
                     self._on_message(raw)
         except Exception as e:
-            logger.warning(f"[GameBridge] connection ended: {e}")
+            logger.warning(f"[PlaytogetherBridge] connection ended: {e}")
             self._failure = BridgeError("connection_failed", str(e))
         finally:
             # 只有在握手完成之后断开才算「连接结束」；握手前的失败由 start 报出具体原因
@@ -341,7 +340,8 @@ class GameBridgeClient:
         name = message.get("event", "")
         if name == "ready":
             self.ops = message.get("ops") or []
-            self.game = message.get("game", "")
+            self.catalog = message.get("catalog") or []
+            self.playtogether = message.get("game", "")
             self._ready_event.set()
             return
         if name == "ready_failed":
@@ -354,7 +354,7 @@ class GameBridgeClient:
             try:
                 callback(name, message)
             except Exception as e:
-                logger.warning(f"[GameBridge] event handler failed: {e}")
+                logger.warning(f"[PlaytogetherBridge] event handler failed: {e}")
 
     def call(self, op: str, args: dict | None = None, timeout_s: float = REPLY_TIMEOUT_S) -> dict:
         """同步调用一个 op；超时按 `timeout` 错误码抛出。"""

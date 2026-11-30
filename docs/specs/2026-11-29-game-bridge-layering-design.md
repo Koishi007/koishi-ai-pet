@@ -1,6 +1,6 @@
 # 游戏桥分层：运行时对象与游戏子包
 
-控制桥负责把游戏里的身体交给模型操作。协议与调用语义在 `2026-11-28-game-session-runtime-design.md` §7 定义，本篇只谈桥内部的切分：一个运行时对象、一层游戏无关的任务执行、若干游戏子包。
+控制桥负责把游戏里的身体交给模型操作。协议与调用语义在 `2026-11-28-playtogether-runtime-design.md` §7 定义，本篇只谈桥内部的切分：一个运行时对象、一层游戏无关的任务执行、若干游戏子包。
 
 ## 1 目标结构
 
@@ -9,7 +9,7 @@
 | 层 | 位置 | 管什么 | 不管什么 |
 |---|---|---|---|
 | 协议层 | `src/index.js`、`src/server.js`、`src/throttle.js` | 进程参数、WS 握手、四类消息、事件节流 | 任何游戏语义 |
-| 运行时层 | `src/runtime/` | 运行时上下文、任务队列、计划执行、回执拼装 | 任何 op 的实现 |
+| 运行时层 | `src/runtime/` | 运行时上下文、op 基类、任务队列、计划执行、回执拼装 | 任何 op 的实现 |
 | 游戏子包 | `src/games/<game>/` | 感知、动作、寻路、反射、事件映射、op 声明 | 队列与回执 |
 
 上层只有一条依赖方向：`index.js` → `runtime/` → `games/<game>/`。运行时层不 import 任何游戏子包，游戏子包之间不互相 import。
@@ -65,7 +65,7 @@
 
 计划步骤的执行入口由构造参数 `dispatch(op, args, options)` 注入，`options.inline` 为真时当场执行，不进队列、不发回执。
 
-回执格式、失败即停、打断语义沿用 `2026-11-28-game-session-runtime-design.md` §7.3 与 §7.4：一条 `task_done`，`headline` 逐行列出每步结果，被打断时写明停在第几步。
+回执格式、失败即停、打断语义沿用 `2026-11-28-playtogether-runtime-design.md` §7.3 与 §7.4：一条 `task_done`，`headline` 逐行列出每步结果，被打断时写明停在第几步。
 
 ## 5 游戏子包契约
 
@@ -95,12 +95,14 @@ op 声明的字段固定为 `name` / `async` / `timeout` / `args` / `desc` 五�
 | `src/server.js` | WS 握手、四类消息、事件节流调用 |
 | `src/throttle.js` | 按档位合并事件 |
 | `src/runtime/context.js` | `RuntimeContext` 的创建与释放 |
+| `src/runtime/op.js` | op 基类：状态机、超时、取消与结果 |
 | `src/runtime/tasks.js` | 队列、计划执行、回执拼装 |
 | `src/games/minecraft/index.js` | 组装与连接生命周期：创建 ctx、mineflayer 连接、插件、重连、导出五项 |
-| `src/games/minecraft/ops.js` | op 声明表与分发表 |
-| `src/games/minecraft/actions.js` | 原子动作：挖、放、装备、攻击、采集、合成、熔炼、容器、钓鱼、进食、丢出、农业、填充、指令 |
+| `src/games/minecraft/ops.js` | op 注册表：名称、参数、超时与用途 |
+| `src/games/minecraft/ops/` | 每类 op 一个继承 `Op` 的类，按用途切分 |
+| `src/games/minecraft/actions.js` | 原子动作的公共件：放置、找方块、等落地、合成台准备与农业常量 |
 | `src/games/minecraft/commands.js` | 服务器指令：白名单、选择器禁令、回执判定与 OP 自检 |
-| `src/games/minecraft/navigation.js` | 寻路：坐标、最近方块、跟随 |
+| `src/games/minecraft/navigation.js` | 寻路公共件：位置、卡住判定、寻路等待与视线避让 |
 | `src/games/minecraft/perception.js` | 状态快照的各个字段 |
 | `src/games/minecraft/reactions.js` | 反射弧：踩火、落石、低血进食、自动还手 |
 | `src/games/minecraft/events.js` | bot 事件到输入类型的映射 |
@@ -123,7 +125,7 @@ op 声明的字段固定为 `name` / `async` / `timeout` / `args` / `desc` 五�
 | 层 | 测试 | 内容 |
 |---|---|---|
 | 运行时层 | `node --test` | 队列串行、计划失败即停、打断回执带已完成步骤、回执文本拼装、op 表完整性 |
-| 游戏子包 | `node --test` | `planProblem` 的四类拒绝、op 参数声明、未连接时的错误码 |
+| 游戏子包 | `node --test` | script 沙箱的循环、超时与取消、op 参数声明、未连接时的错误码 |
 | 跨语言 | `tests/test_playtogether_minecraft_bridge.py` | op 清单、未连接路径、真实进程的握手 |
 
 桥的单元测试用假 `ctx`：`bot` 为 `null` 或最小替身，`emit` 收集事件，`tasks` 为真实队列。这样计划执行与回执拼装可以脱离 mineflayer 验证。
@@ -133,7 +135,7 @@ op 声明的字段固定为 `name` / `async` / `timeout` / `args` / `desc` 五�
 | 不做 | 理由 |
 |---|---|
 | 桥内加行为树或状态机 | 决策在模型手里，桥只负责执行与反射；加一层行为树会把决策从模型手里拿走 |
-| 引入 MCP 协议 | 协议只有 `call` / `reply` / `event` 三类消息，工具注册与参数校验由 `op_tools.py` 与 `ops()` 完成，等价能力已有 |
+| 引入 MCP 协议 | 协议只有 `call` / `reply` / `event` 三类消息，工具注册由 `<game>/tools.py` 按会话登记，参数校验由 `ops()` 完成，等价能力已有 |
 | 改 WS 协议或 op 清单 | 分层只动桥内结构，Python 侧工具注册、事件类型、调用语义都不变 |
 | 把节流搬进运行时层 | 节流按事件类型分档，属于协议出口，留在 `server.js` |
 

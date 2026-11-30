@@ -35,9 +35,7 @@ function ensureContext() {
   const context = new RuntimeContext({ emit, settings });
   context.tasks = new TaskRunner({
     emit: (name, payload) => context.emit(name, payload),
-    dispatch: (op, args, options) => ops.call(context, op, args, options),
     onAbort: stopBody,
-    validatePlan: ops.planProblem,
   });
   ctx = context;
   reactions = createReactions(ctx);
@@ -244,6 +242,10 @@ module.exports = {
 
   ops() {
     return ops.declarations();
+  },
+
+  catalog() {
+    return ops.catalog();
   },
 
   connect(gameSettings, emitFn, onReady, onFailed) {

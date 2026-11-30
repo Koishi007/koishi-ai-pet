@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from pet.playtogether.bridge import (
-    REPLY_TIMEOUT_S, BridgeError, GameBridgeClient, GameBridgeProcess, bridge_dir,
+    REPLY_TIMEOUT_S, BridgeError, PlaytogetherBridgeClient, PlaytogetherBridgeProcess, bridge_dir,
     parse_ready_line, tool_timeout_for,
 )
 
@@ -134,9 +134,9 @@ class TestThrottle:
 class TestStubBridge:
     """桩桥联调：call 往返、event 接收、三种握手失败。"""
 
-    def start_bridge(self, token="test-token", game="stub", settings=None):
-        proc = GameBridgeProcess(
-            node=NODE, directory=str(BRIDGE), game=game,
+    def start_bridge(self, token="test-token", playtogether="stub", settings=None):
+        proc = PlaytogetherBridgeProcess(
+            node=NODE, directory=str(BRIDGE), playtogether=playtogether,
             settings=settings or {"event_merge_ms": 2000, "event_urgent_ms": 1000},
             token=token)
         ready = proc.start(timeout_s=30)
@@ -152,7 +152,7 @@ class TestStubBridge:
 
     def test_call_roundtrip(self):
         proc, ready = self.start_bridge()
-        client = GameBridgeClient(ready["port"], proc.token)
+        client = PlaytogetherBridgeClient(ready["port"], proc.token)
         try:
             ops = client.start()
             assert [op["name"] for op in ops] == ["state", "goto", "echo"]
@@ -164,7 +164,7 @@ class TestStubBridge:
 
     def test_capability_listing_carries_async_and_timeout(self):
         proc, ready = self.start_bridge()
-        client = GameBridgeClient(ready["port"], proc.token)
+        client = PlaytogetherBridgeClient(ready["port"], proc.token)
         try:
             ops = {op["name"]: op for op in client.start()}
             assert ops["goto"]["async"] is True
@@ -174,10 +174,21 @@ class TestStubBridge:
             client.stop()
             proc.stop()
 
+    def test_catalog_carries_every_op(self):
+        proc, ready = self.start_bridge()
+        client = PlaytogetherBridgeClient(ready["port"], proc.token)
+        try:
+            client.start()
+            assert [op["name"] for op in client.catalog] == ["state", "goto", "echo"]
+            assert client.catalog[0]["desc"]
+        finally:
+            client.stop()
+            proc.stop()
+
     def test_task_done_event_reaches_callback(self):
         proc, ready = self.start_bridge()
         events: list = []
-        client = GameBridgeClient(ready["port"], proc.token)
+        client = PlaytogetherBridgeClient(ready["port"], proc.token)
         client.on_event = lambda name, payload: events.append((name, payload))
         try:
             client.start()
@@ -193,7 +204,7 @@ class TestStubBridge:
 
     def test_unauthorized_token_rejected(self):
         proc, ready = self.start_bridge()
-        client = GameBridgeClient(ready["port"], "wrong-token")
+        client = PlaytogetherBridgeClient(ready["port"], "wrong-token")
         try:
             with pytest.raises(BridgeError) as excinfo:
                 client.start()
@@ -208,7 +219,7 @@ class TestStubBridge:
         proc, ready = self.start_bridge()
         original = module.PROTOCOL_VERSION
         module.PROTOCOL_VERSION = 99
-        client = GameBridgeClient(ready["port"], proc.token)
+        client = PlaytogetherBridgeClient(ready["port"], proc.token)
         try:
             with pytest.raises(BridgeError) as excinfo:
                 client.start()
@@ -220,7 +231,7 @@ class TestStubBridge:
 
     def test_unknown_op_has_code(self):
         proc, ready = self.start_bridge()
-        client = GameBridgeClient(ready["port"], proc.token)
+        client = PlaytogetherBridgeClient(ready["port"], proc.token)
         try:
             client.start()
             with pytest.raises(BridgeError) as excinfo:

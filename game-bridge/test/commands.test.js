@@ -37,6 +37,11 @@ test('回执判失败', () => {
   assert.equal(looksFailed('Unknown item'), true);
   assert.equal(looksFailed('No player was found'), true);
   assert.equal(looksFailed('You do not have permission'), true);
+  assert.equal(looksFailed('There is no structure with type "minecraft:village"'), true);
+  assert.equal(looksFailed('There is no biome with type "minecraft:foo"'), true);
+  assert.equal(looksFailed('...on_pickaxe{Damage:240} 1<--[HERE]'), true);
+  assert.equal(looksFailed('The nearest minecraft:village_plains is at [-2096, ~, 736]'),
+    false);
   assert.equal(looksFailed('The time is 1000'), false);
   assert.equal(looksFailed(''), false);
 });

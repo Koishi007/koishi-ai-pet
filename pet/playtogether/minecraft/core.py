@@ -3,7 +3,11 @@
 import logging
 import math
 
-from pet.playtogether.adapter import GameAdapter
+from pet.playtogether.adapter import PlaytogetherAdapter
+from pet.playtogether.minecraft.login import auth_directory, has_cache
+from pet.playtogether.minecraft.prompt_guide import guide_text
+from pet.playtogether.minecraft.tools import attach_tools as install_tools
+from pet.playtogether.minecraft.tools import detach_tools as uninstall_tools
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +41,10 @@ _BED_NAMES = tuple(f"{color}_bed" for color in (
     "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
     "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"))
 
+# 背包共 36 格（主背包加快捷栏），用到 32 格算接近满，腾回 28 格算整理完
+_INVENTORY_FULL_AT = 32
+_INVENTORY_CLEAR_AT = 28
+
 
 def _bearing(origin: dict, target: dict) -> str:
     """目标相对原点的方位与高差；缺坐标时返回空串。"""
@@ -65,11 +73,19 @@ def _bearing(origin: dict, target: dict) -> str:
     return "".join(parts)
 
 
-class MinecraftAdapter(GameAdapter):
+class MinecraftAdapter(PlaytogetherAdapter):
     """Minecraft 的游戏语义；节奏参数读该游戏私有配置。"""
 
-    game_id = PLAYTOGETHER_ID
+    playtogether_id = PLAYTOGETHER_ID
     tool_group = PLAYTOGETHER_ID
+
+    def attach_tools(self, client) -> None:
+        """会话开始：登记 script 与三个配套入口。"""
+        install_tools(client)
+
+    def detach_tools(self) -> None:
+        """会话结束：移除本局登记的方法。"""
+        uninstall_tools()
 
     def observe(self) -> dict:
         """读桥的状态缓存，返回 {headline, body, data}。"""
@@ -185,6 +201,33 @@ class MinecraftAdapter(GameAdapter):
             lines.append(f"背包：{items}")
         return "\n".join(lines)
 
+    def prompt_guide(self) -> str:
+        """本游戏的系统提示块：脚本入口、op 清单与游戏内约定的起点。"""
+        catalog = getattr(self.client, "catalog", None) if self.client is not None else None
+        return guide_text(catalog)
+
+    def bridge_settings(self, settings: dict) -> dict:
+        """交给桥的配置：节流窗口补默认值，正版登录补缓存目录。"""
+        payload = dict(settings)
+        payload.setdefault("event_merge_ms", 2000)
+        payload.setdefault("event_urgent_ms", 1000)
+        if payload.get("auth") == "microsoft":
+            payload["profiles_folder"] = auth_directory()
+        return payload
+
+    def preflight(self, settings: dict) -> dict | None:
+        """正版登录的前置检查：没填账号或没登录过都不能起。"""
+        if settings.get("auth") != "microsoft":
+            return None
+        account = (settings.get("auth_account") or "").strip()
+        if not account:
+            return {"headline": "正版登录缺少账号名，在面板填「登录账号」后保存",
+                    "data": {"code": "auth_required"}}
+        if not has_cache(auth_directory()):
+            return {"headline": f"还没有正版登录，在面板点「登录」完成 {account} 的授权",
+                    "data": {"code": "auth_required"}}
+        return None
+
     def next_delay(self, rhythm: dict) -> float:
         """距下次唤醒秒数；`task_done` 事件到达会把它压到最短档。"""
         if rhythm.get("event_pending"):
@@ -229,8 +272,14 @@ class MinecraftAdapter(GameAdapter):
                            "text": "先脱离环境危险：岩浆里浇灭、水里浮上去",
                            "priority": 0, "ttl_s": 120})
         if health is not None and health <= 8:
-            wishes.append({"key": "heal", "kind": "survive",
-                           "text": "血不多了，先退开吃点东西、喝药或者躲起来",
+            close = [item for item in danger.get("hostiles") or []
+                     if (item.get("distance") or 0) <= 8]
+            if close:
+                text = (f"血不多了，{close[0].get('name') or '怪物'} 就在附近："
+                        "先跑开拉开距离，脱身了再吃东西喝药")
+            else:
+                text = "血不多了，找个背靠墙的地方站住，再吃东西、喝药"
+            wishes.append({"key": "heal", "kind": "survive", "text": text,
                            "priority": 1, "ttl_s": 180})
         elif food is not None and food <= 8:
             wishes.append({"key": "feed", "kind": "survive",
@@ -284,9 +333,16 @@ class MinecraftAdapter(GameAdapter):
                 wishes.append({"key": "breed", "kind": "farm",
                                "text": f"喂两只 {kind} 让它们繁殖（用 {food}）",
                                "priority": 10, "ttl_s": 600})
+        slots = len(rhythm.get("inventory") or [])
+        if slots >= _INVENTORY_FULL_AT:
+            wishes.append({"key": "stash", "kind": "idle",
+                           "text": f"背包快满了（{slots} 格在用）：找个箱子把不常用的存进去，"
+                                   "没有箱子就丢掉用不上的东西",
+                           "priority": 11, "ttl_s": 600})
         wishes.append({"key": "wander", "kind": "idle",
-                       "text": "四处走走，钓钓鱼、采采花，看看附近有什么",
-                       "priority": 11, "ttl_s": 300})
+                       "text": "四处走走：附近转遍了就用 explore 朝没去过的方向走一段，"
+                               "顺手钓鱼、采花、看看有什么",
+                       "priority": 12, "ttl_s": 300})
         wishes.sort(key=lambda item: item["priority"])
         return wishes
 
@@ -318,6 +374,8 @@ class MinecraftAdapter(GameAdapter):
             return int(farm.get("empty_farmland") or 0) == 0
         if key == "farm":
             return int(farm.get("farmland") or 0) > 0
+        if key == "stash":
+            return len(rhythm.get("inventory") or []) <= _INVENTORY_CLEAR_AT
         return False
 
     def self_start_prompt(self, rhythm: dict, wish) -> str:
@@ -364,18 +422,18 @@ class MinecraftAdapter(GameAdapter):
 
     def hear_filter(self, kind: str, payload: dict) -> str | None:
         """发言、靠近与受伤的去留：名单为空时全放行，非空时只认主人。"""
-        if kind not in ("chat", "player_near", "owner_hurt"):
+        if kind not in ("chat", "whisper", "player_near", "owner_hurt"):
             return kind
         owners = self.option("owner_names", []) or []
         names = [str(n).strip().lower() for n in owners if str(n).strip()]
         speaker = str(payload.get("from") or "").strip().lower()
         if not names:
             return kind
-        if kind != "chat":
-            return kind if speaker in names else None
-        if speaker in names or payload.get("addressed"):
-            return kind
-        return "chat overheard"
+        if kind == "chat":
+            if speaker in names or payload.get("addressed"):
+                return kind
+            return "chat overheard"
+        return kind if speaker in names else None
 
     def terminal(self, rhythm: dict) -> str | None:
         """返回非空即收场，字符串是原因。"""

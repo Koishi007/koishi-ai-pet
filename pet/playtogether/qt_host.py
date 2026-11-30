@@ -12,7 +12,7 @@ BASE_INTERVAL_S = 20.0
 DRAIN_INTERVAL_MS = 30
 
 
-class GameSessionHost:
+class PlaytogetherSessionHost:
     """持有会话并保证 `pump()` 只在主线程发生。"""
 
     def __init__(self, qt, session_factory, parent=None):
@@ -45,7 +45,7 @@ class GameSessionHost:
             try:
                 callable_()
             except Exception as e:
-                logger.warning(f"[GameHost] dispatched call failed: {e}")
+                logger.warning(f"[PlaytogetherHost] dispatched call failed: {e}")
 
     def _on_main(self) -> bool:
         """当前是否在主线程：`QTimer` 只能在主线程创建，否则永远不触发。"""

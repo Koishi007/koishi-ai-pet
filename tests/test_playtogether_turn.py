@@ -3,7 +3,7 @@
 from pet.brain.events import EventStore
 from pet.brain.llm_types import Completion, ToolCall
 from pet.playtogether.minecraft.core import MinecraftAdapter
-from pet.playtogether.turn import GameTurn, history_messages, playtogether_budget
+from pet.playtogether.turn import PlaytogetherTurn, history_messages, playtogether_budget
 
 
 class ScriptedGateway:
@@ -24,10 +24,10 @@ class ScriptedGateway:
         return reply.content or "", calls
 
 
-def turn(replies, **kwargs) -> tuple[GameTurn, ScriptedGateway]:
+def turn(replies, **kwargs) -> tuple[PlaytogetherTurn, ScriptedGateway]:
     gateway = ScriptedGateway(replies)
-    kwargs.setdefault("game_name", "minecraft")
-    return GameTurn(complete=gateway, **kwargs), gateway
+    kwargs.setdefault("playtogether_name", "minecraft")
+    return PlaytogetherTurn(complete=gateway, **kwargs), gateway
 
 
 class TestToolRounds:
@@ -164,3 +164,14 @@ class TestBudget:
 
     def test_history_is_empty_without_store(self):
         assert history_messages(None, "", None, 0.0) == []
+
+
+class TestSystemPromptPlumbing:
+    def test_adapter_guide_reaches_system_message(self):
+        adapter = MinecraftAdapter()
+        game, gateway = turn([Completion(content="Summary: 好\n")],
+                             guide=adapter.prompt_guide)
+        game([], None)
+        system = gateway.calls[0][0][0]
+        assert system["role"] == "system"
+        assert adapter.prompt_guide() in system["content"]

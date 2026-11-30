@@ -1,11 +1,12 @@
-"""Minecraft 子包：工具载体、start/stop 方法、终端命令与本游戏输入类型的登记。"""
+"""Minecraft 子包：工具载体、start/stop 方法、终端命令、输入类型与游戏条目登记。"""
 
 import logging
 
-from pet.playtogether.catalog import register_playtogether
+from pet.playtogether.playtogether_catalog import register_playtogether
 from pet.playtogether.launcher import start_playtogether, stop_playtogether
 from pet.playtogether.input_types import Delivery, register as register_type
-from pet.playtogether.minecraft import places
+from pet.playtogether.minecraft.core import MinecraftAdapter
+from pet.playtogether.minecraft.tools import OUTPUT_SCHEMA
 from pet.tools.output import ToolOutputDefinition
 from pet.tools.registry import TOOL_REGISTRY
 
@@ -48,25 +49,28 @@ _PLAYTOGETHER_EVENT_TYPES = (
     ("bridge_error", Delivery.NOTICE, False, False),
     # 不死图腾被消耗：血刚见过底，模型要立刻知道
     ("totem_pop", Delivery.STEER, True, False),
+    # 私聊：单聊只发给一个人，与公共聊天同样打断当前动作
+    ("whisper", Delivery.STEER, True, True),
+    # 玩家进出：进服那一刻的名单同步由桥侧过滤，这里只接真实进出
+    ("player_joined", Delivery.AMBIENT, False, False),
+    ("player_left", Delivery.AMBIENT, False, False),
+    # 天气：下雨与打雷各报一次
+    ("weather", Delivery.AMBIENT, False, False),
+    # 被传送：坐标突变，之前记的路与目标都作废
+    ("teleport", Delivery.STEER, True, False),
+    # 耐久见底：再挖几下工具就没
+    ("durability", Delivery.NOTICE, False, False),
+    # 天黑预告：比昼夜切换早约一分钟，留出收尾与回庇护所的时间
+    ("dusk", Delivery.AMBIENT, False, False),
 )
 
-_COMMAND_SCHEMA = {
-    "type": "object",
-    "required": ["headline"],
-    "properties": {
-        "headline": {"type": "string", "x-role": "headline"},
-        "body": {"type": "string", "x-role": "body"},
-        "data": {"type": "object", "x-role": "data"},
-    },
-}
-
-
 def register(registry=None) -> None:
-    """登记工具载体、命令、输入类型与托盘菜单项。重复调用无副作用。"""
+    """登记工具载体、命令、输入类型与本游戏条目。重复调用无副作用。"""
     registry = registry or TOOL_REGISTRY
     _register_types()
     register_playtogether(PLAYTOGETHER_ID, "Minecraft", panel_factory=_make_panel,
-                  node_packages=NODE_PACKAGES, python_modules=PYTHON_MODULES)
+                          adapter_factory=MinecraftAdapter,
+                          node_packages=NODE_PACKAGES, python_modules=PYTHON_MODULES)
     if registry.get_tool(TOOL_NAME) is not None:
         return
     _register_tool(registry)
@@ -95,15 +99,13 @@ def _register_tool(registry) -> None:
         "Minecraft 一起玩：连上服务器后由游戏会话驱动，不按单次调用使用",
         group=TOOL_NAME, meta=True, side_effect=True, serial=True)
 
-    output = ToolOutputDefinition(schema=_COMMAND_SCHEMA)
+    output = ToolOutputDefinition(schema=OUTPUT_SCHEMA)
     registry.add_method(
         TOOL_NAME, "start", "开始会话：检查开关后拉起控制桥",
         handler=_start, output=output, timeout=45.0)
     registry.add_method(
         TOOL_NAME, "stop", "结束会话：投递 end 控制条目",
         handler=_stop, output=output, timeout=15.0)
-
-    _register_places(registry, output)
 
     registry.add_command(
         TOOL_NAME, name="minecraft",
@@ -112,33 +114,6 @@ def _register_tool(registry) -> None:
         words=("start", "stop"),
         flags=(),
         examples=(":minecraft start", ":minecraft stop"))
-
-
-def _register_places(registry, output) -> None:
-    """坐标记忆：不依赖桥，直接用工具调用，会话结束后仍然保留。"""
-    coord_args = {
-        "x": {"type": "float", "required": False, "desc": "不传就用当前所站位置"},
-        "y": {"type": "float", "required": False, "desc": "不传就用当前所站位置"},
-        "z": {"type": "float", "required": False, "desc": "不传就用当前所站位置"},
-    }
-    registry.add_method(
-        TOOL_NAME, "remember_place",
-        "记住一个地点：家、矿洞入口、村庄。不传坐标就记当前所站位置，同名覆盖",
-        handler=places.remember_place,
-        args={"name": {"type": "str", "required": True, "desc": "地点名字"},
-              "note": {"type": "str", "required": False, "desc": "备注，比如「有床和箱子」"},
-              **coord_args},
-        output=output, timeout=5.0)
-    registry.add_method(
-        TOOL_NAME, "list_places", "列出记过的地点；给 name 就只查这一个",
-        handler=places.list_places,
-        args={"name": {"type": "str", "required": False, "desc": "只查这个地点"}},
-        output=output, timeout=5.0)
-    registry.add_method(
-        TOOL_NAME, "forget_place", "忘掉一个记过的地点",
-        handler=places.forget_place,
-        args={"name": {"type": "str", "required": True, "desc": "要忘掉的地点名字"}},
-        output=output, timeout=5.0)
 
 
 def _resolve(arg: str):

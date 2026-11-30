@@ -1,9 +1,9 @@
 """游戏适配契约：一款游戏的观察、节奏、收场与配额都在这里，通用运行时不认识具体游戏。"""
 
-class GameAdapter:
-    """一款游戏的适配器；`game_id` 同时是工具分组名，配置与客户端经 `connect()` 注入。"""
+class PlaytogetherAdapter:
+    """一款游戏的适配器；`playtogether_id` 同时是工具分组名，配置与客户端经 `connect()` 注入。"""
 
-    game_id = ""
+    playtogether_id = ""
     tool_group = ""
 
     def __init__(self):
@@ -22,6 +22,12 @@ class GameAdapter:
         """释放桥客户端；会话结束调用。"""
         self.client = None
 
+    def attach_tools(self, client) -> None:
+        """会话开始：把本局要暴露的入口登记成工具方法；`client` 是已握手的桥客户端。"""
+
+    def detach_tools(self) -> None:
+        """会话结束：移除 `attach_tools` 登记的方法；静态方法不受影响。"""
+
     def option(self, key: str, default):
         """读该游戏的私有配置项。"""
         value = self.settings.get(key)
@@ -35,6 +41,18 @@ class GameAdapter:
     def scene_text(self, observation: dict) -> str:
         """实时场面注入文本，供 user 段使用。"""
         return ""
+
+    def prompt_guide(self) -> str:
+        """本游戏的系统提示块；注入位置紧跟人格段，逐轮不变的空串表示没有。"""
+        return ""
+
+    def bridge_settings(self, settings: dict) -> dict:
+        """交给桥的配置：需要补的绝对路径与派生键由游戏自己填。"""
+        return dict(settings)
+
+    def preflight(self, settings: dict) -> dict | None:
+        """起桥前的前置检查；可启动返回 None，否则返回 {headline, data} 交给界面。"""
+        return None
 
     def hear_filter(self, kind: str, payload: dict) -> str | None:
         """游戏内他人发言的去留：返回新的类型名，返回 None 丢弃。"""

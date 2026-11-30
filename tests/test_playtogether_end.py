@@ -5,7 +5,7 @@ from pet.brain.llm_types import Completion
 from pet.playtogether.session_window import (
     ACTIVE_KEY, PARENT_KEY, SKIP_UNDER_S, SessionFinisher, flatten_events, summary_messages,
 )
-from pet.playtogether.session import GameSession
+from pet.playtogether.session import PlaytogetherSession
 
 
 class FakeGateway:
@@ -43,14 +43,14 @@ def setup(tmp_path, content=None, raises=None, skip_under_s=SKIP_UNDER_S):
 
     from pet.playtogether.session_window import enter_session
 
-    game_id = enter_session(store)
-    finisher.mark_started(game_id)
-    return store, desktop_id, game_id, gateway, clock, background, finisher
+    playtogether_id = enter_session(store)
+    finisher.mark_started(playtogether_id)
+    return store, desktop_id, playtogether_id, gateway, clock, background, finisher
 
 
 class TestSummaryWriteback:
     def test_long_session_writes_summary_to_desktop(self, tmp_path):
-        store, desktop_id, game_id, gateway, clock, background, finisher = setup(tmp_path)
+        store, desktop_id, playtogether_id, gateway, clock, background, finisher = setup(tmp_path)
         store.append("user_msg", {"text": "去挖点矿"})
         store.append("assistant_turn", {"v": 1, "summary": "去挖矿"})
         clock.now += SKIP_UNDER_S + 1
@@ -148,7 +148,7 @@ class TestFlatten:
 class TestSessionEndIntegration:
     def test_end_invokes_finisher_once(self, tmp_path):
         reasons = []
-        session = GameSession(finish=lambda reason: reasons.append(reason))
+        session = PlaytogetherSession(finish=lambda reason: reasons.append(reason))
         session.start()
         session.push("end", "")
         session.pump()

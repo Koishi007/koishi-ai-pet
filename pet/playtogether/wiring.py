@@ -7,11 +7,10 @@ import time
 from pet.brain.budget import output_budget
 from pet.brain.parsing import ordered_tool_calls, parse_stream_chunks
 from pet.config import config
-from pet.playtogether import get_game_host, init_game_session, set_game_host
+from pet.playtogether import get_playtogether_host, init_playtogether_session, set_playtogether_host
+from pet.playtogether.playtogether_catalog import find_playtogether, load_playtogethers
 from pet.playtogether.session_window import SessionFinisher, enter_session, leave_session
-from pet.playtogether.minecraft import register as register_minecraft
-from pet.playtogether.minecraft.core import MinecraftAdapter
-from pet.playtogether.turn import GameTurn, history_messages
+from pet.playtogether.turn import PlaytogetherTurn, history_messages
 from pet.tools.registry import TOOL_REGISTRY
 
 logger = logging.getLogger(__name__)
@@ -41,33 +40,31 @@ class PlaytogetherWiring:
 
     def __init__(self, agent):
         self._agent = agent
-        self._game_session_id = ""
+        self._playtogether_session_id = ""
         self._finisher = None
-        self._adapter = MinecraftAdapter()
+        self._adapter = None
 
-    @property
-    def adapter(self):
-        """当前游戏的适配器；会话与启动流程都经它取游戏语义。"""
-        return self._adapter
+    def use_adapter(self, adapter) -> None:
+        """会话开始前确定当前游戏的适配器；会话与单轮计算都经它取游戏语义。"""
+        self._adapter = adapter
 
     def install(self, host) -> None:
-        """把依赖注入会话，并注册工具、命令与游戏输入类型。"""
-        register_minecraft()
-        # 宿主自己造的会话必须登记为单例，`get_game_session()` 取到的才是接好依赖的这个
-        init_game_session(host.session)
+        """把依赖注入会话，并登记游戏、工具与命令。"""
+        load_playtogethers()
+        # 宿主自己造的会话必须登记为单例，`get_playtogether_session()` 取到的才是接好依赖的这个
+        init_playtogether_session(host.session)
         host.session.bind(
             speak=self._speak,
             show_emotion=self._show_emotion,
             finish=self._finish,
-            turn=self._turn(),
+            turn=self._turn_for_call,
             record_turn=self._record_turn,
             record_note=self._record_note,
-            adapter=self._adapter,
             run_in_background=self._run_in_background,
             memory_sink=lambda line: self._run_in_background(
                 lambda: self._save_memory(line)),
         )
-        set_game_host(host)
+        set_playtogether_host(host)
 
     def begin(self) -> dict:
         """起会话前切到游戏会话窗口，并记下摘要起点。"""
@@ -75,26 +72,26 @@ class PlaytogetherWiring:
         if store is None or not store.available:
             return {"headline": "事件日志不可用，无法开始一起玩",
                     "data": {"code": "store_unavailable"}}
-        if self._game_session_id:
+        if self._playtogether_session_id:
             return {"headline": "已经在一起玩，先结束当前会话",
                     "data": {"code": "already_active"}}
-        self._game_session_id = enter_session(store)
-        game_session_id = self._game_session_id
-        return {"headline": "", "data": {"session_id": game_session_id}}
+        self._playtogether_session_id = enter_session(store)
+        playtogether_session_id = self._playtogether_session_id
+        return {"headline": "", "data": {"session_id": playtogether_session_id}}
 
     def mark_started(self) -> None:
         """桥就绪后记下摘要起点。"""
-        if not self._game_session_id:
+        if not self._playtogether_session_id:
             return
         self._finisher = SessionFinisher(
             store=self._agent.behavior.events, gateway=self._gateway(),
             run_in_background=self._run_in_background)
-        self._finisher.mark_started(self._game_session_id)
+        self._finisher.mark_started(self._playtogether_session_id)
 
     def finish_now(self, reason: str) -> None:
         """启动失败：切回桌面会话，不写摘要。"""
         self._finisher = None
-        self._game_session_id = ""
+        self._playtogether_session_id = ""
         store = self._agent.behavior.events
         if store is None or not store.available:
             return
@@ -103,11 +100,18 @@ class PlaytogetherWiring:
         except Exception as e:
             logger.warning(f"[playtogether] leave session failed ({reason}): {e}")
 
-    def _turn(self) -> GameTurn:
-        """一轮的完整计算；工具声明按当前游戏的工具分组取。"""
-        return GameTurn(
+    def _turn_for_call(self, entries, note, skip=()):
+        """按当前适配器现做一轮计算；适配器在会话开始时才确定。"""
+        return self._turn()(entries, note, skip)
+
+    def _turn(self) -> PlaytogetherTurn:
+        """一轮的完整计算；工具声明与游戏名按当前游戏的适配器取。"""
+        adapter = self._adapter
+        entry = find_playtogether(adapter.playtogether_id)
+        return PlaytogetherTurn(
             complete=self._call_llm,
-            game_name=self._adapter.game_id or "游戏",
+            playtogether_name=entry.label if entry is not None else adapter.playtogether_id,
+            guide=adapter.prompt_guide,
             tools=self._tools,
             observe=self._observe_scene,
             history=self._history,
@@ -119,7 +123,7 @@ class PlaytogetherWiring:
 
     def _narrate(self, output) -> None:
         """工具轮次的中间台词，经会话回主线程播报。"""
-        host = get_game_host()
+        host = get_playtogether_host()
         if host is not None:
             host.session.narrate(output)
 
@@ -162,7 +166,7 @@ class PlaytogetherWiring:
     def _history(self, skip: tuple = ()) -> list:
         """本会话的历史消息；从事件日志投影，会话切换即换窗口。"""
         return history_messages(
-            self._agent.behavior.events, self._game_session_id,
+            self._agent.behavior.events, self._playtogether_session_id,
             self._adapter, time.time(), skip)
 
     def _observe_scene(self) -> str:
@@ -186,10 +190,10 @@ class PlaytogetherWiring:
     def _finish(self, reason: str) -> None:
         """会话结束：切回桌面会话并在后台补摘要。"""
         finisher, self._finisher = self._finisher, None
-        game_session_id, self._game_session_id = self._game_session_id, ""
+        playtogether_session_id, self._playtogether_session_id = self._playtogether_session_id, ""
         if finisher is None:
             # 没有摘要器时也要切回桌面会话
-            if game_session_id:
+            if playtogether_session_id:
                 self.finish_now(reason)
             return
         try:

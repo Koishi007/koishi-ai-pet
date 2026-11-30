@@ -3,8 +3,8 @@
 from pet.brain.events import EventStore
 from pet.brain.output import EMOTIONS, EMOTION_NAMES
 from pet.brain.projection import Budget, Profile, project
-from pet.playtogether.output import GameSessionOutput, parse
-from pet.playtogether.prompts import build_system_prompt
+from pet.playtogether.playtogether_output import PlaytogetherSessionOutput, parse
+from pet.playtogether.playtogether_prompts import build_system_prompt
 
 
 class TestParse:
@@ -15,7 +15,7 @@ class TestParse:
             "Emotion: happy\n"
             "Goal: 采满 64 个原木\n"
         )
-        assert isinstance(out, GameSessionOutput)
+        assert isinstance(out, PlaytogetherSessionOutput)
         assert out.summary == "去挖点木头"
         assert out.speech == "我先把这片树砍了"
         assert out.emotion == "happy"
@@ -101,10 +101,13 @@ class TestSystemPrompt:
         text = build_system_prompt("Minecraft")
         assert "生活在电脑桌面上" not in text
 
-    def test_tool_use_is_the_only_way_to_act(self):
-        text = build_system_prompt("Minecraft")
-        assert "调用对应的动作工具" in text
-        assert "不会让身体动一下" in text
+    def test_game_guide_lands_after_personality(self):
+        text = build_system_prompt("Minecraft", "GAME-GUIDE-MARK")
+        assert "GAME-GUIDE-MARK" in text
+        assert text.index("GAME-GUIDE-MARK") < text.index("[表达底线]")
+
+    def test_no_guide_leaves_no_empty_block(self):
+        assert build_system_prompt("Minecraft", "") == build_system_prompt("Minecraft")
 
     def test_prompt_is_stable_across_calls(self):
         assert build_system_prompt("Minecraft") == build_system_prompt("Minecraft")

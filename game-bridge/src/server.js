@@ -104,6 +104,7 @@ class BridgeServer {
     const onReady = () => this._broadcast(protocol.event('ready', {
       game: this.game,
       ops: this._impl ? this._impl.ops() : [],
+      catalog: this._impl && this._impl.catalog ? this._impl.catalog() : [],
     }));
     const onFailed = (headline) => this._broadcast(protocol.event('ready_failed', {
       headline: headline || '连接失败',

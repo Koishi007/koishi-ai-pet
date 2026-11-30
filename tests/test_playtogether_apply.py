@@ -1,7 +1,7 @@
 """输出落地：台词与表情经注入通道播出，会话结束后迟到的台词被拦下。"""
 
-from pet.playtogether.output import parse
-from pet.playtogether.session import GameSession
+from pet.playtogether.playtogether_output import parse
+from pet.playtogether.session import PlaytogetherSession
 
 
 class Recorder:
@@ -18,7 +18,7 @@ class Recorder:
 
 def make(**kwargs):
     rec = Recorder()
-    session = GameSession(speak=rec.speak, show_emotion=rec.show_emotion, **kwargs)
+    session = PlaytogetherSession(speak=rec.speak, show_emotion=rec.show_emotion, **kwargs)
     session.start()
     return session, rec
 

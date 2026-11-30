@@ -4,8 +4,8 @@ import ast
 import threading
 from pathlib import Path
 
-from pet.playtogether.qt_host import GameSessionHost
-from pet.playtogether.session import GameSession
+from pet.playtogether.qt_host import PlaytogetherSessionHost
+from pet.playtogether.session import PlaytogetherSession
 
 
 class _FakeTimer:
@@ -73,7 +73,7 @@ class RecordingQt:
 
 def make_host():
     qt = RecordingQt()
-    host = GameSessionHost(qt=qt, session_factory=GameSession)
+    host = PlaytogetherSessionHost(qt=qt, session_factory=PlaytogetherSession)
     return host, qt
 
 

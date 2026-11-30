@@ -1,0 +1,229 @@
+'use strict';
+
+/** 农业类 op：开垦、播种、收割、催熟与繁殖。 */
+
+const Vec3 = require('vec3');
+const {
+  vecOf, requireBot, itemByName, findNearestBlock, findPlayerEntity, isEdible, waitFor,
+  waitForGoal, unknownBlock, haltPath, swingAt, physicsStalled,
+} = require('../util');
+const perception = require('../perception');
+const { surveyOf } = perception;
+const recipes = require('../recipes');
+const { checkCommand, looksFailed } = require('../commands');
+const {
+  waitReplies, placeAt, blocksSelf, hasSupport, cropAge, bestBlock, waitForClear,
+  waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear,
+  MATURE_AGE, CROP_NAMES, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE,
+  GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,
+} = require('../actions');
+const { Op } = require('../../../runtime/op');
+
+class TillOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    const hoe = bot.inventory.items().find((item) => HOE.test(item.name));
+    if (!hoe) throw new Error('背包里没有锄头，先合一把');
+    const candidates = [];
+    for (const block of bot.findBlocks({
+      matching: (candidate) => candidate && (candidate.name === 'grass_block' || candidate.name === 'dirt'),
+      maxDistance: 4,
+      count: 6,
+    }) || []) {
+      const soil = bot.blockAt(block);
+      if (!soil) continue;
+      const above = bot.blockAt(soil.position.offset(0, 1, 0));
+      // 上方是作物或别的方块就锄不动，换下一块
+      if (!above || above.name !== 'air') continue;
+      candidates.push(soil);
+    }
+    if (!candidates.length) throw new Error('4 格内没有上方空着的草方块或土');
+    await bot.equip(hoe, 'hand');
+    for (const soil of candidates.slice(0, 3)) {
+      await bot.lookAt(soil.position.offset(0.5, 0.5, 0.5), true);
+      await bot.activateBlock(soil);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const after = bot.blockAt(soil.position);
+      if (after && after.name === 'farmland') {
+        return { ok: true, data: {
+          headline: `开垦了 (${soil.position.x}, ${soil.position.y}, ${soil.position.z})`,
+        } };
+      }
+    }
+    const last = bot.blockAt(candidates[0].position);
+    throw new Error(`锄了 ${Math.min(3, candidates.length)} 块地都没变成耕地，`
+      + `最后一块是 ${last ? last.name : '未知'}：确认手里拿着锄头`);
+  }
+}
+
+class PlantOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    const name = String(this.args.item);
+    const seeds = itemByName(bot, name);
+    if (!seeds) throw new Error(`背包里没有 ${name}`);
+    const farmlands = bot.findBlocks({
+      matching: (block) => block && block.name === 'farmland',
+      maxDistance: 4,
+      count: 6,
+    }) || [];
+    const free = farmlands.map((position) => bot.blockAt(position))
+      .filter((block) => block && (bot.blockAt(block.position.offset(0, 1, 0)) || {}).name === 'air');
+    if (!free.length) throw new Error('4 格内没有空着的耕地，先锄地或收掉作物');
+    await bot.equip(seeds, 'hand');
+    for (const soil of free.slice(0, 3)) {
+      await bot.lookAt(soil.position.offset(0.5, 0.5, 0.5), true);
+      await bot.activateBlock(soil);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const grown = bot.blockAt(soil.position.offset(0, 1, 0));
+      if (grown && grown.name !== 'air') {
+        return { ok: true, data: {
+          headline: `在 (${soil.position.x}, ${soil.position.y}, ${soil.position.z}) 种下 ${name}，`
+            + `上面现在是 ${grown.name}`,
+        } };
+      }
+    }
+    throw new Error(`试了 ${Math.min(3, free.length)} 块耕地都没种上 ${name}`);
+  }
+}
+
+class HarvestOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    const wanted = this.args.crop ? [String(this.args.crop)] : CROP_NAMES;
+    const distance = Number(this.args.maxDistance || 16);
+    const mature = [];
+    for (const name of wanted) {
+      const maxAge = MATURE_AGE[name];
+      if (maxAge === undefined) continue;
+      const positions = bot.findBlocks({
+        matching: (block) => block && block.name === name,
+        maxDistance: distance,
+        count: 16,
+      }) || [];
+      for (const position of positions) {
+        const block = bot.blockAt(position);
+        if (!block) continue;
+        const age = cropAge(block);
+        if (Number.isFinite(age) && age >= maxAge - 1) mature.push(block);
+      }
+    }
+    if (!mature.length) throw new Error(`${distance} 格内没有成熟的作物`);
+    let done = 0;
+    for (const target of mature) {
+      if (this.cancelled) throw new Error('已取消');
+      const live = bot.blockAt(target.position);
+      if (!live || live.name !== target.name) continue;
+      try {
+        if (bot.entity.position.distanceTo(live.position) > 4) {
+          bot.pathfinder.setGoal(goalsNear(live.position.x, live.position.y, live.position.z, 2));
+          await waitForGoal(bot, 12000);
+        }
+        await bot.dig(live);
+        done += 1;
+      } catch (error) { /* 单个作物够不着不算整次失败 */ }
+    }
+    if (!done) throw new Error(`找到 ${mature.length} 株成熟作物，一株也没收下来`);
+    return { ok: true, data: { headline: `收了 ${done} 株作物` } };
+  }
+}
+
+class BonemealOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    if (!itemByName(bot, 'bone_meal')) throw new Error('背包里没有 bone_meal');
+    const budget = Math.min(MAX_BONEMEAL, Math.max(1, Number(this.args.count || 3)));
+    const radius = 8;
+    const targets = [];
+    for (const name of CROP_NAMES) {
+      const positions = bot.findBlocks({
+        matching: (block) => block && block.name === name,
+        maxDistance: radius,
+        count: 16,
+      }) || [];
+      for (const position of positions) {
+        const block = bot.blockAt(position);
+        const age = cropAge(block);
+        if (!block || !Number.isFinite(age) || age >= MATURE_AGE[name]) continue;
+        targets.push({
+          position,
+          name,
+          before: age,
+          maxAge: MATURE_AGE[name],
+          distance: bot.entity.position.distanceTo(position),
+        });
+      }
+    }
+    if (!targets.length) throw new Error(`${radius} 格内没有没熟的作物`);
+    targets.sort((left, right) => left.distance - right.distance);
+    let used = 0;
+    let index = 0;
+    while (used < budget && index < targets.length) {
+      if (this.cancelled) break;
+      const powder = itemByName(bot, 'bone_meal');
+      if (!powder) break;
+      const target = targets[index];
+      const live = bot.blockAt(target.position);
+      if (!live || live.name !== target.name) { index += 1; continue; }
+      const age = cropAge(live);
+      if (!Number.isFinite(age) || age >= target.maxAge) { index += 1; continue; }
+      if (bot.entity.position.distanceTo(live.position) > 4.5) {
+        bot.pathfinder.setGoal(
+          goalsNear(live.position.x, live.position.y, live.position.z, 2));
+        await waitForGoal(bot, 10000);
+        if (this.cancelled) break;
+      }
+      await bot.equip(powder, 'hand');
+      await bot.lookAt(live.position.offset(0.5, 0.5, 0.5), true);
+      await bot.activateBlock(live);
+      used += 1;
+      await pause(250);
+    }
+    if (!used) throw new Error('一个骨粉也没撒出去');
+    const grown = [];
+    for (const target of targets) {
+      const after = cropAge(bot.blockAt(target.position));
+      if (!Number.isFinite(after) || after <= target.before) continue;
+      grown.push(`${target.name} ${target.before}→${after}`);
+    }
+    if (!grown.length) {
+      throw new Error(`撒了 ${used} 个骨粉，作物没有生长：确认背包里是 bone_meal`);
+    }
+    const detail = grown.slice(0, 4).join('、');
+    return { ok: true, data: {
+      headline: `撒了 ${used} 个骨粉，${grown.length} 株生长：${detail}`,
+      used, grown: grown.length,
+    } };
+  }
+}
+
+class BreedOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    const kind = String(this.args.animal || 'cow');
+    const foodName = String(this.args.item || ANIMAL_FOOD[kind] || 'wheat');
+    const food = itemByName(bot, foodName);
+    if (!food) throw new Error(`背包里没有 ${foodName}`);
+    const targets = Object.values(bot.entities)
+      .filter((entity) => entity && entity.name === kind && entity.position
+        && bot.entity.position.distanceTo(entity.position) <= 8)
+      .sort((left, right) => bot.entity.position.distanceTo(left.position)
+        - bot.entity.position.distanceTo(right.position))
+      .slice(0, 2);
+    if (targets.length < 2) throw new Error(`8 格内不到两只 ${kind}`);
+    await bot.equip(food, 'hand');
+    for (const target of targets) {
+      await bot.lookAt(target.position.offset(0, target.height || 1, 0), true);
+      await bot.activateEntity(target);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    return { ok: true, data: { headline: `喂了 ${targets.length} 只 ${kind}，等它们生小只` } };
+  }
+}
+
+module.exports = { TillOp, PlantOp, HarvestOp, BonemealOp, BreedOp };

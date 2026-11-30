@@ -4,8 +4,8 @@ import logging
 
 import pytest
 
-from pet.playtogether.output import GameSessionOutput
-from pet.playtogether.session import GameSession, Hold
+from pet.playtogether.playtogether_output import PlaytogetherSessionOutput
+from pet.playtogether.session import PlaytogetherSession, Hold
 from pet.playtogether.input_types import Delivery, register
 
 
@@ -52,14 +52,14 @@ class Harness:
         self.turns: list = []
         self.skips: list = []
         kwargs.setdefault("turn", self.record_turn)
-        self.session = GameSession(
+        self.session = PlaytogetherSession(
             dispatch=self.dispatch, schedule=self.schedule, now=self.clock, **kwargs)
         self.session.start()
 
     def record_turn(self, entries, note, skip=()):
         self.turns.append(list(entries))
         self.skips.append(skip)
-        return GameSessionOutput(summary="ok")
+        return PlaytogetherSessionOutput(summary="ok")
 
     def dispatch(self, callable_):
         callable_()
@@ -246,7 +246,7 @@ class TestHold:
             caplog.clear()
             for _ in range(5):
                 h.session.pump()
-        assert [r for r in caplog.records if "GameSession" in r.name] == []
+        assert [r for r in caplog.records if "PlaytogetherSession" in r.name] == []
 
 
 class TestPumpReentry:
@@ -298,7 +298,7 @@ class TestFailureAndStaleCallbacks:
         h.session.pump()
         spoken = []
         h.session._speak = spoken.append
-        h.session._finish_turn(9999, GameSessionOutput(speech="迟到的台词"))
+        h.session._finish_turn(9999, PlaytogetherSessionOutput(speech="迟到的台词"))
         assert spoken == []
 
     def test_failed_callback_for_stale_run_ignored(self):
@@ -323,26 +323,6 @@ class TestSnapshot:
         h.session.push("query", "过来")
         h.session.pump()
         assert h.session.snapshot()["busy"] is True
-
-
-class TestCurrentPosition:
-    def test_reads_state_through_client(self):
-        h = harness()
-
-        class Client:
-            def call(self, op, args=None, timeout_s=None):
-                assert op == "state"
-                return {"position": {"x": 1, "y": 64, "z": 2}}
-
-        class Adapter:
-            client = Client()
-
-        h.session._adapter = Adapter()
-        assert h.session.current_position() == {"x": 1, "y": 64, "z": 2}
-
-    def test_without_client_returns_none(self):
-        h = harness()
-        assert h.session.current_position() is None
 
 
 class TestPersistence:

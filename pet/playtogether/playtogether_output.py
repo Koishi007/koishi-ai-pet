@@ -1,4 +1,4 @@
-"""游戏会话的输出规范：`GameSessionOutput` 与行标签解析。字段集不含 `Action`/`Mood`/`Vitals`。"""
+"""游戏会话的输出规范：`PlaytogetherSessionOutput` 与行标签解析。字段集不含 `Action`/`Mood`/`Vitals`。"""
 
 import re
 from dataclasses import dataclass, field
@@ -28,7 +28,7 @@ _SILENCE_MARKERS = ("none", "null", "无")
 
 
 @dataclass
-class GameSessionOutput:
+class PlaytogetherSessionOutput:
     """一次游戏会话决策的输出；`goal` 落库前拼进 `summary`，`memory` 交给记忆库。"""
     summary: str = ""
     speech: Optional[str] = None
@@ -67,9 +67,9 @@ def _clean(raw: str) -> Optional[str]:
     return text
 
 
-def parse(content: str) -> GameSessionOutput:
+def parse(content: str) -> PlaytogetherSessionOutput:
     """解析一段模型响应；未知标签与未标注的正文都不进输出。"""
-    output = GameSessionOutput(raw=content)
+    output = PlaytogetherSessionOutput(raw=content)
     current: Optional[str] = None
     acc: dict[str, list[str]] = {name: [] for name in _TAGS}
 

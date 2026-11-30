@@ -1,0 +1,244 @@
+'use strict';
+
+/** 查询与轻交互类 op：类内自实现，生命周期在基类。 */
+
+const Vec3 = require('vec3');
+const {
+  vecOf, requireBot, itemByName, findNearestBlock, findPlayerEntity, isEdible, waitFor,
+  waitForGoal, unknownBlock, haltPath, swingAt, physicsStalled,
+} = require('../util');
+const perception = require('../perception');
+const { surveyOf } = perception;
+const recipes = require('../recipes');
+const { checkCommand, looksFailed } = require('../commands');
+const {
+  waitReplies, placeAt, blocksSelf, hasSupport, cropAge, bestBlock, waitForClear,
+  waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear,
+  MATURE_AGE, CROP_NAMES, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE,
+  GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,
+} = require('../actions');
+const { Op } = require('../../../runtime/op');
+
+class StateOp extends Op {
+  async execute() {
+  
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    const result = perception.observe(this.ctx);
+    const tasks = this.ctx.tasks.snapshot();
+    result.data.task = tasks.op ? { op: tasks.op, state: tasks.state, queued: tasks.queued } : null;
+    result.data.event_pending = tasks.queued > 0;
+    return result;
+  }
+}
+
+class TaskOp extends Op {
+  async execute() {
+  
+    const snap = this.ctx.tasks.snapshot();
+    return { ok: true, data: {
+      headline: snap.op ? `${snap.op} ${snap.state}` : '当前没有进行中的动作',
+      task: snap.op ? { op: snap.op, state: snap.state } : null,
+      queued: snap.queued,
+    } };
+  }
+}
+
+class ScriptStatusOp extends Op {
+  async execute() {
+  
+    const snap = this.ctx.tasks.snapshot();
+    const script = this.ctx.script || null;
+    const queued = snap.queued;
+    if (!script) {
+      return { ok: true, data: { headline: '还没跑过脚本', script: null, steps: [] } };
+    }
+    const steps = script.steps.map((op) => op.describe());
+    const seconds = Math.round(script.elapsedMs / 100) / 10;
+    const state = script.status === 'running'
+      ? `运行中，已跑 ${seconds} 秒`
+      : script.status === 'done'
+        ? `已完成，用时 ${seconds} 秒`
+        : script.status === 'cancelled'
+          ? `已取消，用时 ${seconds} 秒`
+          : `失败：${script.error}`;
+    const last = steps.length ? `；最近一步 ${steps[steps.length - 1]}` : '';
+    const rest = queued ? `，另有 ${queued} 个排队` : '';
+    return { ok: true, data: {
+      headline: `脚本${state}，已调用 ${steps.length} 个 op${last}${rest}`,
+      script: { state: script.status, elapsed_ms: script.elapsedMs, steps: steps.length },
+      steps,
+      queued,
+    } };
+  }
+}
+
+class PlayersOp extends Op {
+  async execute() {
+  
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    const names = Object.keys(this.ctx.bot.players || {});
+    return { ok: true, data: {
+      headline: `在线 ${names.length} 人：${names.join('、')}`,
+      players: names,
+    } };
+  }
+}
+
+class LookOp extends Op {
+  async execute() {
+  
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    await this.ctx.bot.look(Number(this.args.yaw) || 0, Number(this.args.pitch) || 0, true);
+    return { ok: true, data: { headline: '已转向' } };
+  }
+}
+
+class ScoreboardOp extends Op {
+  async execute() {
+  
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    const bot = this.ctx.bot;
+    const boards = bot.scoreboards ? Object.values(bot.scoreboards) : [];
+    const rows = [];
+    for (const board of boards) {
+      for (const item of Object.values(board.items || {})) {
+        rows.push({ board: board.name || '', name: item.name || '', value: item.value });
+      }
+    }
+    const sidebar = bot.scoreboard
+      ? Object.values(bot.scoreboard.items || {}).map((item) => ({
+        name: item.name || '', value: item.value }))
+      : [];
+    return { ok: true, data: {
+      headline: sidebar.length || rows.length
+        ? `计分板 ${sidebar.length + rows.length} 行` : '当前没有计分板',
+      sidebar,
+      rows: rows.slice(0, 20),
+    } };
+  }
+}
+
+class ReadSignOp extends Op {
+  async execute() {
+  
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    const position = new Vec3(Number(this.args.x), Number(this.args.y), Number(this.args.z));
+    const block = this.ctx.bot.blockAt(position);
+    if (!block) return { ok: false, code: 'no_block', reason: '该坐标没有方块' };
+    if (!block.name || !block.name.includes('sign')) {
+      return { ok: false, code: 'not_sign', reason: `这里是 ${block.name}` };
+    }
+    const sign = this.ctx.bot.blockAt(position, false);
+    const text = sign && sign.signText
+      ? sign.signText.map((line) => (line ? line.toString() : '')).filter(Boolean)
+      : [];
+    return { ok: true, data: {
+      headline: text.length ? `牌上写着：${text.join(' / ')}` : '牌上是空的',
+      lines: text,
+    } };
+  }
+}
+
+class FindBlockOp extends Op {
+  async execute() {
+  
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    const bad = unknownBlock(this.ctx.bot, String(this.args.name));
+    if (bad) return { ok: false, code: 'unknown_block', reason: bad };
+    const distance = Number(this.args.maxDistance || 32);
+    const block = this.ctx.bot.findBlock({
+      matching: (candidate) => candidate && candidate.name === this.args.name,
+      maxDistance: distance,
+    });
+    if (!block) {
+      return { ok: true, data: {
+        headline: `${distance} 格内没找到 ${this.args.name}`,
+        found: false,
+      } };
+    }
+    return { ok: true, data: {
+      headline: `最近的 ${this.args.name} 在 ${vecOf({ position: block.position }).x}, `
+        + `${Math.round(block.position.y)}, ${Math.round(block.position.z)}`,
+      found: true,
+      position: vecOf({ position: block.position }),
+    } };
+  }
+}
+
+class SurveyOp extends Op {
+  async execute() {
+  
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    const shape = surveyOf(this.ctx.bot, Number(this.args.radius || 48), Number(this.args.step || 4));
+    if (!shape) return { ok: false, code: 'not_ready', reason: '状态还没就绪' };
+    const names = shape.top.slice(0, 4).map((item) => `${item.name}×${item.count}`);
+    const extras = [];
+    if (shape.trees) extras.push(`树 ${shape.trees}`);
+    if (shape.water) extras.push(`水 ${shape.water}`);
+    if (shape.lava) extras.push(`岩浆 ${shape.lava}`);
+    if (shape.farmland) extras.push(`耕地 ${shape.farmland}`);
+    if (shape.crops) extras.push(`作物 ${shape.crops}`);
+    if (shape.ores.length) extras.push(`矿 ${shape.ores.map((item) => item.name).join('/')}`);
+    return { ok: true, data: {
+      headline: `${shape.radius} 格内主要方块：${names.join('、') || '什么都没有'}`
+        + `${extras.length ? `；${extras.join('，')}` : ''}`,
+      shape,
+    } };
+  }
+}
+
+class ChatOp extends Op {
+  async execute() {
+  
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    this.ctx.bot.chat(String(this.args.text || ''));
+    return { ok: true, data: { headline: `已发送：${this.args.text}` } };
+  }
+}
+
+class CommandOp extends Op {
+  async execute() {
+  
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    if (!this.ctx.settings || !this.ctx.settings.allow_commands) {
+      return { ok: false, code: 'commands_disabled',
+        reason: '指令被禁用：配置里把 allow_commands 打开才允许执行' };
+    }
+    const checked = checkCommand(this.args.text);
+    if (!checked.ok) {
+      return { ok: false, code: 'command_rejected', reason: checked.reason };
+    }
+    this.ctx.bot.chat(checked.text);
+    this.ctx.noteReply(`执行 ${checked.text}`);
+    const replies = await waitReplies(this.ctx.bot, 1500);
+    for (const line of replies) this.ctx.noteReply(line);
+    // 一条指令常连回几行，任何一行像失败就按失败算
+    const bad = replies.find((line) => looksFailed(line));
+    if (bad) throw new Error(`服务器回：${bad}`);
+    const reply = replies.length ? replies[replies.length - 1] : '';
+    return { ok: true, data: {
+      headline: reply ? `/${checked.verb}：${reply.slice(0, 80)}` : `已执行 /${checked.verb}（服务器没回话）`,
+    } };
+  }
+}
+
+class CancelOp extends Op {
+  async execute() {
+  
+    const { current, dropped } = this.ctx.tasks.abort('取消');
+    const total = (current ? 1 : 0) + dropped;
+    return { ok: true, data: {
+      headline: total ? `已取消 ${total} 个动作` : '当前没有动作可取消' } };
+  }
+}
+
+module.exports = { StateOp, TaskOp, ScriptStatusOp, PlayersOp, LookOp, ScoreboardOp, ReadSignOp, FindBlockOp, SurveyOp, ChatOp, CommandOp, CancelOp };

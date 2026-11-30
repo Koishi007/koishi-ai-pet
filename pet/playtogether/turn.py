@@ -5,8 +5,8 @@ import logging
 from pet.brain.projection import Budget, Profile, project
 from pet.brain.tool_batch import execute_tool_batch
 from pet.config import config
-from pet.playtogether.output import GameSessionOutput, parse
-from pet.playtogether.prompts import build_system_prompt
+from pet.playtogether.playtogether_output import PlaytogetherSessionOutput, parse
+from pet.playtogether.playtogether_prompts import build_system_prompt
 from pet.tools.executor import ToolExecutor
 
 logger = logging.getLogger(__name__)
@@ -18,14 +18,15 @@ MAX_TOOL_ROUNDS = 4
 _GROUP_RATIO = 0.4
 
 
-class GameTurn:
+class PlaytogetherTurn:
     """游戏会话的一次调用。`complete` 返回带 `content` 与 `tool_calls` 的结果。"""
 
-    def __init__(self, complete, game_name: str, tools=None, observe=None,
+    def __init__(self, complete, playtogether_name: str, guide=None, tools=None, observe=None,
                  history=None, record_tool_events=None, memory=None,
                  narrate=None, speak_aside=None, max_rounds: int = MAX_TOOL_ROUNDS):
         self._complete = complete
-        self._game_name = game_name
+        self._playtogether_name = playtogether_name
+        self._guide = guide or (lambda: "")
         self._tools = tools or (lambda: [])
         self._observe = observe or (lambda: "")
         self._history = history or (lambda skip=(): [])
@@ -35,7 +36,7 @@ class GameTurn:
         self._speak_aside = speak_aside or (lambda text: None)
         self._max_rounds = max_rounds
 
-    def __call__(self, entries: list, note: str | None, skip: tuple = ()) -> GameSessionOutput:
+    def __call__(self, entries: list, note: str | None, skip: tuple = ()) -> PlaytogetherSessionOutput:
         messages = self._build_messages(entries, note, skip)
         return self._converse(messages)
 
@@ -56,7 +57,7 @@ class GameTurn:
         notes = [str(message.get("content") or "") for message in history
                  if message.get("role") == "system"]
         dialog = [message for message in history if message.get("role") != "system"]
-        system = build_system_prompt(self._game_name, self._memory_text())
+        system = build_system_prompt(self._playtogether_name, self._guide(), self._memory_text())
         if notes:
             system = system + "\n\n[上下文备注]\n" + "\n".join(notes)
         return [{"role": "system", "content": system}, *dialog]
@@ -66,17 +67,17 @@ class GameTurn:
         try:
             return self._memory() or ""
         except Exception as e:
-            logger.warning(f"[GameTurn] memory recall failed: {e}")
+            logger.warning(f"[PlaytogetherTurn] memory recall failed: {e}")
             return ""
 
     def _scene(self) -> str:
         try:
             return self._observe() or ""
         except Exception as e:
-            logger.warning(f"[GameTurn] observe failed: {e}")
+            logger.warning(f"[PlaytogetherTurn] observe failed: {e}")
             return ""
 
-    def _converse(self, messages: list) -> GameSessionOutput:
+    def _converse(self, messages: list) -> PlaytogetherSessionOutput:
         """调模型；模型请求工具时先播这一轮的台词，再执行工具。"""
         tools = self._tools()
         content = ""
@@ -88,17 +89,17 @@ class GameTurn:
             # 工具调用那一轮的正文先播出去：动作一旦下发就会在游戏里发生
             self._narrate(parse(content))
             messages = self._with_tool_round(messages, content, calls)
-        logger.warning(f"[GameTurn] reached MAX_TOOL_ROUNDS={self._max_rounds}")
+        logger.warning(f"[PlaytogetherTurn] reached MAX_TOOL_ROUNDS={self._max_rounds}")
         return parse(content)
 
-    def _narrate(self, output: GameSessionOutput) -> None:
+    def _narrate(self, output: PlaytogetherSessionOutput) -> None:
         """播报工具轮次的中间输出；最终输出的落地由会话负责。"""
         if not (output.speech or output.emotion):
             return
         try:
             self._narrate_hook(output)
         except Exception as e:
-            logger.warning(f"[GameTurn] narrate failed: {e}")
+            logger.warning(f"[PlaytogetherTurn] narrate failed: {e}")
 
     def _with_tool_round(self, messages: list, content: str, calls: list) -> list:
         """执行一批工具，把调用与结果按协议追加成消息。"""
@@ -146,7 +147,7 @@ class _Recorder:
         return ToolExecutor()
 
     def stream(self, *args, **kwargs):
-        raise NotImplementedError("元工具多轮由 GameTurn 自己驱动")
+        raise NotImplementedError("元工具多轮由 PlaytogetherTurn 自己驱动")
 
     def record_tool_events(self, group_id, calls, results):
         self._record_tool_events(group_id, calls, results)
@@ -160,7 +161,7 @@ def history_messages(store, session_id: str, adapter, now: float,
     try:
         events = store.load(session_id=session_id)
     except Exception as e:
-        logger.warning(f"[GameTurn] load events failed: {e}")
+        logger.warning(f"[PlaytogetherTurn] load events failed: {e}")
         return []
     if skip:
         dropped = set(skip)
@@ -170,7 +171,7 @@ def history_messages(store, session_id: str, adapter, now: float,
     try:
         return project(events, profile, playtogether_budget(adapter, now))
     except Exception as e:
-        logger.warning(f"[GameTurn] projection failed: {e}")
+        logger.warning(f"[PlaytogetherTurn] projection failed: {e}")
         return []
 
 

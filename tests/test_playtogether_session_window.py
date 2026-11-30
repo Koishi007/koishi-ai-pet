@@ -16,11 +16,11 @@ class TestSessionSwitch:
     def test_enter_writes_both_keys(self, tmp_path):
         s = store(tmp_path)
         desktop_id = s.current_session_id()
-        game_id = enter_session(s)
-        assert game_id != desktop_id
+        playtogether_id = enter_session(s)
+        assert playtogether_id != desktop_id
         assert s.meta_get(PARENT_KEY) == desktop_id
-        assert s.meta_get(ACTIVE_KEY) == game_id
-        assert s.current_session_id() == game_id
+        assert s.meta_get(ACTIVE_KEY) == playtogether_id
+        assert s.current_session_id() == playtogether_id
 
     def test_leave_restores_desktop_session(self, tmp_path):
         s = store(tmp_path)
@@ -38,12 +38,12 @@ class TestSessionSwitch:
     def test_events_do_not_leak_between_sessions(self, tmp_path):
         s = store(tmp_path)
         desktop_id = s.current_session_id()
-        game_id = enter_session(s)
+        playtogether_id = enter_session(s)
         s.append("system_note", {"text": "游戏事件"})
         leave_session(s)
         s.append("user_msg", {"text": "桌面事件"})
 
-        game_messages = project(s.load(session_id=game_id), Profile())
+        game_messages = project(s.load(session_id=playtogether_id), Profile())
         desktop_messages = project(s.load(session_id=desktop_id), Profile())
         game_text = "\n".join(str(m) for m in game_messages)
         desktop_text = "\n".join(str(m) for m in desktop_messages)

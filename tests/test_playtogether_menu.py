@@ -1,7 +1,7 @@
 """一起玩游戏登记与依赖校验。"""
 
-from pet.playtogether import catalog as pet_games
-from pet.playtogether.catalog import register_playtogether, registered_playtogethers
+from pet.playtogether import playtogether_catalog as pet_games
+from pet.playtogether.playtogether_catalog import register_playtogether, registered_playtogethers
 from pet.playtogether.launcher import check_dependencies
 
 
@@ -69,14 +69,14 @@ class TestDependencyCheck:
 class TestGameRegistration:
     def test_register_and_scan(self):
         register_playtogether("probe", "Probe Game")
-        entries = [e for e in registered_playtogethers() if e.game_id == "probe"]
+        entries = [e for e in registered_playtogethers() if e.playtogether_id == "probe"]
         assert len(entries) == 1
         assert entries[0].label == "Probe Game"
 
     def test_reregister_overwrites(self):
         register_playtogether("probe", "First")
         register_playtogether("probe", "Second")
-        entries = [e for e in registered_playtogethers() if e.game_id == "probe"]
+        entries = [e for e in registered_playtogethers() if e.playtogether_id == "probe"]
         assert len(entries) == 1
         assert entries[0].label == "Second"
 
@@ -84,4 +84,4 @@ class TestGameRegistration:
         from pet.playtogether.minecraft import register
 
         register()
-        assert any(e.game_id == "minecraft" for e in registered_playtogethers())
+        assert any(e.playtogether_id == "minecraft" for e in registered_playtogethers())

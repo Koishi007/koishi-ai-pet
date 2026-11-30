@@ -20,9 +20,25 @@ const FAR_RADIUS = 6;
 const ABSENT_MS = 600000;
 const PROXIMITY_SAMPLE_MS = 1000;
 
+// 进服后这段时间内的上下线算名单同步，不报
+const JOIN_SYNC_MS = 3000;
+
+// 游戏时间：13000 起算夜晚，1200 tick 一分钟；11500 报天黑预告
+const NIGHT_TICK = 13000;
+const DUSK_WARN_TICK = 11500;
+const TICKS_PER_MINUTE = 1200;
+
+// 一秒内跳过这么多格才算被传送；正常疾跑最快约 6 格
+const TELEPORT_JUMP = 32;
+
+// 耐久低于这个比例就报，报过同一格不再重复
+const DURABILITY_WARN = 0.1;
+const DURABILITY_SAMPLE_MS = 5000;
+
 // 事件紧迫性分档由类型语义决定，窗口值来自配置
 const EVENT_CLASS = {
   chat: IMMEDIATE,
+  whisper: IMMEDIATE,
   task_done: IMMEDIATE,
   player_near: URGENT,
   owner_hurt: URGENT,
@@ -31,10 +47,16 @@ const EVENT_CLASS = {
   death: URGENT,
   respawn: URGENT,
   totem_pop: URGENT,
+  teleport: URGENT,
   inventory: NORMAL,
   advancement: NORMAL,
   daytime: NORMAL,
+  dusk: NORMAL,
   hurt_source: NORMAL,
+  player_joined: NORMAL,
+  player_left: NORMAL,
+  weather: NORMAL,
+  durability: NORMAL,
 };
 
 /** 挂上全部 bot 事件；生命周期相关动作经 hooks 回调出去，不做处理。 */
@@ -43,10 +65,19 @@ function attachHandlers(ctx, hooks) {
   let lastDeath = null;
   let lastDaylight = null;
   let proximityTimer = null;
+  let durabilityTimer = null;
+  let spawnedAt = 0;
+  let lastPos = null;
+  let deathReason = '';
+  let lastRaining = false;
+  let lastThunder = false;
+  let duskWarned = false;
   const proximity = new Map();
+  const durabilityWarned = new Set();
 
   /** 主人走近：进 4 格触发、退到 6 格复位，且要在范围外待够 ABSENT_MS。 */
   function sampleProximity() {
+    if (bot.entity && bot.entity.position) lastPos = bot.entity.position.clone();
     if (!bot.entity || !bot.players) return;
     const now = Date.now();
     const seen = new Set();
@@ -108,6 +139,51 @@ function attachHandlers(ctx, hooks) {
     proximity.clear();
   }
 
+  /** 工具快磨没：低于一成耐久报一次，换新工具后自动复位。 */
+  function sampleDurability() {
+    if (!bot.inventory) return;
+    const items = bot.inventory.items() || [];
+    for (const item of items) {
+      const max = Number(item.maxDurability) || 0;
+      if (!max) continue;
+      const left = max - (Number(item.durabilityUsed) || 0);
+      if (left / max > DURABILITY_WARN) {
+        durabilityWarned.delete(item.slot);
+        continue;
+      }
+      if (durabilityWarned.has(item.slot)) continue;
+      durabilityWarned.add(item.slot);
+      ctx.emit('durability', {
+        headline: `${item.name} 快用坏了（剩 ${left}/${max}）`,
+        name: item.name, left, max, key: `durability:${item.name}`,
+      });
+    }
+  }
+
+  function startDurability() {
+    if (durabilityTimer) return;
+    durabilityTimer = setInterval(sampleDurability, DURABILITY_SAMPLE_MS);
+    if (durabilityTimer.unref) durabilityTimer.unref();
+  }
+
+  function stopDurability() {
+    if (!durabilityTimer) return;
+    clearInterval(durabilityTimer);
+    durabilityTimer = null;
+    durabilityWarned.clear();
+  }
+
+  /** 天气：下雨与打雷各报一次，重复的天气包不刷屏。 */
+  function reportWeather() {
+    const raining = Boolean(bot.isRaining);
+    const thunder = Number(bot.thunderState) > 0;
+    if (raining === lastRaining && thunder === lastThunder) return;
+    lastRaining = raining;
+    lastThunder = thunder;
+    const headline = thunder ? '打雷下雨了' : raining ? '下雨了' : '雨停了';
+    ctx.emit('weather', { headline, raining, thunder, key: 'weather' });
+  }
+
   bot.on('spawn', () => {
     if (!ctx.state) ctx.state = perception.freshState();
     ctx.state.position = vecOf(bot.entity);
@@ -126,8 +202,12 @@ function attachHandlers(ctx, hooks) {
     setTimeout(() => {
       log('minecraft', `物理 tick 3 秒 ${ticks} 次${ticks ? '' : '（没在跑）'}`);
     }, 3000);
+    spawnedAt = Date.now();
+    lastPos = bot.entity.position.clone();
     hooks.onSpawn();
     startProximity();
+    startDurability();
+    reportWeather();
     // 指令的可用性靠一条无害查询探出来，模型才知道自己能不能用 command
     if (ctx.settings && ctx.settings.allow_commands) {
       probeAccess(bot).then((access) => {
@@ -141,16 +221,21 @@ function attachHandlers(ctx, hooks) {
     ctx.emit('spawn', { headline: '已进入世界', position: ctx.state.position });
   });
 
-  // 留一份服务器消息，指令回执与权限自检都读它
+  // 留一份服务器消息，指令回执与权限自检都读它；死亡消息顺手记下来给 death 用
   bot.on('message', (message) => {
     try {
       ctx.noteReply(typeof message === 'string' ? message : message.toString());
+      const translate = message && message.translate;
+      if (typeof translate === 'string' && translate.startsWith('death.')) {
+        deathReason = message.toString();
+      }
     } catch (error) { /* 某些消息没有文本 */ }
   });
 
   bot.on('end', (reason) => {
     const why = typeof reason === 'string' ? reason : '连接结束';
     stopProximity();
+    stopDurability();
     ctx.tasks.reset();
     hooks.stopReactions();
     ctx.emit('disconnected', { headline: `与服务器断开：${why}` });
@@ -197,6 +282,60 @@ function attachHandlers(ctx, hooks) {
     });
   });
 
+  // 私聊：公共聊天之外的单聊，主人常用它单独叫你
+  bot.on('whisper', (username, message) => {
+    if (!username || username === bot.username) return;
+    perception.pushChat(ctx.state, username, message);
+    const sender = bot.players && bot.players[username]
+      && bot.players[username].entity;
+    if (sender) hooks.reactions.noteSpeaker(sender.id);
+    ctx.tasks.abort('主人私聊');
+    ctx.emit('whisper', {
+      headline: `${username} 私聊：${message}`,
+      from: username,
+      text: message,
+      urgent: true,
+      key: `whisper:${username}`,
+    });
+  });
+
+  // 上下线：进服那一刻的名单同步不算，真实进出才报
+  bot.on('playerJoined', (player) => {
+    if (!player || !player.username || player.username === bot.username) return;
+    if (Date.now() - spawnedAt < JOIN_SYNC_MS) return;
+    ctx.emit('player_joined', {
+      headline: `${player.username} 上线了`,
+      name: player.username, key: `join:${player.username}`,
+    });
+  });
+
+  bot.on('playerLeft', (player) => {
+    if (!player || !player.username || player.username === bot.username) return;
+    ctx.emit('player_left', {
+      headline: `${player.username} 下线了`,
+      name: player.username, key: `leave:${player.username}`,
+    });
+  });
+
+  // 被传送：服务端直接改坐标，一秒内跳过几十格不可能是走出来的
+  bot.on('forcedMove', () => {
+    const pos = bot.entity && bot.entity.position;
+    if (!pos) return;
+    const jump = lastPos ? pos.distanceTo(lastPos) : 0;
+    lastPos = pos.clone();
+    if (jump < TELEPORT_JUMP) return;
+    const where = vecOf(bot.entity);
+    if (ctx.state) ctx.state.position = where;
+    ctx.emit('teleport', {
+      headline: where ? `被传送了，现在 ${where.x}, ${where.y}, ${where.z}` : '被传送了',
+      position: where,
+      urgent: true, key: 'teleport',
+    });
+  });
+
+  bot.on('rain', reportWeather);
+  bot.on('weatherUpdate', reportWeather);
+
   bot.on('health', () => {
     if (!ctx.state) return;
     const previous = ctx.state.health;
@@ -218,8 +357,11 @@ function attachHandlers(ctx, hooks) {
     if (ctx.state) ctx.state.health = 0;
     ctx.tasks.reset();
     hooks.stopReactions();
+    const reason = deathReason;
+    deathReason = '';
     ctx.emit('death', {
-      headline: '角色死亡', position: lastDeath, urgent: true,
+      headline: reason ? `角色死亡：${reason}` : '角色死亡',
+      reason, position: lastDeath, urgent: true,
       severity: 100, key: 'death',
     });
   });
@@ -248,6 +390,7 @@ function attachHandlers(ctx, hooks) {
     const rounded = Math.round(distance * 10) / 10;
     // 玩家挨打单独报：主人被攻击要能推到模型，路人的不算
     if (entity.type === 'player' && entity.username) {
+      hooks.reactions.noteOwnerHurt(entity.username);
       ctx.emit('owner_hurt', {
         headline: `${entity.username} 被打了`,
         from: entity.username,
@@ -300,15 +443,25 @@ function attachHandlers(ctx, hooks) {
     });
   });
 
-  // 时间包：只在昼夜切换时报一次，避免每 tick 刷屏
+  // 时间包：昼夜切换报一次，天黑前留出一分钟预告
   bot.on('time', () => {
     if (!bot.time || typeof bot.time.timeOfDay !== 'number') return;
-    const daylight = bot.time.timeOfDay < 13000;
+    const tick = bot.time.timeOfDay;
+    const daylight = tick < NIGHT_TICK;
+    if (daylight) duskWarned = false;
+    if (daylight && !duskWarned && tick >= DUSK_WARN_TICK) {
+      duskWarned = true;
+      const minutes = Math.max(1, Math.round((NIGHT_TICK - tick) / TICKS_PER_MINUTE));
+      ctx.emit('dusk', {
+        headline: `大约 ${minutes} 分钟后天黑`,
+        minutes, key: 'dusk',
+      });
+    }
     if (lastDaylight !== null && daylight === lastDaylight) return;
     lastDaylight = daylight;
     ctx.emit('daytime', {
       headline: daylight ? '天亮了' : '天黑了',
-      timeOfDay: bot.time.timeOfDay,
+      timeOfDay: tick,
       daytime: daylight,
       key: 'daytime',
     });

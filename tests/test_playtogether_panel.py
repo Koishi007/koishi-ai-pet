@@ -5,7 +5,7 @@ import json
 import pytest
 
 import pet.playtogether.minecraft.panel as panel_module
-from pet.playtogether import reset_game_session
+from pet.playtogether import reset_playtogether_session
 
 
 @pytest.fixture
@@ -25,11 +25,11 @@ def panel(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication
 
     app = QApplication.instance() or QApplication([])
-    reset_game_session()
+    reset_playtogether_session()
     widget = panel_module.MinecraftPanel()
     yield widget, target
     widget.deleteLater()
-    reset_game_session()
+    reset_playtogether_session()
 
 
 class TestSaveSettings:

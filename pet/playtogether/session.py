@@ -6,8 +6,7 @@ import time
 from enum import Enum
 
 from pet.playtogether.input_queue import InputQueue
-from pet.playtogether.op_tools import clear_ops
-from pet.playtogether.output import GameSessionOutput
+from pet.playtogether.playtogether_output import PlaytogetherSessionOutput
 from pet.playtogether.input_types import (
     PRIORITY_EVENT, PRIORITY_SELF, interrupt_types, lookup)
 from pet.playtogether.wishes import WishBoard
@@ -34,12 +33,11 @@ _BRIDGE_FATAL = ("bridge_give_up", "bridge_gone")
 # 可解除的停牌每隔几个推进周期重试一次，端点恢复后会话自己接上
 _PROBE_TICKS = 3
 
-# 命令载体方法：剔除 op 时保留，会话结束后仍可 :minecraft start
 # 自驱轮的开场白：把「没人找你」写成事实，避免模型等一个并不存在的消息
 _SELF_START_HEAD = "[没人找你，你自己决定做什么]"
 
 
-class GameSession:
+class PlaytogetherSession:
     """一起玩会话，与会话同生命周期；存活由 `has_active_session()` 回答。"""
 
     def __init__(self, dispatch=None, schedule=None, inbox=None,
@@ -84,7 +82,7 @@ class GameSession:
         self._urgent_pending = False
         self._probe_ticks = 0
         self._interrupt_blocked = False
-        self._game_id = ""
+        self._playtogether_id = ""
         self._tool_name = ""
         self._process = None
         self._client = None
@@ -129,16 +127,16 @@ class GameSession:
         self._wish = None
         self.sync_ticker()
 
-    def attach(self, game_id: str, process=None, client=None) -> None:
+    def attach(self, playtogether_id: str, process=None, client=None) -> None:
         """接上桥与游戏：记下持有物，注册事件回调后开始推进。"""
-        self._game_id = game_id
+        self._playtogether_id = playtogether_id
         self._process = process
         self._client = client
         if self._adapter is not None:
-            self._tool_name = self._adapter.tool_group or game_id
+            self._tool_name = self._adapter.tool_group or playtogether_id
             self._adapter.connect(self._adapter.settings, client)
         else:
-            self._tool_name = game_id
+            self._tool_name = playtogether_id
         if client is not None:
             client.on_event = self.on_bridge_event
         self.start()
@@ -187,7 +185,7 @@ class GameSession:
         self._hold = hold
         self._hold_reason = reason if hold is not None else ""
         if hold is not None:
-            logger.info(f"[GameSession] hold={hold.value} {reason}")
+            logger.info(f"[PlaytogetherSession] hold={hold.value} {reason}")
             self._busy = False
             self._clear_call()
 
@@ -211,7 +209,7 @@ class GameSession:
         try:
             event = self._record_note(spec.event_type, entry.text)
         except Exception as e:
-            logger.warning(f"[GameSession] record note failed: {e}")
+            logger.warning(f"[PlaytogetherSession] record note failed: {e}")
             return
         seq = getattr(event, "seq", None)
         if isinstance(seq, int):
@@ -328,7 +326,7 @@ class GameSession:
         self._self_run = any(entry.type == "self_start" for entry in self._entries)
         self._note = self._inbox.take_dropped_note()
         self._record_urgent()
-        logger.info(f"[GameSession] run {self._run_id} start")
+        logger.info(f"[PlaytogetherSession] run {self._run_id} start")
         self._launch(self._run_id)
 
     def _launch(self, run_id: int) -> None:
@@ -354,11 +352,11 @@ class GameSession:
     def _run_episode(self, entries: list, note: str | None, skip: tuple = ()):
         """一次调用的计算部分；在工作线程执行，只读快照、不碰内核状态。"""
         if self._turn is None:
-            return GameSessionOutput()
+            return PlaytogetherSessionOutput()
         try:
             return self._turn(entries, note, skip)
         except Exception as e:
-            logger.warning(f"[GameSession] call failed: {e}")
+            logger.warning(f"[PlaytogetherSession] call failed: {e}")
             return None
 
     def _finish_turn(self, run_id: int, output) -> None:
@@ -384,7 +382,7 @@ class GameSession:
         try:
             self._record_turn(output)
         except Exception as e:
-            logger.warning(f"[GameSession] record turn failed: {e}")
+            logger.warning(f"[PlaytogetherSession] record turn failed: {e}")
 
     def _clear_call(self) -> None:
         self._entries = []
@@ -400,7 +398,7 @@ class GameSession:
             return
         if not self._retried:
             self._retried = True
-            logger.info(f"[GameSession] run {run_id} retry")
+            logger.info(f"[PlaytogetherSession] run {run_id} retry")
             self._launch(run_id)
             return
         self._busy = False
@@ -414,9 +412,9 @@ class GameSession:
         for entry in entries:
             handler = lookup(entry.type).handler
             if handler is None:
-                logger.warning(f"[GameSession] 控制条目没有执行函数，已丢弃：{entry.type}")
+                logger.warning(f"[PlaytogetherSession] 控制条目没有执行函数，已丢弃：{entry.type}")
                 continue
-            logger.info(f"[GameSession] control {entry.type}")
+            logger.info(f"[PlaytogetherSession] control {entry.type}")
             handler(self)
         return True
 
@@ -457,13 +455,13 @@ class GameSession:
         try:
             self._memory_sink(line)
         except Exception as e:
-            logger.warning(f"[GameSession] memory save failed: {e}")
+            logger.warning(f"[PlaytogetherSession] memory save failed: {e}")
 
     def end(self, reason: str = "") -> None:
         """结束会话：主线程释放桥与队列；`reason` 非空才写摘要，空表示进程退出。"""
         if not self._active and not self._busy:
             return
-        logger.info(f"[GameSession] end {reason or 'shutdown'}")
+        logger.info(f"[PlaytogetherSession] end {reason or 'shutdown'}")
         self._busy = False
         self._hold = None
         self._hold_reason = ""
@@ -482,33 +480,32 @@ class GameSession:
         self.end(reason="")
 
     def _release_bridge(self) -> None:
-        """断开 WS 客户端、关掉桥子进程并剔除本局注册的 op 工具。"""
+        """断开 WS 客户端、关掉桥子进程并移除本局登记的工具方法。"""
         client, self._client = self._client, None
         process, self._process = self._process, None
-        self._clear_ops()
+        self._detach_tools()
         if client is not None:
             client.on_event = None
             try:
                 client.stop()
             except Exception as e:
-                logger.warning(f"[GameSession] client stop failed: {e}")
+                logger.warning(f"[PlaytogetherSession] client stop failed: {e}")
         if process is not None:
             try:
                 process.stop()
             except Exception as e:
-                logger.warning(f"[GameSession] bridge stop failed: {e}")
+                logger.warning(f"[PlaytogetherSession] bridge stop failed: {e}")
 
-    def _clear_ops(self) -> None:
-        """剔除本局注册的 op 工具；静态方法由 register_ops 的记录决定，不受影响。"""
-        tool_name, self._tool_name = self._tool_name, ""
-        if not tool_name:
+    def _detach_tools(self) -> None:
+        """移除本局登记的工具方法并释放客户端；start 与 stop 不受影响。"""
+        self._tool_name = ""
+        if self._adapter is None:
             return
         try:
-            clear_ops(tool_name)
+            self._adapter.detach_tools()
         except Exception as e:
-            logger.warning(f"[GameSession] clear ops failed: {e}")
-        if self._adapter is not None:
-            self._adapter.disconnect()
+            logger.warning(f"[PlaytogetherSession] detach tools failed: {e}")
+        self._adapter.disconnect()
 
     def on_bridge_event(self, name: str, payload: dict) -> None:
         """桥推送的事件入口，可能在 WS 读线程被调用。"""
@@ -546,7 +543,7 @@ class GameSession:
         try:
             self.push(name, str(text), urgent=urgent)
         except KeyError:
-            logger.warning(f"[GameSession] 未登记的游戏事件被丢弃：{name}：{text}")
+            logger.warning(f"[PlaytogetherSession] 未登记的游戏事件被丢弃：{name}：{text}")
             return
         self._interrupt_if_needed(name)
         self.pump()
@@ -565,7 +562,7 @@ class GameSession:
             except Exception as e:
                 # 桥没连上时每次事件都会失败，压制到重新进入世界为止
                 self._interrupt_blocked = True
-                logger.warning(f"[GameSession] interrupt failed ({name}): {e}")
+                logger.warning(f"[PlaytogetherSession] interrupt failed ({name}): {e}")
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -578,7 +575,7 @@ class GameSession:
         if self._probe_ticks < _PROBE_TICKS:
             return
         self._probe_ticks = 0
-        logger.info(f"[GameSession] hold={self._hold.value} probe")
+        logger.info(f"[PlaytogetherSession] hold={self._hold.value} probe")
         self.set_hold(None)
 
     def tick(self) -> float:
@@ -593,7 +590,7 @@ class GameSession:
         try:
             rhythm = self._adapter.rhythm()
         except Exception as e:
-            logger.warning(f"[GameSession] rhythm failed: {e}")
+            logger.warning(f"[PlaytogetherSession] rhythm failed: {e}")
             rhythm = {}
         reason = self._adapter.terminal(rhythm)
         if reason:
@@ -643,7 +640,7 @@ class GameSession:
                 if adapter.wish_done(wish, rhythm):
                     self._wishes.close(wish.key)
             except Exception as e:
-                logger.warning(f"[GameSession] wish_done failed: {e}")
+                logger.warning(f"[PlaytogetherSession] wish_done failed: {e}")
         return self._wishes.pick(now)
 
     def _self_start_text(self, prompt: str) -> str:
@@ -654,20 +651,6 @@ class GameSession:
             parts.append(f"你上一轮给自己定的目标：{note}")
         parts.append(prompt)
         return "\n".join(parts)
-
-    def current_position(self) -> dict | None:
-        """读一次当前坐标；桥没连上或没就绪时返回 None。"""
-        adapter = self._adapter
-        client = getattr(adapter, "client", None) if adapter is not None else None
-        if client is None:
-            return None
-        try:
-            data = client.call("state", {}, timeout_s=3.0)
-        except Exception as e:
-            logger.debug(f"[GameSession] 读坐标失败：{e}")
-            return None
-        position = (data or {}).get("position")
-        return position if isinstance(position, dict) else None
 
     def snapshot(self) -> dict:
         """面板用的只读快照。"""

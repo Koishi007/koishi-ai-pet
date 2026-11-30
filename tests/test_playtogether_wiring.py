@@ -5,8 +5,8 @@ import json
 import pytest
 
 from pet.brain.llm_types import StreamEvent
-from pet.playtogether import get_game_host, get_game_session, reset_game_session
-from pet.playtogether.session import GameSession
+from pet.playtogether import get_playtogether_host, get_playtogether_session, reset_playtogether_session
+from pet.playtogether.session import PlaytogetherSession
 
 
 class FakeWiringAgent:
@@ -136,20 +136,23 @@ def drain(host, limit: int = 20) -> None:
 @pytest.fixture
 def wired(tmp_path):
     from pet.brain.events import EventStore
+    from pet.playtogether.playtogether_catalog import find_playtogether
     from pet.playtogether.wiring import install
-    from pet.playtogether.qt_host import GameSessionHost
+    from pet.playtogether.qt_host import PlaytogetherSessionHost
 
-    reset_game_session()
+    reset_playtogether_session()
     store = EventStore(str(tmp_path / "pet.db"))
     agent = FakeWiringAgent(store)
     qt = FakeQt()
-    host = GameSessionHost(qt=qt, session_factory=GameSession)
+    host = PlaytogetherSessionHost(qt=qt, session_factory=PlaytogetherSession)
     install(agent, host)
+    # 起会话时由启动流程注入适配器；测试直接开局，这里补上
+    host.wiring.use_adapter(find_playtogether("minecraft").adapter_factory())
     # 计算同步执行：断言不必与后台线程抢时序
     host.session._run_in_background = lambda fn: fn()
     yield agent, host, qt, store
     host.shutdown()
-    reset_game_session()
+    reset_playtogether_session()
 
 
 class TestAssembly:
@@ -157,15 +160,15 @@ class TestAssembly:
         from pet.tools.registry import TOOL_REGISTRY
 
         _agent, host, _qt, _store = wired
-        assert get_game_host() is host
+        assert get_playtogether_host() is host
         tool = TOOL_REGISTRY.get_tool("minecraft")
         assert tool is not None and tool.meta is True
         assert set(tool.methods) >= {"start", "stop"}
 
     def test_install_registers_session_singleton(self, wired):
-        """起会话走 `get_game_session()`，取到的必须是接好依赖的宿主会话。"""
+        """起会话走 `get_playtogether_session()`，取到的必须是接好依赖的宿主会话。"""
         _agent, host, _qt, _store = wired
-        assert get_game_session() is host.session
+        assert get_playtogether_session() is host.session
 
     def test_session_binds_speak_channel(self, wired):
         agent, host, _qt, _store = wired
@@ -238,14 +241,14 @@ class TestEndToEnd:
         agent, host, qt, store = wired
         session = host.session
         begun = host.wiring.begin()
-        game_id = begun["data"]["session_id"]
+        playtogether_id = begun["data"]["session_id"]
         host.wiring.mark_started()
         session.start()
 
         session.on_bridge_event("chat", {"headline": "有人在吗", "urgent": True})
         drain(host)
 
-        turns = [e for e in store.load(session_id=game_id) if e.type == "assistant_turn"]
+        turns = [e for e in store.load(session_id=playtogether_id) if e.type == "assistant_turn"]
         assert turns, "本轮输出应写进游戏会话"
 
     def test_end_releases_session_state(self, wired):
