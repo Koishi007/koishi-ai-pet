@@ -4,7 +4,7 @@
 
 const { isEdible, swingAt } = require('./util');
 const { hostilesNear } = require('./perception');
-const { goalsNear } = require('./actions');
+const { goalsNear } = require('./primitives');
 
 // 相邻两次同一反应的冷却，避免抖动式重复触发
 const REACTION_COOLDOWN_MS = 800;

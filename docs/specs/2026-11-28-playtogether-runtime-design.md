@@ -198,7 +198,7 @@ def _step(self) -> bool:
 
 ### 3.7 动作异步，完成以事件回流
 
-游戏动作在桥侧执行，`call` 受理后立即返回任务 id，完成时推 `task_done` 事件。这样：
+游戏动作在桥侧执行，`call` 受理后立即返回，完成时推 `task_done` 事件，事件带同一次调用的 `tool_call_id`。
 
 - 下发不受动作时长影响，`ToolExecutor` 的 30s 超时不再与游戏动作冲突。
 - 等待期间不占模型轮次，也不阻塞推进。
@@ -273,7 +273,7 @@ game-bridge/                    Node 侧，独立 npm 包
             ├── index.js       组装与连接生命周期，导出 catalog 与入口
             ├── ops.js         op 注册表：名称、参数、超时与用途
             ├── ops/           每类 op 一个继承 Op 的类，按查询、移动、方块、合成、农业、生存、脚本切分
-            ├── actions.js     原子动作的公共件
+            ├── primitives.js  动作公共件：放置、等位、作物判定与合成台
             ├── navigation.js  寻路公共件
             ├── perception.js  状态快照
             ├── reactions.js   本地反射弧
@@ -302,7 +302,7 @@ pet/playtogether/              一起玩，一个包收全部
     ├── __init__.py            register()：工具与命令登记（零 Qt）
     ├── tools.py               会话工具：script 与三个配套，随会话登记与移除（零 Qt）
     ├── core.py                适配器：observe / next_delay / terminal（零 Qt）
-    ├── prompt_guide.py        该游戏的系统提示块（零 Qt）
+    ├── prompt_guide.py        该游戏的提示文本：规则、脚本规范、op 清单与事件分块标题（零 Qt）
     ├── login.py               正版登录子进程
     ├── style.py               面板样式
     └── panel.py               该游戏的设置与操作面板（Qt）
@@ -509,37 +509,48 @@ pump ──有急件──► start_run
 | `query` 玩家的话 | `STEER` | 是 | 是 | `user_msg` | 人说话了就该有回应 |
 | `end` 结束会话 | `CONTROL` | 否 | 是 | 不落库 | 见 §5.4 |
 | `tick` 定时提醒 | `AMBIENT` | 否 | 否 | `system_note` | 工具侧的主动提醒，有话说时捎带 |
-| `task_done` 动作完成 | `STEER` | 是 | 否 | `system_note` | 桥的异步任务回流，本来就是下一步决策的时机 |
+| `task_done` 动作完成 | `STEER` | 是 | 否 | `tool_result`（`completion=True`） | 桥的异步任务回流；同 `tool_call_id` 的第二条结果，投影取最后一条。只做唤醒，不进 user 段 |
 | `self_start` 自驱 | `STEER` | 是 | 否 | `system_note` | 没人找她时自己开一轮，见 §8.4 |
 
 开轮优先级与投递档正交：`InputType.priority` 取 `PRIORITY_EVENT`（0，默认）或 `PRIORITY_SELF`（1）。急件仍然决定"要不要开轮"，优先级决定"谁先开"：有事件急件时自驱永远不开。`self_start` 是唯一 `PRIORITY_SELF` 的内置类型。
 
 `pet/playtogether/minecraft/__init__.py` 的 `register()` 登记它自己的事件：
 
-| 类型 | 档 | 恒急 | 说明 |
-|---|---|---|---|
-| `chat` | `STEER` | 是 | 主人的话，人说话了就该有回应；名单外的发言走下一行的旁听 |
-| `chat overheard` | `AMBIENT` | 否 | 不点名的旁听，不唤醒故不额外花钱 |
-| `hurt` | `STEER` | 是 | 远处的伤害不可见，必须当场应对 |
-| `targeted` | `STEER` | 是 | 敌人尚未动手，知情与否决定能否及时应对 |
-| `death` | `STEER` | 是 | 处境认知几乎全作废 |
-| `respawn` | `STEER` | 是 | 位置前提全变了 |
-| `inventory` | `AMBIENT` | 否 | 随下次调用捎带 |
-| `advancement` | `AMBIENT` | 否 | 奖励物品已在背包里 |
-| `reaction` | `NOTICE` | 发送方定 | 本能替身体躲开的险情，常态只告知，险情按升格唤醒 |
-| `hurt_source` | `AMBIENT` | 否 | 伤害来源推断，随挨打那次调用捎带 |
-| `daytime` | `AMBIENT` | 否 | 昼夜交替，一天两条 |
-| `player_near` | `STEER` | 是 | 主人在范围外待够 10 分钟后再走进 4 格才报；走出视野也算离开，非主人由 `hear_filter` 丢掉 |
-| `owner_hurt` | `STEER` | 是 | 12 格内玩家受伤单独报，非主人由 `hear_filter` 丢掉；生物受伤仍走 `hurt` |
+| 类型 | 档 | 恒急 | user 段分块标题 | 说明 |
+|---|---|---|---|---|
+| `chat` | `STEER` | 是 | `[主人在说]` | 主人的话，人说话了就该有回应；名单外的发言走下一行的旁听 |
+| `chat overheard` | `AMBIENT` | 否 | `[旁边的人在聊]` | 不点名的旁听，不唤醒故不额外花钱 |
+| `hurt` | `STEER` | 是 | `[你受伤了]` | 远处的伤害不可见，必须当场应对 |
+| `targeted` | `STEER` | 是 | `[有东西盯上你了]` | 敌人尚未动手，知情与否决定能否及时应对 |
+| `death` | `STEER` | 是 | `[你死了]` | 处境认知几乎全作废 |
+| `respawn` | `STEER` | 是 | `[你重生了]` | 位置前提全变了 |
+| `inventory` | `AMBIENT` | 否 | `[背包变了]` | 随下次调用捎带 |
+| `advancement` | `AMBIENT` | 否 | `[达成进度]` | 奖励物品已在背包里 |
+| `reaction` | `NOTICE` | 发送方定 | `[本能反应]` | 本能替身体躲开的险情，常态只告知，险情按升格唤醒 |
+| `hurt_source` | `AMBIENT` | 否 | `[谁打的你]` | 伤害来源推断，随挨打那次调用捎带 |
+| `daytime` | `AMBIENT` | 否 | `[天时变了]` | 昼夜交替，一天两条 |
+| `player_near` | `STEER` | 是 | `[主人过来了]` | 主人在范围外待够 10 分钟后再走进 4 格才报；走出视野也算离开，非主人由 `hear_filter` 丢掉 |
+| `owner_hurt` | `STEER` | 是 | `[主人被打了]` | 12 格内玩家受伤单独报，非主人由 `hear_filter` 丢掉；生物受伤仍走 `hurt` |
+| `bridge_error` | `NOTICE` | 否 | `[游戏控制出故障了]` | 插件没加载上、握手失败这类能力缺失 |
+| `totem_pop` | `STEER` | 是 | `[刚才差点死掉]` | 不死图腾替角色挡了一次死亡 |
+| `whisper` | `STEER` | 是 | `[主人私聊你]` | 单聊，与公共聊天同样打断当前动作 |
+| `player_joined` / `player_left` | `AMBIENT` | 否 | `[有人进服了]` / `[有人离开了]` | 只接真实进出，进服名单同步由桥过滤 |
+| `weather` | `AMBIENT` | 否 | `[天气变了]` | 下雨与打雷各报一次 |
+| `teleport` | `STEER` | 是 | `[被传送了]` | 坐标突变，记的路与目标作废 |
+| `durability` | `NOTICE` | 否 | `[工具快坏了]` | 耐久见底 |
+| `dusk` | `AMBIENT` | 否 | `[天要黑了]` | 比昼夜切换早约一分钟 |
 
 这些名字是 Minecraft 的概念。换一款游戏时会有它自己的概念（射击游戏的 `ammo_low`、卡牌游戏的 `turn_start`），由那款游戏的子包登记，系统包不动。
+
+每条类型除档位外还声明 `label` 与 `hint`：`label` 是它在 user 段里的分块标题，`hint` 是这类输入到达时该怎么做，写在该块正文之后。两者是提示文本，由子包在 `register()` 时从自己的 `prompt_guide` 取，与工具说明同处一文件；通用运行时不认识任何具体事件的含义。
 
 登记机制在系统包：
 
 ```python
 def register(type_id: str, delivery: Delivery, *, always_urgent: bool = False,
-             cleared_by_interrupt: bool = False, from_owner: bool = False,
-             meta: bool = False, priority: int = PRIORITY_EVENT) -> None:
+             from_owner: bool = False, meta: bool = False, interrupts: bool = False,
+             completion: bool = False, label: str = "", hint: str = "",
+             priority: int = PRIORITY_EVENT) -> None:
     """登记一种输入类型。同一个 id 只能登记一次。"""
 ```
 
@@ -555,14 +566,17 @@ def register(type_id: str, delivery: Delivery, *, always_urgent: bool = False,
 
 | 声明 | 事件 type | payload |
 |---|---|---|
+| `completion=True`（异步完成回执） | `tool_result` | `{"ok": ..., "brief": ...}` |
 | `from_owner=True` 或标记为玩家话语 | `user_msg` | `{"text": ...}` |
-| 其余（子包登记的所有事件） | `system_note` | `{"text": ..., "kind": 类型 id}` |
+| 其余（子包登记的所有事件） | `system_note` | `{"text": ...}` |
 
-上表覆盖系统包与子包的全部类型：`query` 与 Minecraft 的 `chat` / `chat overheard` 走 `user_msg`，其余一律 `system_note`。子包登记新类型时通过声明决定走哪条，不需要知道 `EVENT_TYPES` 有哪些。
+上表覆盖系统包与子包的全部类型：`query` 与 Minecraft 的 `chat` / `whisper` 走 `user_msg`，`task_done` 走 `tool_result`，其余走 `system_note`。子包登记新类型时通过声明决定走哪条，不需要知道 `EVENT_TYPES` 有哪些。
 
-`task_done` 不能映射为 `tool_result`：投影会把没有配对 `tool_call` 的 `tool_result` 归入 `orphan-*` 组（`projection.py:300`），而 `_render_group` 在 `group.calls` 为空时走文本分支、遍历空列表，只落出空的 `（环境记录）`，正文全部丢失（`projection.py:523-538`）。游戏会话的 `task_done` 来自桥的异步任务，本就没有对应的 `tool_call`，因此必须走 `system_note`。
+完成回执是对同一次调用已有 `tool_result` 的第二次写入：`refs.tool_call_id` 与受理那次相同，`group_id` 留空，投影阶段取最后一条作为该次调用的正文（`2026-10-22-session-event-log-projection-design.md` §3.3）。写入走会话注入的 `record_completion`，装配时绑到工具上下文的完成接口，游戏会话与桌面工具写出的完成行形态一致。
 
-`kind` 保留原队列类型，投影时按它选渲染形式。这样 `EVENT_TYPES` 不需要扩容，也不会因为加一种游戏事件就改 `pet/brain/events.py`。
+完成类条目的 `label` 为空，不参与 user 段分块：动作结果只经 `role: tool` 交给模型，同一份文案不出现在两个位置。也因此 `_take_own_seqs` 不跳过完成事件。跳过会让投影退回显示已被作废的「已受理」，同一条请求里出现自相矛盾的两句。
+
+队列类型不进事件载荷，`EVENT_TYPES` 因而是固定白名单：新增一种游戏事件只加一行类型表，不改 `pet/brain/events.py`。
 
 控制条目（`end`）不落库：它不产生模型可见的文本，记录它只会污染历史。
 
@@ -605,9 +619,9 @@ def register(type_id: str, delivery: Delivery, *, always_urgent: bool = False,
 | 方向 | type | 用途 |
 |---|---|---|
 | 客户端 → 桥 | `hello` | 握手，带 token 与协议版本 |
-| 客户端 → 桥 | `call` | 调用一个 op，带 `id` 配对 |
+| 客户端 → 桥 | `call` | 调用一个 op，带 `id` 配对；异步调用另带 `tool_call_id` |
 | 桥 → 客户端 | `reply` | 对应 `call` 的结果 |
-| 桥 → 客户端 | `event` | 推送 |
+| 桥 → 客户端 | `event` | 推送；异步任务的 `task_done` 原样带回 `tool_call_id` |
 
 `hello` 带 `id`，桥用同一 `id` 回 `reply`。握手失败的三种情况各有稳定的错误码：
 
@@ -636,19 +650,39 @@ token 经环境变量传给子进程，不走命令行参数：命令行会出�
 
 ```jsonc
 {"type":"event","event":"ready","game":"minecraft","ops":[
-  {"name":"state","async":false,"timeout":5,
-   "args":{},"desc":"状态快照：自己的名字、坐标、血量、饥饿、背包、附近实体、危险与装备、农田与动物、最近聊天"},
-  {"name":"goto","async":true,"timeout":10,
-   "args":{"x":"number","y":"number","z":"number","range":"number?"},
-   "desc":"寻路到坐标，受理即返回，完成推 task_done"}
- ],
- "catalog":[
-  {"name":"goto","args":{"x":"number","y":"number","z":"number","range":"number?"},
-   "desc":"寻路到坐标，受理即返回，完成推 task_done"}
+ {"name":"state","async":false,"timeout":5,
+  "args":{},"returns":"{position:{x,y,z}, health, food, …}",
+  "desc":"状态快照：自己的名字、坐标、血量、饥饿、背包、附近实体、危险与装备、农田与动物、最近聊天"},
+ {"name":"goto","async":true,"timeout":10,
+  "args":{"x":"number","y":"number","z":"number","range":"number?"},
+  "returns":"{position:{x,y,z}}",
+  "desc":"寻路到坐标，受理即返回，完成推 task_done"}
+],
+"catalog":[
+ {"name":"goto","args":{"x":"number","y":"number","z":"number","range":"number?"},
+  "returns":"{position:{x,y,z}}",
+  "desc":"寻路到坐标，受理即返回，完成推 task_done"}
 ]}
 ```
 
-`ops` 是直接暴露的入口，用于服务端校验直连调用；`catalog` 是全量 op 清单，脚本里可调的每个 op 都在里面。适配器把 `catalog` 逐行写进系统提示的游戏段，模型据此知道有哪些 op、各要什么参数。两者分开是因为直连只放行 `ops` 里的入口，隐藏 op 只能经 `script` 调用。
+`ops` 是直接暴露的入口，用于服务端校验直连调用；`catalog` 是全量 op 清单，脚本里可调的每个 op 都在里面。适配器把 `catalog` 逐行写进系统提示的游戏段，模型据此知道有哪些 op、各要什么参数、返回什么结构。两者分开是因为直连只放行 `ops` 里的入口，隐藏 op 只能经 `script` 调用。
+
+`returns` 是模型写脚本的前提：一次调用要跑完整逻辑，得知道上一步的返回值能不能直接当下一步的参数。
+
+### 7.2.1 跨 op 的数据约定
+
+坐标、方块名与实体名在脚本里只有一种形状，前一个 op 的结果可以直接交给后一个：
+
+| 约定 | 落点 | 说明 |
+|---|---|---|
+| 坐标 | `position: {x, y, z}` | 所有带位置的返回都用这个键；无坐标为 `null`，不省略键 |
+| 坐标入参 | `pointOf(args)` | 收坐标的 op 同时接受 `{x,y,z}` 与 `{position:{x,y,z}}` |
+| 方块与物品名 | `nameOf(args)` | `name` / `item` / `block` 是同义词 |
+| 实体名 | `nameOf(args)` | `name` / `target` 是同义词 |
+| 数量 | `count` | 成功数量统一叫 `count`，请求量另存 `requested` |
+| 物品列表 | `items: [{name, count}]` | 背包、箱子、拾取结果同形 |
+
+收坐标的 op 用 `pointOf()` 取参，取不到完整坐标时报错并给出两种写法，不让模型把 `NaN` 传下去。
 
 ### 7.3 op 与工具的对应
 
@@ -672,9 +706,61 @@ token 经环境变量传给子进程，不走命令行参数：命令行会出�
 | `survey` | 广域粗看：按步长采样周围，给地带画像 | 同步 |
 | `command` | 执行服务器指令（白名单 + 无选择器 + 配置开关） | 同步，结果取服务器回执 |
 
-异步 op 的受理回执只有「已受理」，结果由结束时的 `task_done` 带出：`headline` 取任务体返回的 `data.headline`，例如「fill 完成：填了 3/3 格 sand」。没有这条，模型只知道动作跑完了，不知道跑成什么样。
+异步 op 的受理回执只有「已受理」，结果由结束时的 `task_done` 带出：`headline` 取任务体返回的 `data.headline`，例如「fill 完成：填了 3/3 格 sand」。这条完成回执以同一个 `tool_call_id` 落成第二条 `tool_result`，模型在 `tool` 消息里直接看到结果。
 
 `script` 收到一段 JS，在 `node:vm` 的独立上下文里执行。沙箱只注入三样：`bot`（41 个 op 包成 async 函数，返回 `data`）、`log()`、`sleep()`；不注入 `require`、`process` 与网络能力。脚本里的 op 走 `ops.call(..., {inline: true})` 内联执行，不占队列、不发中间回执。
+
+### 7.3.1 脚本编写规范
+
+光有 op 清单，模型仍写不出可用脚本：它不知道该写循环还是拆成多次调用、失败怎么处理、结果怎么交回。因此系统提示里有一个独立的 `[脚本规范]` 段，紧跟规则段、位于 op 清单之前，内容包括：
+
+| 内容 | 说明 |
+|---|---|
+| 沙箱可用物 | 只有 `bot`、`log()`、`sleep()` 三样，别用 `require` / `fetch` / `process` |
+| 调用形式 | `await bot.<op名>(参数)`，返回值就是清单里 `→` 后面那个结构 |
+| 执行语义 | 内联调用等这一步真正做完才返回；任一步失败抛异常并中断整段 |
+| 跨 op 传值 | 收坐标的 op 认 `position`，收名字的 op 认 `name` / `item` / `block` |
+| 写法要求 | 一次调用跑完整逻辑；用 `log()` 记录；用 `return` 交回结果；别写死循环 |
+| 示例 | 七段可照抄的脚本：找方块→走过去→循环挖；低血先吃；递东西给主人；查配方→采集→合成；主人喊过来给吃的；等任一条件成立；带退出条件的长循环 |
+
+示例覆盖七类典型用法：带循环的连续动作、条件分支、把状态查询结果当输入、多个 op 串联成一件事、等待型交互、多条件任一成立、带退出条件的 `while` 长任务。
+
+### 7.3.2 等待是一个 op 加条件列表
+
+等什么状态不能靠为每种情况加一个 op（`wait_health`、`wait_drop`…），那会让 op 表随需求线性膨胀。等待是一个 op，条件由调用方给：
+
+```js
+await bot.wait({ until: [{ type: 'drop', maxDistance: 6 }], timeoutMs: 20000 });
+await bot.wait({ until: [{ path: 'health', op: 'gte', value: 16 }] });
+```
+
+`until` 是条件数组，`mode` 默认 `any`（任一成立即返回），`all` 则要全部成立。条件有两种写法：
+
+| 写法 | 例子 | 语义 |
+|---|---|---|
+| 枚举 `{type, …参数}` | `{type:'health', min:16}` | 每类条件一个求值函数，参数缺必需项时报错 |
+| 表达式 `{path, op, value}` | `{path:'inventory.bread', op:'gte', value:3}` | `path` 走白名单，`op` 是六种比较符 |
+
+枚举条件：`health`（min/max）、`food`（min/max）、`oxygen`（min）、`item`（name、count）、`drop`（name?、maxDistance?）、`player`（name、maxDistance?）、`hostile`（name?、maxDistance?）、`clear`（maxDistance?）、`daytime`（value）、`effect`（name）、`idle`。
+
+表达式路径：`health`、`food`、`oxygen`、`time.daytime`、`drops.count`、`players.count`、`hostiles.count`、`inventory.<名字>`、`players.<名字>.distance`；比较符 `gte` / `lte` / `gt` / `lt` / `eq` / `ne`。
+
+条件都读同一份轻量快照（[wait.js](../../game-bridge/src/games/minecraft/wait.js) 的 `snapshotOf`），只取实体表与背包，不扫方块，因此轮询不产生额外的游戏网络往返。默认 200 毫秒轮询、15000 毫秒超时，可被 `cancel` 打断；超时抛出时带上当时血量、饱食度与背包种类数，便于模型判断下一步。
+
+未知类型、未知路径、未知比较符、缺必需参数都在编译阶段报错，不会静默地让条件成立。
+
+### 7.3.3 脚本进度只报摘要
+
+`script_status` 的 `steps` 是给模型看进度的，不是调用流水。循环里同一 op 反复调用时逐条上报会把 `steps` 顶满（上限 20 条），后段真正有用的信息反而被挤掉。因此：
+
+| 做法 | 说明 |
+|---|---|
+| 按签名归并 | 签名是 `名字(规范化参数)` 的 JSON，同签名的调用合并成一条，记 `count` 与累计耗时 |
+| 全局归并 | 不限于相邻步骤；`find_block` / `dig` 交替的循环同样折成两条 |
+| 保留总次数 | `script.calls` 记真实调用次数，`script.steps` 记归并后的类数 |
+| 上限 | 不同签名最多 20 条，超出丢最早的 |
+
+`script_status` 的 headline 据此分两种措辞：调用次数等于类数时说「已调用 N 个 op」，否则说「共调用 N 次、M 类」。
 
 上报给模型的入口只有四个：`script`（脚本）、`script_status`（查脚本进度）、`state`（看场面）、`cancel`（急停），其余 op 一律藏在 script 里，`declarations()` 按 `VISIBLE_OPS` 过滤。整段脚本默认 120 秒上限，超时与取消都由 op 基类打断，脚本内部每一步也是 op 实例，`script_status` 据它们的 `status` 与 `headline` 汇报进度。隐藏不等于不可知：`catalog()` 不过滤，全量清单经 `ready` 交给适配器，逐轮写进系统提示。
 
@@ -780,6 +866,9 @@ class PlaytogetherAdapter:
     def scene_text(self, observation: dict) -> str:
         """实时场面注入文本，供 user 段使用。"""
 
+    def feeling_text(self, observation: dict) -> str:
+        """状态数值与该注意的方向，如「血量 8/20（偏低）」；空串表示没有。"""
+
     def prompt_guide(self) -> str:
         """本游戏的系统提示块；注入位置紧跟人格段，逐轮不变。"""
 
@@ -835,8 +924,8 @@ class PlaytogetherAdapter:
 | 位置 | 内容 |
 |---|---|
 | `<game>/__init__.py` | `register()`：`start` / `stop` 命令方法、`:<game>` 终端命令 |
-| `<game>/core.py` | 适配器：`observe` / `scene_text` / `rhythm` / `next_delay` / `terminal`、`prompt_guide`、自驱四项与心愿两项（§8.4、§8.5）与配额取值 |
-| `<game>/prompt_guide.py` | 该游戏的系统提示块：工具用法、命名约定与游戏内习惯 |
+| `<game>/core.py` | 适配器：`observe` / `scene_text` / `feeling_text` / `rhythm` / `next_delay` / `terminal`、`prompt_guide`、自驱四项与心愿两项（§8.4、§8.5）与配额取值 |
+| `<game>/prompt_guide.py` | 该游戏的提示文本：规则段、脚本编写规范与示例、op 清单渲染、各输入类型的分块标题和应对方向、心愿文案 |
 | `<game>/panel.py` | 该游戏的设置与操作面板 |
 | `<game>/config.example.json` | 该游戏的私有配置模板 |
 | `game-bridge/src/games/<game>.js` | 状态采集、动作实现 |
@@ -983,10 +1072,26 @@ Minecraft 的心愿与优先级：
 | 块 | 内容 | 位置 |
 |---|---|---|
 | 系统提示 | 身份、人格、说话规则、游戏工具使用规则、输出规范、当前所处模式 | 前缀，逐轮不变；游戏相关的规则段与 op 清单来自适配器的 `prompt_guide()`，紧跟人格段 |
-| 实时场面 | 游戏名、当前动作与进度、当前坐标与血量、最近一次观察摘要 | user 段 |
-| 事件 | 队列取出的条目，按时间排 | user 段 |
-| 玩家的话 | 队列取出的 `query` 条目 | user 段末尾 |
+| 通用段 `## 当前状态` | 实时场面（`scene_text()`）与状态数值（`feeling_text()`），与事件类型无关 | user 段首段 |
+| 分块段 `## 你需要关注的信息` | 按条目类型分块：每块是 `###` 标题，标题文字来自类型的 `label`，正文是该类条目的文本，块尾是该类型的 `hint`。`label` 为空的类型不进这一段 | user 段中段 |
+| 条目时间 | 排队超过 5 秒的条目在正文前加 `[N 秒前]` 这类前缀 | 块内每行 |
+| 丢弃记账 | 队列溢出时「其间还有约 N 件事没有记下」 | 分块段末尾 |
+| 本轮步骤 | 五步任务清单 | user 段末尾 |
 | 会话历史 | 本会话的往返记录，从事件日志投影 | 会话级 |
+
+user 段分两部分：通用段只放不受事件类型影响的事实（在哪、多少血、周围有什么），分块段按这次触发的类型分别成块。同类型的多条条目合成一块，块序按首次出现。于是挨打触发的轮次看到 `[你受伤了]` 与「先看是谁打的、还危不危险」，主人说话触发的轮次看到 `[主人在说]` 与「主人等着回应」，每种触发机制都带自己的应对方向，不靠通用规则推。
+
+动作结果不在这一段里：它的 `label` 为空，由事件日志投影成 `role: tool` 消息交给模型，与历史里其它工具结果同形。一个事件只有一种呈现方式。
+
+`label` 与 `hint` 由子包在登记类型时给出，通用运行时不认识任何具体事件的含义。`label` 为空的类型（控制档 `end`）不交给模型。
+
+一次调用会带走队列里所有可带的条目，因此一批里常混有不同时刻发生的事：调用进行期间到达的条目要等到下一次取件，最短间隔与同类型急件的重入窗口还会再推迟。状态是这一轮现读的，事件却是排队时发生的，两者可能互相矛盾（状态显示满血，积压的 `hurt` 说只剩 8 点）。条目正文前的相对时间前缀与 `[当前状态]` 上的说明共同给出先后关系：以状态为当前值，带前缀的条目是历史。
+
+5 秒以下的条目不标时间，避免每行都是「刚刚」。前缀按条目的到达时刻与本轮取件时刻的差算，两者都取自单调时钟，不受系统时间调整影响。
+
+状态数值保留原始数字并只在压线时括注方向，如「血量 8/20（偏低）」。血量与饱食度是角色在游戏里的属性，不是桌宠的生理感受，因此不译成「饿得肚子咕咕叫」这类现实身体描述。
+
+本轮步骤清单写在 user 段末尾而不是系统提示里：它指示这一轮按什么顺序想，与静态规则分开，且不进 prompt 缓存的可变部分。
 
 系统前缀逐轮不变，是 prompt 缓存生效的前提。桌面场景的窗口描述、需求提示、旧事提示都不注入。
 

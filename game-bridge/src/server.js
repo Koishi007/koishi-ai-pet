@@ -171,7 +171,8 @@ class BridgeServer {
     });
 
     try {
-      const result = await Promise.race([this._impl.call(message.op, checked.args), guard]);
+      const result = await Promise.race([this._impl.call(message.op, checked.args,
+        { toolCallId: checked.toolCallId }), guard]);
       clearTimeout(timer);
       if (result && result.ok === false) {
         socket.send(protocol.reply(message.id, false, {

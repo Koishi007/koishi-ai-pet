@@ -80,17 +80,43 @@ class TestOpList:
         assert sorted(out) == sorted(SESSION_METHODS)
 
     def test_all_ops_remain_callable_from_script(self):
-        """隐藏只是不上报，脚本里 41 个 op 仍然可调。"""
+        """隐藏只是不上报，隐藏 op 在脚本里仍然可调。"""
         out = run_node(
             "const m = require('./src/games/minecraft/ops');"
-            "return Object.keys(m.OPS).length;")
-        assert out == 42
+            "const listed = m.catalog().length;"
+            "return [Object.keys(m.OPS).length, listed];")
+        total, listed = out
+        assert total >= 40
+        assert listed == total
 
     def test_every_op_declares_timeout(self):
         out = run_node(
             "const m = require('./src/games/minecraft');"
             "return m.ops().every(o => typeof o.timeout === 'number' && o.timeout > 0);")
         assert out is True
+
+    def test_every_op_declares_its_return_shape(self):
+        """脚本要能直接接上一步的返回值，因此每个 op 都得报返回结构。"""
+        out = run_node(
+            "const m = require('./src/games/minecraft/ops');"
+            "return Object.entries(m.OPS)"
+            ".filter(([, e]) => !e.returns).map(([n]) => n);")
+        assert out == []
+
+    def test_coordinate_ops_accept_position_object(self):
+        """收坐标的 op 认 {position:{x,y,z}}，脚本才能把上一个 op 的结果直接递进去。"""
+        out = run_node(
+            "const { pointOf } = require('./src/games/minecraft/util');"
+            "const p = pointOf({ position: { x: 1, y: 2, z: 3 } });"
+            "return [p.x, p.y, p.z];")
+        assert out == [1, 2, 3]
+
+    def test_block_name_accepts_item_and_block_aliases(self):
+        out = run_node(
+            "const { nameOf } = require('./src/games/minecraft/util');"
+            "return [nameOf({ item: 'stone' }), nameOf({ block: 'oak_log' }),"
+            " nameOf({ name: 'dirt' })];")
+        assert out == ["stone", "oak_log", "dirt"]
 
 
 @needs_node

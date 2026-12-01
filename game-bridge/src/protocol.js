@@ -60,7 +60,11 @@ function validateCall(message) {
   if (args === null || typeof args !== 'object' || Array.isArray(args)) {
     return { ok: false, code: CODES.BAD_MESSAGE, reason: 'call.args 必须是对象' };
   }
-  return { ok: true, args };
+  const toolCallId = message.tool_call_id === undefined ? '' : message.tool_call_id;
+  if (typeof toolCallId !== 'string') {
+    return { ok: false, code: CODES.BAD_MESSAGE, reason: 'call.tool_call_id 必须是字符串' };
+  }
+  return { ok: true, args, toolCallId };
 }
 
 function reply(id, ok, extra) {

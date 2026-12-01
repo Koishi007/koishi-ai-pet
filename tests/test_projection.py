@@ -6,7 +6,8 @@ import time
 import pytest
 
 from pet.brain.events import Event
-from pet.brain.projection import Budget, Profile, degrade_messages, project, replay_args
+from pet.brain.projection import (Budget, Profile, degrade_messages, project, replay_args,
+                                  superseded_results)
 
 T0 = time.time() - 600
 
@@ -35,7 +36,7 @@ def tool_group(seq, name="bilibili__like", args=None,
     ]
     if results:
         events.append(ev(seq + 1, "tool_result", {"ok": True, "brief": brief},
-                         group=gid, refs={"tool_call_id": f"c{seq}", "parent_seq": seq}))
+                         group=gid, refs={"tool_call_id": f"c{seq}"}))
     return events
 
 
@@ -371,3 +372,27 @@ class TestStructuredAssistant:
         events = [dialogue("在吗", 1), assistant(self.PAYLOAD, 2)]
         messages = project(events, Profile(), Budget(skip_last=1, now=T0 + 600))
         assert [m["role"] for m in messages] == ["user"]
+
+
+class TestTaskCompletion:
+    def test_second_result_wins(self):
+        events = tool_group(1, name="minecraft__script", brief="script 已受理")
+        events.append(ev(3, "tool_result", {"ok": True, "brief": "script 完成：挖了 10 个石头"},
+                         refs={"tool_call_id": "c1"}))
+        messages = project(events, Profile(), Budget(now=T0 + 600))
+
+        tools = [m for m in messages if m.get("role") == "tool"]
+        assert [m["content"] for m in tools] == ["script 完成：挖了 10 个石头"]
+        assert len(tools) == 1
+
+    def test_completion_without_call_keeps_its_text(self):
+        events = [ev(1, "tool_result", {"ok": True, "brief": "孤立的完成回执"},
+                     refs={"tool_call_id": "unknown"})]
+        messages = project(events, Profile(), Budget(now=T0 + 600))
+        assert any("孤立的完成回执" in (m.get("content") or "") for m in messages)
+
+    def test_superseded_results(self):
+        events = tool_group(1, brief="script 已受理")
+        events.append(ev(3, "tool_result", {"ok": True, "brief": "script 完成"},
+                         refs={"tool_call_id": "c1"}))
+        assert superseded_results(events) == {2}

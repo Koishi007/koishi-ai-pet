@@ -356,7 +356,8 @@ class PlaytogetherBridgeClient:
             except Exception as e:
                 logger.warning(f"[PlaytogetherBridge] event handler failed: {e}")
 
-    def call(self, op: str, args: dict | None = None, timeout_s: float = REPLY_TIMEOUT_S) -> dict:
+    def call(self, op: str, args: dict | None = None, timeout_s: float = REPLY_TIMEOUT_S,
+             tool_call_id: str = "") -> dict:
         """同步调用一个 op；超时按 `timeout` 错误码抛出。"""
         loop = self._loop
         ws = self._ws
@@ -371,6 +372,7 @@ class PlaytogetherBridgeClient:
         async def _send():
             await ws.send(json.dumps({
                 "type": "call", "id": request_id, "op": op, "args": args or {},
+                "tool_call_id": tool_call_id,
             }))
 
         try:

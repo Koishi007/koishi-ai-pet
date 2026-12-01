@@ -73,3 +73,27 @@ test('空 code 直接拒绝', async () => {
   await assert.rejects(run({}, { code: '   ' }, { cancelled: false }, fakeCallOp({}).callOp),
                        /code 为空/);
 });
+
+test('循环里同签名的 op 调用在 steps 里只留一条', async () => {
+  const { ScriptOp } = require('../src/games/minecraft/ops/scripting');
+
+  const ctx = {
+    bot: {}, settings: {}, state: {},
+    tasks: { snapshot: () => ({ op: 'script', state: 'done', queued: 0 }) },
+  };
+  const script = new ScriptOp('script', ctx, {
+    code: 'for (let i = 0; i < 5; i += 1) await bot.dig({ x: 1, y: 64, z: 2 });\nreturn "ok";',
+  }, {
+    needsBot: false,
+    createOp: (name, innerCtx, args) => {
+      const op = new (require('../src/runtime/op').Op)(name, innerCtx, args, {});
+      op.execute = async () => ({ ok: true, data: { headline: `挖了 ${name}` } });
+      return op;
+    },
+  });
+
+  await script.run();
+  assert.strictEqual(script.calls, 5);
+  assert.strictEqual(script.steps.length, 1);
+  assert.strictEqual(script.steps[0].count, 5);
+});

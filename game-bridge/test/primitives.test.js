@@ -4,7 +4,9 @@ const test = require('node:test');
 const assert = require('node:assert');
 const Vec3 = require('vec3');
 
-const { blocksSelf, hasSupport, placeAt } = require('../src/games/minecraft/actions');
+const {
+  blocksSelf, hasSupport, placeAt, placeCraftingTable,
+} = require('../src/games/minecraft/primitives');
 
 function botAt(x, y, z) {
   return { entity: { position: new Vec3(x, y, z) } };
@@ -83,4 +85,52 @@ test('placeAt 有参照块但服务器拒绝时带出原话', async () => {
   const bot = placeBot([[4, 63, 4]], new Error('Server refused to place'));
   await assert.rejects(placeAt(bot, { name: 'dirt' }, new Vec3(4, 64, 4)),
                        /Server refused to place/);
+});
+
+function tableBot(items, blocks, recipes) {
+  const placed = new Map();
+  const keyOf = (position) => `${position.x},${position.y},${position.z}`;
+  return {
+    entity: { position: new Vec3(0.5, 64, 0.5) },
+    inventory: { items: () => items.slice() },
+    registry: { itemsByName: { crafting_table: { id: 1 } } },
+    recipesFor: () => recipes || [],
+    craft: async () => {},
+    blockAt: (position) => {
+      const key = keyOf(position);
+      if (placed.has(key)) return { ...placed.get(key), position };
+      const name = blocks[key] || 'air';
+      return { name, boundingBox: name === 'air' ? 'empty' : 'block', position };
+    },
+    equip: async () => {},
+    placeBlock: async (ref, face) => {
+      const key = keyOf(ref.position.plus(face));
+      placed.set(key, { name: 'crafting_table', boundingBox: 'block' });
+    },
+  };
+}
+
+test('没有台子也没有木板：说明材料不够，不返回 null', async () => {
+  await assert.rejects(placeCraftingTable(tableBot([], {}, [])),
+                       /没有木板或材料不够/);
+});
+
+test('脚边四格都被占：说明哪格是什么', async () => {
+  const items = [{ name: 'crafting_table', count: 1 }];
+  const blocks = {
+    '1,64,0': 'stone', '-1,64,0': 'stone',
+    '0,64,1': 'stone', '0,64,-1': 'stone',
+  };
+  await assert.rejects(placeCraftingTable(tableBot(items, blocks)),
+                       /不是空格，那里是 stone/);
+});
+
+test('有空格且有支撑：放下工作台并返回方块', async () => {
+  const items = [{ name: 'crafting_table', count: 1 }];
+  const blocks = {
+    '1,63,0': 'stone',
+    '-1,64,0': 'stone', '0,64,1': 'stone', '0,64,-1': 'stone',
+  };
+  const placed = await placeCraftingTable(tableBot(items, blocks));
+  assert.equal(placed.name, 'crafting_table');
 });

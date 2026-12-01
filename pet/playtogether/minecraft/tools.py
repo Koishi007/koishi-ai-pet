@@ -71,7 +71,7 @@ def _session_handler(client, op_name: str, is_async: bool):
         # 游戏调用一律 operate 帧，不按入口分读写
         TOOL_CTX.play_action_frame("operate", 0)
         try:
-            data = client.call(op_name, kwargs)
+            data = client.call(op_name, kwargs, tool_call_id=TOOL_CTX.current_call_id)
         except BridgeError as e:
             if is_async:
                 return {"headline": f"{op_name} 未受理：{e.code}",

@@ -2,21 +2,15 @@
 
 /** 生存、姿态与社交类 op：睡、钓、吃、打、递东西、蹲、跳。 */
 
-const Vec3 = require('vec3');
 const {
-  vecOf, requireBot, itemByName, findNearestBlock, findPlayerEntity, isEdible, waitFor,
-  waitForGoal, unknownBlock, haltPath, swingAt, physicsStalled,
+  itemByName, findPlayerEntity, isEdible, waitForGoal, swingAt, nameOf, vecOf,
 } = require('../util');
+const { compile, snapshotOf } = require('../wait');
 const perception = require('../perception');
-const { surveyOf } = perception;
-const recipes = require('../recipes');
-const { checkCommand, looksFailed } = require('../commands');
 const {
-  waitReplies, placeAt, blocksSelf, hasSupport, cropAge, bestBlock, waitForClear,
-  waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear,
-  MATURE_AGE, CROP_NAMES, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE,
-  GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,
-} = require('../actions');
+  waitForGround, waitForAirborne, pause, goalsNear,
+  GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT,
+} = require('../primitives');
 const { Op } = require('../../../runtime/op');
 
 class SleepOp extends Op {
@@ -31,7 +25,7 @@ class SleepOp extends Op {
     bot.pathfinder.setGoal(goalsNear(bed.position.x, bed.position.y, bed.position.z, 2));
     await waitForGoal(bot, 20000);
     await bot.sleep(bed);
-    return { ok: true, data: { headline: '睡下了' } };
+    return { ok: true, data: { headline: '睡下了', position: vecOf(bot.entity) } };
   }
 }
 
@@ -43,7 +37,11 @@ class FishOp extends Op {
     if (!rod) throw new Error('背包里没有鱼竿');
     await bot.equip(rod, 'hand');
     const caught = await bot.fish();
-    return { ok: true, data: { headline: caught ? `钓到 ${caught.name}` : '钓上来一条鱼' } };
+    return { ok: true, data: {
+      headline: caught ? `钓到 ${caught.name}` : '钓上来一条鱼',
+      item: caught ? caught.name : '',
+      count: 1,
+    } };
   }
 }
 
@@ -59,7 +57,11 @@ class EatOp extends Op {
       this.ctx.state.food = bot.food;
       this.ctx.state.inventory = perception.snapshotInventory(bot);
     }
-    return { ok: true, data: { headline: `吃了 ${food.name}，饥饿 ${bot.food}/20` } };
+    return { ok: true, data: {
+      headline: `吃了 ${food.name}，饥饿 ${bot.food}/20`,
+      item: food.name,
+      food: bot.food,
+    } };
   }
 }
 
@@ -67,14 +69,18 @@ class AttackOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const wanted = String(this.args.name);
+    const wanted = nameOf(this.args);
     // 玩家实体的 name 恒为 'player'，先按 username 找人，再退回实体类型名
     const target = findPlayerEntity(bot, wanted)
       || Object.values(bot.entities).find(
         (entity) => entity !== bot.entity && entity.name === wanted);
     if (!target) throw new Error(`附近没有 ${wanted}`);
     await swingAt(bot, target);
-    return { ok: true, data: { headline: `攻击了 ${wanted}` } };
+    return { ok: true, data: {
+      headline: `攻击了 ${wanted}`,
+      target: wanted,
+      position: vecOf(target),
+    } };
   }
 }
 
@@ -82,11 +88,11 @@ class GiveToPlayerOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const who = String(this.args.name || '').trim();
+    const who = nameOf(this.args, 'name');
     if (!who) throw new Error('要递给谁，用 name 指定玩家');
     const target = findPlayerEntity(bot, who);
     if (!target) throw new Error(`附近没有 ${who}`);
-    const wanted = String(this.args.item || '').trim();
+    const wanted = nameOf(this.args);
     const item = itemByName(bot, wanted);
     if (!item) throw new Error(`背包里没有 ${wanted}`);
     const amount = Number(this.args.count || 0);
@@ -104,6 +110,8 @@ class GiveToPlayerOp extends Op {
     const left = itemByName(bot, item.name);
     return { ok: true, data: {
       headline: `把 ${item.name}×${count} 丢到 ${who} 脚边，背包里还剩 ${left ? left.count : 0}`,
+      target: who,
+      item: item.name,
       count, remaining: left ? left.count : 0,
     } };
   }
@@ -128,7 +136,7 @@ class SneakOp extends Op {
       try { bot.setControlState('sneak', false); } catch (error) { /* 已断开 */ }
     }
     if (!done) throw new Error('已取消');
-    return { ok: true, data: { headline: `蹲起 ${done} 次` } };
+    return { ok: true, data: { headline: `蹲起 ${done} 次`, count: done, position: vecOf(bot.entity) } };
   }
 }
 
@@ -159,8 +167,61 @@ class JumpOp extends Op {
     if (!done) throw new Error(stopReason || '一次也没跳起来');
     return { ok: true, data: {
       headline: `跳了 ${done} 次${stopReason ? `，后面停住：${stopReason}` : ''}`,
+      count: done,
+      position: vecOf(bot.entity),
     } };
   }
 }
 
-module.exports = { SleepOp, FishOp, EatOp, AttackOp, GiveToPlayerOp, SneakOp, JumpOp };
+/** 等一组条件成立：任一满足即返回，全不满足则等到超时。 */
+class WaitOp extends Op {
+  async execute() {
+  
+    const ctx = this.ctx;
+    const anyMode = String(this.args.mode || 'any') === 'any';
+    const until = Array.isArray(this.args.until) ? this.args.until
+      : (this.args.until ? [this.args.until] : []);
+    if (!until.length) throw new Error('wait 要至少给一个条件：until: [{type:"health", min:16}]');
+    const compiled = [];
+    for (const condition of until) {
+      const one = compile(condition);
+      if (!one.ok) throw new Error(one.reason);
+      compiled.push(one);
+    }
+    const timeout = Number(this.args.timeoutMs || 15000);
+    const poll = Number(this.args.intervalMs || 200);
+    const wanted = compiled.map((item) => item.text).join(anyMode ? ' 或 ' : ' 且 ');
+    let snap = snapshotOf(ctx);
+    let met = [];
+    const satisfied = () => {
+      const result = compiled.map((item) => item.check(snap));
+      met = compiled.filter((item, index) => result[index]).map((item) => item.text);
+      return anyMode ? met.length > 0 : met.length === compiled.length;
+    };
+    const deadline = Date.now() + Math.max(0, timeout);
+    while (Date.now() < deadline) {
+      if (this.cancelled) throw new Error('已取消');
+      snap = snapshotOf(ctx);
+      if (satisfied()) break;
+      await new Promise((resolve) => {
+        const handle = setTimeout(resolve, poll);
+        if (handle.unref) handle.unref();
+      });
+    }
+    snap = snapshotOf(ctx);
+    if (!satisfied()) {
+      throw new Error(`${Math.round(timeout / 1000)} 秒内没等到：${wanted}；`
+        + `现在是血量 ${snap.health}、饱食度 ${snap.food}、背包 ${Object.keys(snap.inventory).length} 种`);
+    }
+    return { ok: true, data: {
+      headline: `等到了：${met.join('、')}`,
+      met,
+      wanted,
+      health: snap.health,
+      food: snap.food,
+      position: vecOf({ position: ctx.bot.entity.position }),
+    } };
+  }
+}
+
+module.exports = { SleepOp, FishOp, EatOp, AttackOp, GiveToPlayerOp, SneakOp, JumpOp, WaitOp };

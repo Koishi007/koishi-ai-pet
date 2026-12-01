@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 from pet.playtogether.minecraft.core import (
-    OBSERVE_FAIL_LIMIT, MinecraftAdapter,
+    OBSERVE_FAIL_LIMIT, PLAYTOGETHER_NAME, MinecraftAdapter,
 )
 
 STATE = {
@@ -35,7 +35,7 @@ class FakeClient:
         self.raises = raises
         self.calls: list = []
 
-    def call(self, op, args=None, timeout_s=None):
+    def call(self, op, args=None, timeout_s=None, tool_call_id=""):
         self.calls.append(op)
         if self.raises:
             raise self.raises
@@ -75,7 +75,7 @@ class TestSceneText:
     def test_includes_position_health_and_task(self):
         adapter = make_adapter()
         text = adapter.scene_text(adapter.observe())
-        assert "[实时场面]" in text
+        assert PLAYTOGETHER_NAME in text
         assert "64" in text
         assert "18" in text
         assert "没有进行中的动作" in text
@@ -101,12 +101,22 @@ class TestPromptGuide:
     def test_guide_lists_bridge_catalog(self):
         adapter = make_adapter()
         adapter.client.catalog = [
-            {"name": "goto", "args": {"x": "number", "range": "number?"}, "desc": "寻路到坐标"},
+            {"name": "goto", "args": {"x": "number", "range": "number?"},
+             "returns": "{position:{x,y,z}}", "desc": "寻路到坐标"},
             {"name": "script", "args": {"code": "string"}, "desc": "脚本自身不列"},
         ]
         text = adapter.prompt_guide()
-        assert "- goto(x:number, range:number?) 寻路到坐标" in text
+        assert "- goto(x:number, range:number?) → {position:{x,y,z}} 寻路到坐标" in text
         assert "\n- script(" not in text
+
+    def test_guide_has_a_script_section_with_runnable_examples(self):
+        """示例是模型照抄的模板，必须覆盖入口、循环与返回值三种用法。"""
+        text = make_adapter().prompt_guide()
+        section = text.split("[脚本规范]")[-1]
+        assert "await bot.<op名>" in section
+        assert "for (" in section
+        assert "return" in section
+        assert section.count("```js") >= 3
 
 
 class TestRhythm:
@@ -177,19 +187,25 @@ class TestSelfStartWishes:
         assert adapter.wish_done(wish, {"inventory": self.inventory(29)}) is False
 
     @staticmethod
-    def heal_text(rhythm):
+    def heal_wish(rhythm):
         wishes = make_adapter().self_start_wishes(rhythm)
-        return next(item["text"] for item in wishes if item["key"] == "heal")
+        return next(item for item in wishes if item["key"] == "heal")
 
-    def test_heal_asks_to_run_when_hostile_is_close(self):
-        text = self.heal_text({"health": 6,
+    def test_heal_points_at_the_close_hostile(self):
+        wish = self.heal_wish({"health": 6,
                                "danger": {"hostiles": [{"name": "zombie", "distance": 3}]}})
-        assert "zombie" in text
-        assert "跑开" in text
+        assert wish["text_key"] == "heal_near"
+        assert wish["params"] == {"hostile": "zombie"}
 
-    def test_heal_asks_for_cover_when_quiet(self):
-        text = self.heal_text({"health": 6, "danger": {"hostiles": []}})
-        assert "背靠墙" in text
+    def test_heal_falls_back_to_cover_when_quiet(self):
+        wish = self.heal_wish({"health": 6, "danger": {"hostiles": []}})
+        assert wish["text_key"] == "heal_quiet"
+
+    def test_unknown_text_key_renders_empty(self):
+        from pet.playtogether.minecraft.prompt_guide import wish_text
+
+        assert wish_text("no_such_key") == ""
+        assert wish_text("heal_near", {}) == ""
 
 
 class TestTools:

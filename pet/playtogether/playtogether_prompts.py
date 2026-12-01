@@ -68,6 +68,45 @@ _OUTPUT_SPEC = f"""[输出格式]
 可用 Emotion: {_EMOTION_LIST}
 必填：Summary；其余可省略"""
 
+# user 段的两级标题：## 是大段，### 是大段里的块
+SECTION_FMT = "## {title}"
+BLOCK_FMT = "### {title}"
+
+STATE_TITLE = "当前状态"
+STATE_NOTE = "（这一刻的实时读数；下面的事件可能发生在此刻之前，带时间前缀的按前缀算）"
+WHY_TITLE = "你需要关注的信息"
+
+TURN_STEPS = """按以下步骤想和行动：
+
+1. 先看清「当前状态」：你在哪、还剩多少血和饱食度、周围有什么
+2. 再看「你需要关注的信息」下面的各块，按每块末尾那句话反应；主人说话时先回应主人
+3. 有危险或情况变化先处理，再回到原来的打算
+4. 定下这一步做什么，然后立刻用 script 真正执行：只说话或只在 Summary 里写打算，游戏里什么都不会发生；动作下发后等结果回来再决定下一步
+5. 按[输出格式]写出完整输出，只有值得长期记住的事才写 Memory"""
+
+# 条目在队列里等待的时长前缀；阈值以下当作当下，不标时间
+AGE_FLOOR_S = 5.0
+AGE_UNITS = ((3600, "小时前"), (60, "分钟前"), (1, "秒前"))
+
+# 系统包内置类型的 user 段分块标题与应对方向；task_done 不进 user 段，
+# 它的结果由事件日志投影成 role:tool 交给模型
+SYSTEM_HINTS = {
+    "query": ("主人在说", "主人正等着你回应，先接话，再接着做手上的事"),
+    "tick": ("提醒", "心里惦记着这件事，有话说就顺口带一句"),
+    "self_start": ("没人找你，你自己决定做什么",
+                   "自己拿主意，先做两三步就停，回来看结果，别一口气规划到底"),
+}
+
+
+def section(title: str) -> str:
+    """大段标题。"""
+    return SECTION_FMT.format(title=title)
+
+
+def block(title: str) -> str:
+    """大段内部的块标题。"""
+    return BLOCK_FMT.format(title=title)
+
 
 def _mode_block(playtogether_name: str) -> str:
     """模式切换写成静态事实：会话期间不变，写在系统提示里逐轮可见且不占窗口配额。"""
@@ -88,6 +127,11 @@ def _personality_blocks() -> list[str]:
     if examples:
         blocks.append(f"{_PERSONALITY_EXAMPLES_TITLE}\n{examples}")
     return blocks
+
+
+def system_hint(type_id: str) -> tuple[str, str]:
+    """系统包类型在 user 段里的分块标题与应对方向；未登记返回空串对。"""
+    return SYSTEM_HINTS.get(type_id, ("", ""))
 
 
 def build_system_prompt(playtogether_name: str, guide: str = "", memory: str = "") -> str:

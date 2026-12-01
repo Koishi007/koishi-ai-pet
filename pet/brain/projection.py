@@ -193,6 +193,20 @@ def replay_args(call: Event, mode: str = "minimal") -> str:
     return "{}"
 
 
+def superseded_results(events: list) -> set:
+    """同一 `tool_call_id` 只认最后一条 `tool_result`；返回更早那些的 seq。"""
+    latest: dict = {}
+    for event in events:
+        if event.type != "tool_result":
+            continue
+        call_id = event.refs.get("tool_call_id")
+        if call_id:
+            latest[call_id] = max(latest.get(call_id, 0), event.seq)
+    return {event.seq for event in events
+            if event.type == "tool_result" and event.refs.get("tool_call_id")
+            and event.seq != latest[event.refs["tool_call_id"]]}
+
+
 def format_event_time(ts: float, now: float = 0.0) -> str:
     """事件时间前缀；now 为 0 时只输出时钟。"""
     ref = datetime.fromtimestamp(ts)
@@ -292,12 +306,15 @@ def _build_items(events: list, snapshot: Optional[Event],
                  ranges: list[tuple[int, int]], stats: dict) -> list[_Item]:
     # 第一遍先建组，第二遍按事件顺序插入组 item
     groups: dict[str, _Group] = {}
+    by_call: dict[str, str] = {}
     for event in events:
         if event.type not in ("tool_call", "tool_result"):
             continue
         if _hidden(event.seq, ranges):
             continue
-        gid = event.group_id or f"orphan-{event.seq}"
+        call_id = event.refs.get("tool_call_id") or event.payload.get("tool_call_id") or ""
+        # 完成回执不带 group_id，按调用 id 归回原组；同 id 后写的结果覆盖先写的
+        gid = event.group_id or by_call.get(call_id) or f"orphan-{event.seq}"
         group = groups.get(gid)
         if group is None:
             group = _Group(gid, event.seq, event.ts)
@@ -306,8 +323,9 @@ def _build_items(events: list, snapshot: Optional[Event],
             group.seq = min(group.seq, event.seq)
         if event.type == "tool_call":
             group.calls.append(event)
+            if call_id:
+                by_call[call_id] = gid
         else:
-            call_id = event.refs.get("tool_call_id") or event.payload.get("tool_call_id") or ""
             group.results[call_id] = event
 
     items: list[_Item] = []
@@ -524,7 +542,8 @@ def _render_group(group: _Group, profile: Profile) -> list[dict]:
     if channel == "none":
         return [{"role": "assistant", "content": aside_text}] if aside_text else []
 
-    note = f"{_NOTE_PREFIX}\n" + join_briefs(group.calls, group)
+    # 只有结果没有调用的组：正文按环境记录留下，不丢
+    note = f"{_NOTE_PREFIX}\n" + join_briefs(group.calls or list(group.results.values()), group)
     if channel == "system-note":
         out = []
         if aside_text:

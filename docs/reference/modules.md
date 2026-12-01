@@ -97,12 +97,12 @@
 | `pet/playtogether/minecraft/core.py` | Minecraft 适配器：观察字段、节奏与收场判定。本模块零 Qt，不描述界面。 | `MinecraftAdapter` |
 | `pet/playtogether/minecraft/login.py` | 正版登录：拉起设备码授权子进程，把验证码与进度交给面板；凭据落在 app_dir()/minecraft_auth。 | `login_script()` `auth_directory()` `node_available()` `has_cache()` `clear_cache()` `LoginProcess` |
 | `pet/playtogether/minecraft/panel.py` | Minecraft 面板：连接设置、运行参数、状态显示与开始结束。 | `config_path()` `example_path()` `load_game_config()` `save_game_config()` `MinecraftPanel` |
-| `pet/playtogether/minecraft/prompt_guide.py` | Minecraft 的系统提示块：脚本入口、方块命名与固定地点这些游戏语义。 | `catalog_text()` `guide_text()` |
+| `pet/playtogether/minecraft/prompt_guide.py` | Minecraft 的提示文本：系统提示块、op 清单、事件分块标题与心愿文案。 | `catalog_text()` `guide_text()` `event_hint()` `wish_text()` `feeling_note()` |
 | `pet/playtogether/minecraft/style.py` | Minecraft 面板样式：选择器留在本模块，取值走 `pet.theme`。 |  |
 | `pet/playtogether/minecraft/tools.py` | 会话工具：脚本入口与它的三个配套，随会话登记、结束后移除。 | `attach_tools()` `detach_tools()` |
 | `pet/playtogether/playtogether_catalog.py` | 游戏登记与配置：有哪些游戏、显示名与面板工厂、适配器工厂、各自的私有配置。 | `PlaytogetherEntry` `register_playtogether()` `registered_playtogethers()` `find_playtogether()` `load_playtogethers()` `load_playtogether_settings()` |
 | `pet/playtogether/playtogether_output.py` | 游戏会话的输出规范：`PlaytogetherSessionOutput` 与行标签解析。字段集不含 `Action`/`Mood`/`Vitals`。 | `PlaytogetherSessionOutput` `parse()` |
-| `pet/playtogether/playtogether_prompts.py` | 游戏会话的系统提示：固定段、条件段与任务段分层组装，静态块逐轮不变。 | `build_system_prompt()` |
+| `pet/playtogether/playtogether_prompts.py` | 游戏会话的系统提示：固定段、条件段与任务段分层组装，静态块逐轮不变。 | `section()` `block()` `system_hint()` `build_system_prompt()` |
 | `pet/playtogether/qt_host.py` | Qt 边界：定时器、线程派发与会话持有。`QTimer` 由 `pet/app.py` 注入，顶层不导入 Qt。 | `PlaytogetherSessionHost` |
 | `pet/playtogether/session.py` | 会话内核：单推进点 `pump()`。内核不含 Qt，也不做 I/O，线程约束由宿主保证。 | `Hold` `PlaytogetherSession` |
 | `pet/playtogether/session_window.py` | 会话窗口：进入与离开游戏会话、启动恢复、结束摘要写回。事件按 `session_id` 隔离，切会话即切窗口。 | `enter_session()` `leave_session()` `recover_on_startup()` `flatten_events()` `write_summary()` `summary_messages()` |

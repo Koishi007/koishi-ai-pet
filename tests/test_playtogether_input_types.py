@@ -57,8 +57,12 @@ class TestSystemTypes:
         for item in input_types().values():
             assert item.event_type == "" or item.event_type in EVENT_TYPES
 
-    def test_task_done_maps_to_system_note(self):
-        assert lookup("task_done").event_type == "system_note"
+    def test_task_done_is_a_completion(self):
+        spec = lookup("task_done")
+        assert spec.completion is True
+        assert spec.event_type == "tool_result"
+        # 结果由 role:tool 交给模型，user 段不再单独渲染一份
+        assert spec.label == ""
 
     def test_query_maps_to_user_msg(self):
         assert lookup("query").event_type == "user_msg"
@@ -67,6 +71,7 @@ class TestSystemTypes:
         spec = lookup("end")
         assert spec.delivery is Delivery.CONTROL
         assert spec.event_type == ""
+        assert spec.label == ""
 
     def test_only_control_types_carry_a_handler(self):
         for item in input_types().values():

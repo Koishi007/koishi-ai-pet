@@ -11,6 +11,7 @@ from pet.playtogether import get_playtogether_host, init_playtogether_session, s
 from pet.playtogether.playtogether_catalog import find_playtogether, load_playtogethers
 from pet.playtogether.session_window import SessionFinisher, enter_session, leave_session
 from pet.playtogether.turn import PlaytogetherTurn, history_messages
+from pet.tools.context import TOOL_CTX
 from pet.tools.registry import TOOL_REGISTRY
 
 logger = logging.getLogger(__name__)
@@ -59,7 +60,8 @@ class PlaytogetherWiring:
             finish=self._finish,
             turn=self._turn_for_call,
             record_turn=self._record_turn,
-            record_note=self._record_note,
+            record_entry=self._record_entry,
+            record_completion=TOOL_CTX.complete_async,
             run_in_background=self._run_in_background,
             memory_sink=lambda line: self._run_in_background(
                 lambda: self._save_memory(line)),
@@ -175,7 +177,9 @@ class PlaytogetherWiring:
         except Exception as e:
             logger.warning(f"[playtogether] observe failed: {e}")
             return ""
-        return self._adapter.scene_text(observation)
+        parts = [self._adapter.scene_text(observation),
+                 self._adapter.feeling_text(observation)]
+        return "\n".join(part for part in parts if part)
 
     def _speak(self, text: str) -> None:
         # 不走 TOOL_CTX.speech：那里无条件发信号，拦不住会话结束之后才到的台词
@@ -206,7 +210,7 @@ class PlaytogetherWiring:
         """把本轮输出写进当前会话的事件日志。"""
         self._append("assistant_turn", output.assistant_fields())
 
-    def _record_note(self, event_type: str, text: str):
+    def _record_entry(self, event_type: str, text: str):
         """把入队条目写进事件日志，摘要与投影都从这里读；返回落库的事件。"""
         return self._append(event_type, {"text": text})
 

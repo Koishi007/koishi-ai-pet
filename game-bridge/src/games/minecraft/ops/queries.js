@@ -3,20 +3,11 @@
 /** 查询与轻交互类 op：类内自实现，生命周期在基类。 */
 
 const Vec3 = require('vec3');
-const {
-  vecOf, requireBot, itemByName, findNearestBlock, findPlayerEntity, isEdible, waitFor,
-  waitForGoal, unknownBlock, haltPath, swingAt, physicsStalled,
-} = require('../util');
+const { requireBot, unknownBlock, pointOf, nameOf, vecOf } = require('../util');
 const perception = require('../perception');
 const { surveyOf } = perception;
-const recipes = require('../recipes');
 const { checkCommand, looksFailed } = require('../commands');
-const {
-  waitReplies, placeAt, blocksSelf, hasSupport, cropAge, bestBlock, waitForClear,
-  waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear,
-  MATURE_AGE, CROP_NAMES, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE,
-  GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,
-} = require('../actions');
+const { waitReplies } = require('../primitives');
 const { Op } = require('../../../runtime/op');
 
 class StateOp extends Op {
@@ -53,7 +44,8 @@ class ScriptStatusOp extends Op {
     if (!script) {
       return { ok: true, data: { headline: '还没跑过脚本', script: null, steps: [] } };
     }
-    const steps = script.steps.map((op) => op.describe());
+    const steps = script.steps.map((step) => step.describe());
+    const calls = script.calls || steps.length;
     const seconds = Math.round(script.elapsedMs / 100) / 10;
     const state = script.status === 'running'
       ? `运行中，已跑 ${seconds} 秒`
@@ -64,9 +56,11 @@ class ScriptStatusOp extends Op {
           : `失败：${script.error}`;
     const last = steps.length ? `；最近一步 ${steps[steps.length - 1]}` : '';
     const rest = queued ? `，另有 ${queued} 个排队` : '';
+    const total = calls > steps.length ? `共调用 ${calls} 次、${steps.length} 类` : `已调用 ${calls} 个 op`;
     return { ok: true, data: {
-      headline: `脚本${state}，已调用 ${steps.length} 个 op${last}${rest}`,
-      script: { state: script.status, elapsed_ms: script.elapsedMs, steps: steps.length },
+      headline: `脚本${state}，${total}${last}${rest}`,
+      script: { state: script.status, elapsed_ms: script.elapsedMs,
+                steps: steps.length, calls },
       steps,
       queued,
     } };
@@ -81,6 +75,7 @@ class PlayersOp extends Op {
     const names = Object.keys(this.ctx.bot.players || {});
     return { ok: true, data: {
       headline: `在线 ${names.length} 人：${names.join('、')}`,
+      count: names.length,
       players: names,
     } };
   }
@@ -127,7 +122,7 @@ class ReadSignOp extends Op {
   
     const missing = requireBot(this.ctx);
     if (missing) return missing;
-    const position = new Vec3(Number(this.args.x), Number(this.args.y), Number(this.args.z));
+    const position = pointOf(this.args);
     const block = this.ctx.bot.blockAt(position);
     if (!block) return { ok: false, code: 'no_block', reason: '该坐标没有方块' };
     if (!block.name || !block.name.includes('sign')) {
@@ -139,6 +134,7 @@ class ReadSignOp extends Op {
       : [];
     return { ok: true, data: {
       headline: text.length ? `牌上写着：${text.join(' / ')}` : '牌上是空的',
+      position: vecOf(block),
       lines: text,
     } };
   }
@@ -149,24 +145,27 @@ class FindBlockOp extends Op {
   
     const missing = requireBot(this.ctx);
     if (missing) return missing;
-    const bad = unknownBlock(this.ctx.bot, String(this.args.name));
+    const bad = unknownBlock(this.ctx.bot, nameOf(this.args));
     if (bad) return { ok: false, code: 'unknown_block', reason: bad };
     const distance = Number(this.args.maxDistance || 32);
     const block = this.ctx.bot.findBlock({
-      matching: (candidate) => candidate && candidate.name === this.args.name,
+      matching: (candidate) => candidate && candidate.name === nameOf(this.args),
       maxDistance: distance,
     });
     if (!block) {
       return { ok: true, data: {
-        headline: `${distance} 格内没找到 ${this.args.name}`,
+        headline: `${distance} 格内没找到 ${nameOf(this.args)}`,
         found: false,
+        item: nameOf(this.args),
+        position: null,
       } };
     }
     return { ok: true, data: {
-      headline: `最近的 ${this.args.name} 在 ${vecOf({ position: block.position }).x}, `
+      headline: `最近的 ${nameOf(this.args)} 在 ${vecOf(block).x}, `
         + `${Math.round(block.position.y)}, ${Math.round(block.position.z)}`,
       found: true,
-      position: vecOf({ position: block.position }),
+      item: block.name,
+      position: vecOf(block),
     } };
   }
 }
@@ -227,6 +226,9 @@ class CommandOp extends Op {
     const reply = replies.length ? replies[replies.length - 1] : '';
     return { ok: true, data: {
       headline: reply ? `/${checked.verb}：${reply.slice(0, 80)}` : `已执行 /${checked.verb}（服务器没回话）`,
+      command: checked.text,
+      reply,
+      replies,
     } };
   }
 }

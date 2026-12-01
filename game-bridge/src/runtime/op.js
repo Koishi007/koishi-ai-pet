@@ -42,6 +42,7 @@ class Op {
     // 0 表示不设上限；异步动作的时长取决于世界，默认不拦
     this.timeoutMs = opts.timeoutMs || 0;
     this.needsBot = opts.needsBot !== false;
+    this.toolCallId = opts.toolCallId || '';
     this.startedAt = 0;
     this.finishedAt = 0;
     this._controller = new AbortController();

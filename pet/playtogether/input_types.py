@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
 
+from pet.playtogether.playtogether_prompts import system_hint
+
 
 class Joins(Enum):
     """输入随哪一次模型调用交出去。"""
@@ -56,6 +58,9 @@ class InputType:
     handler: Callable | None = None     # 控制条目的执行函数，入参是会话
     owner: str = ""
     priority: int = PRIORITY_EVENT      # 开轮优先级，事件 0 先于自驱 1
+    completion: bool = False            # 异步完成回执，落库为 tool_result
+    label: str = ""                     # user 段里的分块标题；空表示不交给模型
+    hint: str = ""                      # 这类输入到达时该怎么做，写在分块末尾
 
     def __post_init__(self):
         if (self.delivery is Delivery.CONTROL) != (self.handler is not None):
@@ -80,6 +85,8 @@ class InputType:
         """落库的事件 type；`meta` 的类型不落库。"""
         if self.meta:
             return ""
+        if self.completion:
+            return "tool_result"
         return "user_msg" if self.from_owner else "system_note"
 
 
@@ -87,15 +94,15 @@ def _end_session(session) -> None:
     session.end(reason="user")
 
 
-# 系统包内置五个通用类型，首次查表时构造
+# 系统包内置五个通用类型，首次查表时构造；文案在 playtogether_prompts 的 SYSTEM_HINTS
 _SYSTEM_ROWS: tuple[tuple, ...] = (
-    ("query", Delivery.STEER, True, True, False, False, None, PRIORITY_EVENT),
-    ("end", Delivery.CONTROL, False, False, True, False, _end_session, PRIORITY_EVENT),
-    ("tick", Delivery.AMBIENT, False, False, False, False, None, PRIORITY_EVENT),
+    ("query", Delivery.STEER, True, True, False, False, None, PRIORITY_EVENT, False),
+    ("end", Delivery.CONTROL, False, False, True, False, _end_session, PRIORITY_EVENT, False),
+    ("tick", Delivery.AMBIENT, False, False, False, False, None, PRIORITY_EVENT, False),
     # 动作完成是继续决策的时机：恒急，否则要等满最长等待才开下一轮
-    ("task_done", Delivery.STEER, True, False, False, False, None, PRIORITY_EVENT),
+    ("task_done", Delivery.STEER, True, False, False, False, None, PRIORITY_EVENT, True),
     # 自驱：没人找她时自己开一轮，只在没有事件急件时开
-    ("self_start", Delivery.STEER, True, False, False, False, None, PRIORITY_SELF),
+    ("self_start", Delivery.STEER, True, False, False, False, None, PRIORITY_SELF, False),
 )
 
 _TABLE: dict[str, InputType] = {}
@@ -104,17 +111,21 @@ _TABLE: dict[str, InputType] = {}
 def _ensure_system_rows() -> None:
     if _TABLE:
         return
-    for type_id, delivery, urgent, from_owner, meta, interrupts, handler, priority in _SYSTEM_ROWS:
+    for (type_id, delivery, urgent, from_owner, meta, interrupts, handler, priority,
+         completion) in _SYSTEM_ROWS:
+        label, hint = system_hint(type_id)
         _TABLE[type_id] = InputType(
             type_id=type_id, delivery=delivery, always_urgent=urgent,
             from_owner=from_owner, meta=meta, interrupts=interrupts, handler=handler,
-            owner="playtogether", priority=priority)
+            owner="playtogether", priority=priority, completion=completion,
+            label=label, hint=hint)
 
 
 def register(type_id: str, delivery: Delivery, *, always_urgent: bool = False,
              from_owner: bool = False, meta: bool = False, interrupts: bool = False,
              handler: Callable | None = None, owner: str = "",
-             priority: int = PRIORITY_EVENT) -> None:
+             priority: int = PRIORITY_EVENT, completion: bool = False,
+             label: str = "", hint: str = "") -> None:
     """登记一种输入类型。同一个 id 只能登记一次。"""
     _ensure_system_rows()
     if type_id in _TABLE:
@@ -122,7 +133,8 @@ def register(type_id: str, delivery: Delivery, *, always_urgent: bool = False,
     _TABLE[type_id] = InputType(
         type_id=type_id, delivery=delivery, always_urgent=always_urgent,
         from_owner=from_owner, meta=meta, interrupts=interrupts,
-        handler=handler, owner=owner, priority=priority)
+        handler=handler, owner=owner, priority=priority, completion=completion,
+        label=label, hint=hint)
 
 
 def lookup(type_id: str) -> InputType:

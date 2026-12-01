@@ -9,8 +9,9 @@ const {
 } = require('../navigation');
 const {
   findNearestBlock, findPlayerEntity, unknownBlock, physicsStalled, haltPath, vecOf,
+  pointOf, nameOf,
 } = require('../util');
-const { goalsNear } = require('../actions');
+const { goalsNear } = require('../primitives');
 const { log } = require('../../../log');
 const { Op } = require('../../../runtime/op');
 
@@ -19,11 +20,15 @@ class GotoOp extends Op {
   
     const bot = this.ctx.bot;
     const range = Number(this.args.range || 1);
-    await walkTo(this.ctx, `goto (${this.args.x}, ${this.args.y}, ${this.args.z})`,
-                 goalsNear(Number(this.args.x), Number(this.args.y), Number(this.args.z), range),
+    const target = pointOf(this.args);
+    await walkTo(this.ctx, `goto (${target.x}, ${target.y}, ${target.z})`,
+                 goalsNear(target.x, target.y, target.z, range),
                  Number(this.args.timeoutMs || 60000));
     if (this.cancelled) throw new Error('已取消');
-    return { ok: true, data: { headline: `走到 (${Number(this.args.x)}, ${Number(this.args.y)}, ${Number(this.args.z)})` } };
+    return { ok: true, data: {
+      headline: `走到 (${target.x}, ${target.y}, ${target.z})`,
+      position: vecOf({ position: target }),
+    } };
   }
 }
 
@@ -32,16 +37,21 @@ class GotoBlockOp extends Op {
   
     const bot = this.ctx.bot;
     const distance = Number(this.args.maxDistance || 48);
-    const bad = unknownBlock(bot, String(this.args.block));
+    const wanted = nameOf(this.args);
+    const bad = unknownBlock(bot, wanted);
     if (bad) throw new Error(bad);
-    const block = findNearestBlock(bot, String(this.args.block), distance);
-    if (!block) throw new Error(`${distance} 格内没找到 ${this.args.block}`);
+    const block = findNearestBlock(bot, wanted, distance);
+    if (!block) throw new Error(`${distance} 格内没找到 ${wanted}`);
     const position = block.position;
-    await walkTo(this.ctx, `goto_block ${this.args.block}`,
+    await walkTo(this.ctx, `goto_block ${wanted}`,
                  goalsNear(position.x, position.y, position.z, 2),
                  Number(this.args.timeoutMs || 60000));
     if (this.cancelled) throw new Error('已取消');
-    return { ok: true, data: { headline: `走到 ${this.args.block} 旁边` } };
+    return { ok: true, data: {
+      headline: `走到 ${wanted} 旁边`,
+      item: wanted,
+      position: vecOf(block),
+    } };
   }
 }
 
@@ -89,8 +99,9 @@ class FollowOp extends Op {
 /** 目标不在视野时当场拒绝，不进队列。 */
   validate() {
     
-      const target = findPlayerEntity(this.ctx.bot, String(this.args.name));
-      if (!target) return { ok: false, code: 'no_player', reason: `视野里没有 ${this.args.name}` };
+      const who = nameOf(this.args);
+      const target = findPlayerEntity(this.ctx.bot, who);
+      if (!target) return { ok: false, code: 'no_player', reason: `视野里没有 ${who}` };
       return null;
 
   }
@@ -98,7 +109,7 @@ class FollowOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const name = String(this.args.name);
+    const name = nameOf(this.args);
     if (physicsStalled(this.ctx)) {
       throw new Error('身体动不了：服务器没给位置更新，物理未运行');
     }
@@ -173,7 +184,11 @@ class FollowOp extends Op {
       watch.stop();
       haltPath(bot);
     }
-    return { ok: true, data: { headline: `停止跟随 ${name}` } };
+    return { ok: true, data: {
+      headline: `停止跟随 ${name}`,
+      target: name,
+      position: vecOf(bot.entity),
+    } };
   }
 }
 

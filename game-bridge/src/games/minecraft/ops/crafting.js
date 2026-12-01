@@ -2,28 +2,19 @@
 
 /** 合成类 op：合成、熔炼与配方查询。 */
 
-const Vec3 = require('vec3');
 const {
-  vecOf, requireBot, itemByName, findNearestBlock, findPlayerEntity, isEdible, waitFor,
-  waitForGoal, unknownBlock, haltPath, swingAt, physicsStalled,
+  requireBot, itemByName, findNearestBlock, waitFor, waitForGoal, nameOf, vecOf,
 } = require('../util');
 const perception = require('../perception');
-const { surveyOf } = perception;
 const recipes = require('../recipes');
-const { checkCommand, looksFailed } = require('../commands');
-const {
-  waitReplies, placeAt, blocksSelf, hasSupport, cropAge, bestBlock, waitForClear,
-  waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear,
-  MATURE_AGE, CROP_NAMES, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE,
-  GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,
-} = require('../actions');
+const { placeCraftingTable, goalsNear } = require('../primitives');
 const { Op } = require('../../../runtime/op');
 
 class CraftOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const name = String(this.args.item);
+    const name = nameOf(this.args);
     const count = Math.max(1, Number(this.args.count || 1));
     const def = bot.registry && bot.registry.itemsByName && bot.registry.itemsByName[name];
     if (!def) throw new Error(`没有叫「${name}」的物品，用游戏 id`);
@@ -39,9 +30,8 @@ class CraftOp extends Op {
       const needTable = Boolean(recipe.requiresTable);
       try {
         if (needTable) {
-          table = findNearestBlock(bot, 'crafting_table', 32);
-          if (!table) table = await placeCraftingTable(bot);
-          if (!table) { lastError = new Error('附近没有工作台，也没有木头能做'); continue; }
+          table = findNearestBlock(bot, 'crafting_table', 32)
+            || await placeCraftingTable(bot);
           if (bot.entity.position.distanceTo(table.position) > 3) {
             bot.pathfinder.setGoal(
               goalsNear(table.position.x, table.position.y, table.position.z, 2));
@@ -58,7 +48,10 @@ class CraftOp extends Op {
     }
     if (!done) throw lastError || new Error(`合成 ${name} 失败`);
     if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
-    return { ok: true, data: { headline: `合成了 ${done} 个 ${name}` } };
+    return { ok: true, data: {
+      headline: `合成了 ${done} 个 ${name}`,
+      item: name, count: done,
+    } };
   }
 }
 
@@ -66,7 +59,7 @@ class SmeltOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const name = String(this.args.item);
+    const name = nameOf(this.args);
     const count = Math.max(1, Number(this.args.count || 1));
     const furnaceBlock = findNearestBlock(bot, 'furnace', 32)
       || findNearestBlock(bot, 'lit_furnace', 32);
@@ -77,7 +70,7 @@ class SmeltOp extends Op {
     if (this.cancelled) throw new Error('已取消');
     const furnace = await bot.openFurnace(furnaceBlock);
     try {
-      const fuelName = this.args.fuel ? String(this.args.fuel) : null;
+      const fuelName = this.args.fuel ? nameOf(this.args, 'fuel') : null;
       if (fuelName) {
         const fuel = itemByName(bot, fuelName);
         if (!fuel) throw new Error(`背包里没有 ${fuelName}`);
@@ -91,7 +84,12 @@ class SmeltOp extends Op {
       await furnace.takeOutput();
       const output = perception.snapshotInventory(bot);
       if (this.ctx.state) this.ctx.state.inventory = output;
-      return { ok: true, data: { headline: `熔炼完成，背包里有 ${output.length} 种物品` } };
+      return { ok: true, data: {
+        headline: `熔炼完成，背包里有 ${output.length} 种物品`,
+        item: name,
+        position: vecOf(furnaceBlock),
+        items: output,
+      } };
     } finally {
       try { furnace.close(); } catch (error) { /* 已关闭 */ }
     }
@@ -103,7 +101,7 @@ class RecipeOp extends Op {
   
     const missing = requireBot(this.ctx);
     if (missing) return missing;
-    const wanted = String(this.args.item);
+    const wanted = nameOf(this.args);
     const count = Math.max(1, Number(this.args.count || 1));
     const tree = recipes.buildRecipeTree(this.ctx.bot, wanted, count, 4);
     if (!tree) {

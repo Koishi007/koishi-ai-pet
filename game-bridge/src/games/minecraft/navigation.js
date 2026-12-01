@@ -3,7 +3,7 @@
 /** 寻路的公共件：位置格式化、卡住判定、寻路等待与视线避让。 */
 
 const { physicsStalled, haltPath, findPlayerEntity, waitForGoal } = require('./util');
-const { goalsNear } = require('./actions');
+const { goalsNear } = require('./primitives');
 const { log } = require('../../log');
 
 // 这么久没挪动就判定卡住，别让模型干等到超时

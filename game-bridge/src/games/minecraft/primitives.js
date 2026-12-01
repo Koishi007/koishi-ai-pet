@@ -208,35 +208,48 @@ function cropAge(block) {
   return Number.isFinite(age) ? age : NaN;
 }
 
-/** 手上没有合成台时，用木板合一个再放到脚边；没有木头返回 null。 */
+/** 手上没有合成台时，用木板合一个再放到脚边；放不成要说明卡在哪一步。 */
 async function placeCraftingTable(bot) {
   let table = itemByName(bot, 'crafting_table');
   if (!table) {
     const def = bot.registry && bot.registry.itemsByName && bot.registry.itemsByName.crafting_table;
-    if (!def) return null;
+    if (!def) throw new Error('注册表里没有 crafting_table，合不了工作台');
     const recipes = (typeof bot.recipesFor === 'function'
       ? bot.recipesFor(def.id, null, 1, null) : []) || [];
-    if (!recipes.length) return null;
+    if (!recipes.length) throw new Error('没有木板或材料不够，合不了工作台');
     try {
       await bot.craft(recipes[0], 1, undefined);
     } catch (error) {
-      return null;
+      throw new Error(`合工作台失败：${error && error.message ? error.message : error}`);
     }
     table = itemByName(bot, 'crafting_table');
-    if (!table) return null;
+    if (!table) throw new Error('合完之后背包里还是没有工作台');
   }
   const here = bot.entity.position;
   const base = Math.floor(here.y);
+  let lastError = null;
   for (const [dx, dz] of _NEIGHBOURS_H) {
     const dest = new Vec3(Math.floor(here.x) + dx, base, Math.floor(here.z) + dz);
-    if (!hasSupport(bot, dest)) continue;
+    const spot = bot.blockAt(dest);
+    if (!spot || spot.boundingBox !== 'empty') {
+      lastError = new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 不是空格，`
+        + `那里是 ${spot ? spot.name : '未加载的区块'}`);
+      continue;
+    }
+    if (!hasSupport(bot, dest)) {
+      lastError = new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 六面没有能靠着放的方块`);
+      continue;
+    }
     try {
       await placeAt(bot, table, dest);
       const placed = bot.blockAt(dest);
       if (placed && placed.name === 'crafting_table') return placed;
-    } catch (error) { /* 换个位置再试 */ }
+      lastError = new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 放下去后不是工作台`);
+    } catch (error) {
+      lastError = error;
+    }
   }
-  return null;
+  throw lastError || new Error('脚边四格都放不下工作台');
 }
 
 /** 目标点：寻路用，延迟取 pathfinder 以便缺插件时给出可读错误。 */

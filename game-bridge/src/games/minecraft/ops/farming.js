@@ -2,21 +2,11 @@
 
 /** 农业类 op：开垦、播种、收割、催熟与繁殖。 */
 
-const Vec3 = require('vec3');
+const { itemByName, waitForGoal, nameOf, vecOf } = require('../util');
 const {
-  vecOf, requireBot, itemByName, findNearestBlock, findPlayerEntity, isEdible, waitFor,
-  waitForGoal, unknownBlock, haltPath, swingAt, physicsStalled,
-} = require('../util');
-const perception = require('../perception');
-const { surveyOf } = perception;
-const recipes = require('../recipes');
-const { checkCommand, looksFailed } = require('../commands');
-const {
-  waitReplies, placeAt, blocksSelf, hasSupport, cropAge, bestBlock, waitForClear,
-  waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear,
-  MATURE_AGE, CROP_NAMES, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE,
-  GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,
-} = require('../actions');
+  cropAge, pause, goalsNear,
+  MATURE_AGE, CROP_NAMES, HOE, ANIMAL_FOOD, MAX_BONEMEAL,
+} = require('../primitives');
 const { Op } = require('../../../runtime/op');
 
 class TillOp extends Op {
@@ -48,6 +38,7 @@ class TillOp extends Op {
       if (after && after.name === 'farmland') {
         return { ok: true, data: {
           headline: `开垦了 (${soil.position.x}, ${soil.position.y}, ${soil.position.z})`,
+          position: vecOf(soil),
         } };
       }
     }
@@ -61,7 +52,7 @@ class PlantOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const name = String(this.args.item);
+    const name = nameOf(this.args);
     const seeds = itemByName(bot, name);
     if (!seeds) throw new Error(`背包里没有 ${name}`);
     const farmlands = bot.findBlocks({
@@ -82,6 +73,8 @@ class PlantOp extends Op {
         return { ok: true, data: {
           headline: `在 (${soil.position.x}, ${soil.position.y}, ${soil.position.z}) 种下 ${name}，`
             + `上面现在是 ${grown.name}`,
+          item: name,
+          position: vecOf(soil),
         } };
       }
     }
@@ -93,7 +86,8 @@ class HarvestOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const wanted = this.args.crop ? [String(this.args.crop)] : CROP_NAMES;
+    const cropArg = nameOf(this.args, 'crop');
+    const wanted = cropArg ? [cropArg] : CROP_NAMES;
     const distance = Number(this.args.maxDistance || 16);
     const mature = [];
     for (const name of wanted) {
@@ -127,7 +121,11 @@ class HarvestOp extends Op {
       } catch (error) { /* 单个作物够不着不算整次失败 */ }
     }
     if (!done) throw new Error(`找到 ${mature.length} 株成熟作物，一株也没收下来`);
-    return { ok: true, data: { headline: `收了 ${done} 株作物` } };
+    return { ok: true, data: {
+      headline: `收了 ${done} 株作物`,
+      count: done,
+      item: cropArg || '',
+    } };
   }
 }
 
@@ -196,6 +194,7 @@ class BonemealOp extends Op {
     const detail = grown.slice(0, 4).join('、');
     return { ok: true, data: {
       headline: `撒了 ${used} 个骨粉，${grown.length} 株生长：${detail}`,
+      count: used,
       used, grown: grown.length,
     } };
   }
@@ -205,8 +204,8 @@ class BreedOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const kind = String(this.args.animal || 'cow');
-    const foodName = String(this.args.item || ANIMAL_FOOD[kind] || 'wheat');
+    const kind = nameOf(this.args, 'animal') || 'cow';
+    const foodName = nameOf(this.args) || ANIMAL_FOOD[kind] || 'wheat';
     const food = itemByName(bot, foodName);
     if (!food) throw new Error(`背包里没有 ${foodName}`);
     const targets = Object.values(bot.entities)
@@ -222,7 +221,12 @@ class BreedOp extends Op {
       await bot.activateEntity(target);
       await new Promise((resolve) => setTimeout(resolve, 400));
     }
-    return { ok: true, data: { headline: `喂了 ${targets.length} 只 ${kind}，等它们生小只` } };
+    return { ok: true, data: {
+      headline: `喂了 ${targets.length} 只 ${kind}，等它们生小只`,
+      target: kind,
+      item: foodName,
+      count: targets.length,
+    } };
   }
 }
 

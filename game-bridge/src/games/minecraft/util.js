@@ -2,6 +2,8 @@
 
 /** 通用小工具：坐标取整、等事件、按名字找物品与实体、可食物判定。 */
 
+const Vec3 = require('vec3');
+
 const EDIBLE_SUFFIXES = ('_cooked _baked _stew _soup _pie _roast _steak').split(' ');
 const EDIBLE_NAMES = new Set(('apple golden_apple bread carrot potato baked_potato '
   + 'beetroot beetroot_soup melon_slice sweet_berries glow_berries dried_kelp '
@@ -16,6 +18,35 @@ function vecOf(entity) {
     y: Math.round(y * 10) / 10,
     z: Math.round(z * 10) / 10,
   };
+}
+
+/**
+ * 坐标参数：既能接 `{x, y, z}` 三个键，也能接一个 op 返回值里的 `position`。
+ *
+ * 所有收坐标的 op 都从这里取，脚本可以直接把上一个 op 的结果递进去。
+ */
+function pointOf(args, a = 'x', b = 'y', c = 'z') {
+  const source = args || {};
+  const point = source.position || source;
+  const x = Number(point[a] !== undefined ? point[a] : point.x);
+  const y = Number(point[b] !== undefined ? point[b] : point.y);
+  const z = Number(point[c] !== undefined ? point[c] : point.z);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    throw new Error('坐标不完整：要么给 x/y/z，要么给 position:{x,y,z}');
+  }
+  return new Vec3(x, y, z);
+}
+
+/** 方块与物品参数：`name` 与 `item` / `block` 是同义词，脚本换着写都认。 */
+function nameOf(args, ...keys) {
+  const source = args || {};
+  for (const key of [...keys, 'name', 'item', 'block']) {
+    const value = source[key];
+    if (value !== undefined && value !== null && String(value).trim()) {
+      return String(value).trim();
+    }
+  }
+  return '';
 }
 
 /** 未连上时的统一错误码，op 实现的第一句都调它。 */
@@ -155,6 +186,6 @@ function isEdible(item) {
 }
 
 module.exports = {
-  vecOf, requireBot, waitFor, waitForGoal, itemByName, findNearestBlock, findPlayerEntity,
-  isEdible, unknownBlock, physicsStalled, haltPath, swingAt,
+  vecOf, pointOf, nameOf, requireBot, waitFor, waitForGoal, itemByName, findNearestBlock,
+  findPlayerEntity, isEdible, unknownBlock, physicsStalled, haltPath, swingAt,
 };

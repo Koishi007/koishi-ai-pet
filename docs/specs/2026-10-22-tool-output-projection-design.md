@@ -169,6 +169,8 @@ WEATHER_OUTPUT = {
 
 推荐字段名（不强制）：`headline` / `body` / `data` / `images` / `pagination` / `items` / `hint` / `ok` / `error`。
 
+异步工具：框架把调用帧的 `tool_call_id` 透传给执行方（handler 里用 `TOOL_CTX.current_call_id` 取），完成时调 `TOOL_CTX.complete_async(call_id, brief, ok)` 追加第二条 `tool_result`；投影取同一 id 的最后一条作为结果正文（`2026-10-22-session-event-log-projection-design.md` §3.3）。工具输出不需要携带任务号。
+
 ## §5 渲染机制
 
 ### §5.1 投影目标

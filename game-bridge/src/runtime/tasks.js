@@ -118,6 +118,7 @@ class TaskRunner {
     this._emit('task_done', {
       headline: head,
       kind: op.name,
+      tool_call_id: op.toolCallId,
       ok: Boolean(options.ok),
       urgent: !options.ok,
       severity: options.ok ? 0 : 10,

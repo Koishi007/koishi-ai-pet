@@ -2,6 +2,8 @@
 import logging
 import time
 
+from pet.brain.projection import superseded_results
+
 logger = logging.getLogger(__name__)
 
 # 桌面会话 id 与游戏会话 id 的配对键
@@ -58,10 +60,13 @@ _SUMMARY_PROMPT = """你在把一段一起玩游戏的记录压缩成一条摘�
 
 def flatten_events(events: list) -> str:
     """把游戏会话事件摊平成文本，供摘要调用。"""
+    stale = superseded_results(events)
     lines = []
     for event in events:
         kind = event.type
         payload = event.payload or {}
+        if event.seq in stale:
+            continue
         text = (payload.get("text") or payload.get("summary")
                 or payload.get("brief") or "").strip()
         if not text:

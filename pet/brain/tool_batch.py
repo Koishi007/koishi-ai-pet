@@ -116,7 +116,8 @@ def _exec_one(calls: list, index: int, executor: ToolExecutor, session,
         logger.info(f"[ToolBatch] tool_call aside: {aside}")
         speak_aside(str(aside))
     try:
-        result = executor.execute_one(ToolCall(name=call_spec["name"], args=args))
+        result = executor.execute_one(ToolCall(name=call_spec["name"], args=args,
+                                           id=call_spec.get("id", "")))
     finally:
         if aside and speak_aside is not None:
             _end_aside(session)

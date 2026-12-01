@@ -24,6 +24,33 @@ class ToolContext:
         self._model_aside_pending = 0
         self._speech_lock = threading.Lock()
         self._confirm_sink: Callable | None = None
+        self._local = threading.local()
+
+    @property
+    def current_call_id(self) -> str:
+        """当前工具调用的协议 id；不在工具执行线程内时为空串。"""
+        return getattr(self._local, "call_id", "")
+
+    def set_call_id(self, call_id: str) -> None:
+        self._local.call_id = call_id
+
+    def complete_async(self, tool_call_id: str, brief: str, ok: bool = True):
+        """异步工具的完成回执：落成同 `tool_call_id` 的 `tool_result` 事件，返回该事件。"""
+        if not self._check_agent():
+            return None
+        if not tool_call_id:
+            logger.warning("[ToolContext] 完成回执缺少 tool_call_id，未落库")
+            return None
+        store = getattr(self._agent.behavior, "events", None)
+        if store is None or not store.available:
+            logger.warning("[ToolContext] 事件日志不可用，完成回执未落库")
+            return None
+        try:
+            return store.append("tool_result", {"ok": bool(ok), "brief": brief},
+                                refs={"tool_call_id": tool_call_id})
+        except Exception:
+            logger.exception("[ToolContext] complete_async failed")
+            return None
 
     def bind(self, agent):
         self._agent = agent

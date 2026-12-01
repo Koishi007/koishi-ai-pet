@@ -42,6 +42,10 @@ class PlaytogetherAdapter:
         """实时场面注入文本，供 user 段使用。"""
         return ""
 
+    def feeling_text(self, observation: dict) -> str:
+        """身体状态的感受描述：把数值翻译成身体现在什么感觉，空串表示没有。"""
+        return ""
+
     def prompt_guide(self) -> str:
         """本游戏的系统提示块；注入位置紧跟人格段，逐轮不变的空串表示没有。"""
         return ""
@@ -81,8 +85,15 @@ class PlaytogetherAdapter:
         return True
 
     def self_start_wishes(self, rhythm: dict) -> list[dict]:
-        """这一轮适合做的心愿：`key`/`kind`/`text`/`priority`/`ttl_s`，会话并入心愿表。"""
+        """这一轮适合做的心愿：`key`/`kind`/`text`/`priority`/`ttl_s`，会话并入心愿表。
+
+        文案可用 `text_key` 与 `params` 表达，句子由 `wish_text()` 在并入时生成。
+        """
         return []
+
+    def wish_text(self, item: dict) -> str:
+        """把一条心愿的文案键与参数换成句子；没有文案返回空串。"""
+        return str(item.get("text") or "")
 
     def wish_done(self, wish, rhythm: dict) -> bool:
         """这条心愿是否已经达成；达成的从表里去掉。"""

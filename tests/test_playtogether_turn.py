@@ -118,10 +118,67 @@ class TestMessages:
     def test_scene_and_note_reach_current_turn(self):
         game, gateway = turn([Completion(content="Summary: ok\n")],
                              observe=lambda: "[实时场面] 血量 20/20")
-        entry = type("Entry", (), {"text": "主人：过来"})()
-        game([entry], "其间还有约 2 件事没有记下")
+        game([], "其间还有约 2 件事没有记下")
         current = gateway.calls[0][0][-1]["content"]
-        assert "血量" in current and "主人：过来" in current and "2 件事" in current
+        assert "血量" in current and "2 件事" in current
+
+    def test_each_type_gets_its_own_block_with_hint(self):
+        import pet.playtogether.minecraft as minecraft
+        from pet.playtogether.input_queue import Entry
+        from pet.playtogether.input_types import lookup
+
+        minecraft._register_types()
+        game, gateway = turn([Completion(content="Summary: ok\n")])
+        entries = [
+            Entry(seq=1, type="chat", text="帮我砍点木头", ts=0.0, urgent=True),
+            Entry(seq=2, type="hurt", text="被打了一下", ts=0.0, urgent=True),
+        ]
+        game(entries, None)
+        current = gateway.calls[0][0][-1]["content"]
+        chat_at = current.index(lookup("chat").label)
+        hurt_at = current.index(lookup("hurt").label)
+        assert chat_at < current.index("帮我砍点木头") < hurt_at
+        assert current.index(lookup("hurt").hint) > current.index("被打了一下")
+
+    def test_completion_result_is_not_rendered_into_user_segment(self):
+        """动作结果只走 role:tool 投影，user 段不再出现平行的「动作结果」块。"""
+        import pet.playtogether.minecraft as minecraft
+        from pet.playtogether.input_queue import Entry
+
+        minecraft._register_types()
+        game, gateway = turn([Completion(content="Summary: ok\n")])
+        game([Entry(seq=1, type="task_done", text="script 完成：挖了 10 个石头",
+                    ts=0.0, urgent=True)], None)
+        current = gateway.calls[0][0][-1]["content"]
+        assert "script 完成：挖了 10 个石头" not in current
+        assert "### 动作结果" not in current
+        assert "## 你需要关注的信息" not in current
+
+    def test_turn_steps_close_the_user_message(self):
+        from pet.playtogether.turn import _TURN_STEPS
+
+        game, gateway = turn([Completion(content="Summary: ok\n")])
+        game([], None)
+        current = gateway.calls[0][0][-1]["content"]
+        assert current.endswith(_TURN_STEPS)
+
+    def test_queued_entry_carries_age_prefix(self):
+        from pet.playtogether.input_queue import Entry
+
+        game, gateway = turn([Completion(content="Summary: ok\n")], now=lambda: 1000.0)
+        entry = Entry(seq=1, type="hurt", text="受伤，血量 8/20", ts=1000.0 - 42, urgent=True)
+        game([entry], None)
+        current = gateway.calls[0][0][-1]["content"]
+        assert "[42 秒前] 受伤" in current
+
+    def test_fresh_entry_has_no_age_prefix(self):
+        from pet.playtogether.input_queue import Entry
+
+        game, gateway = turn([Completion(content="Summary: ok\n")], now=lambda: 1000.0)
+        entry = Entry(seq=1, type="hurt", text="受伤，血量 8/20", ts=999.0, urgent=True)
+        game([entry], None)
+        current = gateway.calls[0][0][-1]["content"]
+        assert "[1 秒前]" not in current and "受伤，血量 8/20" in current
 
 
     def test_history_skips_entries_already_given_this_turn(self, tmp_path):

@@ -33,9 +33,6 @@ _BRIDGE_FATAL = ("bridge_give_up", "bridge_gone")
 # 可解除的停牌每隔几个推进周期重试一次，端点恢复后会话自己接上
 _PROBE_TICKS = 3
 
-# 自驱轮的开场白：把「没人找你」写成事实，避免模型等一个并不存在的消息
-_SELF_START_HEAD = "[没人找你，你自己决定做什么]"
-
 
 class PlaytogetherSession:
     """一起玩会话，与会话同生命周期；存活由 `has_active_session()` 回答。"""
@@ -43,7 +40,7 @@ class PlaytogetherSession:
     def __init__(self, dispatch=None, schedule=None, inbox=None,
                  min_turn_gap_ms=None, now=None, speak=None, show_emotion=None,
                  finish=None, adapter=None, turn=None, record_turn=None,
-                 record_note=None, run_in_background=None):
+                 record_entry=None, record_completion=None, run_in_background=None):
         self._dispatch = dispatch or (lambda fn: fn())
         self._schedule = schedule or (lambda delay, fn: None)
         self._run_in_background = run_in_background
@@ -53,7 +50,8 @@ class PlaytogetherSession:
         self._finish = finish or (lambda reason: None)
         self._turn = turn
         self._record_turn = record_turn or (lambda output: None)
-        self._record_note = record_note or (lambda type_id, text: None)
+        self._record_entry = record_entry or (lambda type_id, text: None)
+        self._record_completion = record_completion or (lambda call_id, text, ok=True: None)
         self._memory_sink = None
         self.sync_ticker = lambda: None
         self._adapter = adapter
@@ -150,7 +148,7 @@ class PlaytogetherSession:
         return self._process
 
     def bind(self, speak=None, show_emotion=None, finish=None, turn=None,
-             record_turn=None, record_note=None, adapter=None,
+             record_turn=None, record_entry=None, record_completion=None, adapter=None,
              run_in_background=None, memory_sink=None) -> None:
         """注入外部依赖；未传的项保持原值。装配入口调用一次。"""
         if adapter is not None:
@@ -165,8 +163,10 @@ class PlaytogetherSession:
             self._turn = turn
         if record_turn is not None:
             self._record_turn = record_turn
-        if record_note is not None:
-            self._record_note = record_note
+        if record_entry is not None:
+            self._record_entry = record_entry
+        if record_completion is not None:
+            self._record_completion = record_completion
         if run_in_background is not None:
             self._run_in_background = run_in_background
         if memory_sink is not None:
@@ -189,10 +189,14 @@ class PlaytogetherSession:
             self._busy = False
             self._clear_call()
 
-    def push(self, type: str, text: str, urgent: bool = False):
-        """入队一条输入并落库；事件到达即让位，攒着的自驱条目丢掉、间隔重新算。"""
+    def push(self, type: str, text: str, urgent: bool = False,
+             tool_call_id: str = "", ok: bool = True):
+        """入队一条输入并落库；事件到达即让位，攒着的自驱条目丢掉、间隔重新算。
+
+        `tool_call_id` 是完成回执的配对键。
+        """
         entry = self._inbox.push(type, text, urgent=urgent)
-        self._persist(entry)
+        self._persist(entry, tool_call_id, ok)
         if type != "self_start":
             self._drive_level = 0
             self._last_drive_at = self._now()
@@ -201,16 +205,15 @@ class PlaytogetherSession:
             self.set_hold(None)
         return entry
 
-    def _persist(self, entry) -> None:
+    def _persist(self, entry, tool_call_id: str = "", ok: bool = True) -> None:
         """按类型声明把条目写进事件日志，并记下对应的事件序号。"""
         spec = lookup(entry.type)
         if not spec.event_type:
             return
-        try:
-            event = self._record_note(spec.event_type, entry.text)
-        except Exception as e:
-            logger.warning(f"[PlaytogetherSession] record note failed: {e}")
-            return
+        if spec.completion:
+            event = self._record_completion(tool_call_id, entry.text, ok)
+        else:
+            event = self._record_entry(spec.event_type, entry.text)
         seq = getattr(event, "seq", None)
         if isinstance(seq, int):
             self._event_seqs[entry.seq] = seq
@@ -345,9 +348,13 @@ class PlaytogetherSession:
             self._run_in_background(work)
 
     def _take_own_seqs(self, entries: list) -> tuple:
-        """取走本轮条目的落库序号；它们已经作为 user 消息给出，历史里不能再出现一遍。"""
-        seqs = [self._event_seqs.pop(entry.seq, 0) for entry in entries]
-        return tuple(seq for seq in seqs if seq)
+        """取走本轮条目在事件日志里的序号；完成回执不取，它要留在投影里当工具结果。"""
+        seqs = []
+        for entry in entries:
+            seq = self._event_seqs.pop(entry.seq, 0)
+            if seq and not lookup(entry.type).completion:
+                seqs.append(seq)
+        return tuple(seqs)
 
     def _run_episode(self, entries: list, note: str | None, skip: tuple = ()):
         """一次调用的计算部分；在工作线程执行，只读快照、不碰内核状态。"""
@@ -541,7 +548,9 @@ class PlaytogetherSession:
         text = payload.get("headline") or payload.get("text") or name
         urgent = bool(payload.get("urgent"))
         try:
-            self.push(name, str(text), urgent=urgent)
+            self.push(name, str(text), urgent=urgent,
+                      tool_call_id=payload.get("tool_call_id") or "",
+                      ok=payload.get("ok", True))
         except KeyError:
             logger.warning(f"[PlaytogetherSession] 未登记的游戏事件被丢弃：{name}：{text}")
             return
@@ -633,7 +642,7 @@ class PlaytogetherSession:
             if not isinstance(item, dict) or not item.get("key"):
                 continue
             self._wishes.propose(
-                item["key"], item.get("kind", ""), item.get("text", ""),
+                item["key"], item.get("kind", ""), adapter.wish_text(item),
                 int(item.get("priority", 5)), float(item.get("ttl_s", 300)), now)
         for wish in self._wishes.active(now):
             try:
@@ -644,13 +653,13 @@ class PlaytogetherSession:
         return self._wishes.pick(now)
 
     def _self_start_text(self, prompt: str) -> str:
-        """自驱轮的开场：「没人找你」加上这条心愿上模型上次写下的打算。"""
-        parts = [_SELF_START_HEAD]
+        """自驱轮的开场：这条心愿与模型上次写下的打算，标题由分块标题给出。"""
+        parts = []
         note = getattr(self._wish, "note", "") if self._wish is not None else ""
         if note:
             parts.append(f"你上一轮给自己定的目标：{note}")
         parts.append(prompt)
-        return "\n".join(parts)
+        return "\n".join(part for part in parts if part)
 
     def snapshot(self) -> dict:
         """面板用的只读快照。"""

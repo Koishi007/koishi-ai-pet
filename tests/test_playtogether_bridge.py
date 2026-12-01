@@ -192,12 +192,13 @@ class TestStubBridge:
         client.on_event = lambda name, payload: events.append((name, payload))
         try:
             client.start()
-            client.call("goto", {"x": 1, "y": 2, "z": 3})
+            client.call("goto", {"x": 1, "y": 2, "z": 3}, tool_call_id="call-1")
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline and not events:
                 time.sleep(0.05)
             assert events, "应收到 task_done 事件"
             assert events[0][0] == "task_done"
+            assert events[0][1]["tool_call_id"] == "call-1"
         finally:
             client.stop()
             proc.stop()

@@ -1,10 +1,13 @@
 """单轮计算：拼上下文、带工具调模型、执行工具、解析输出。在工作线程执行，不修改会话状态。"""
 
 import logging
+import time
 
 from pet.brain.projection import Budget, Profile, project
 from pet.brain.tool_batch import execute_tool_batch
 from pet.config import config
+from pet.playtogether import playtogether_prompts as prompts
+from pet.playtogether.input_types import lookup
 from pet.playtogether.playtogether_output import PlaytogetherSessionOutput, parse
 from pet.playtogether.playtogether_prompts import build_system_prompt
 from pet.tools.executor import ToolExecutor
@@ -17,13 +20,52 @@ MAX_TOOL_ROUNDS = 4
 # 对话条数里留给工具组的比例，与桌面投影同一口径
 _GROUP_RATIO = 0.4
 
+_TURN_STEPS = prompts.TURN_STEPS
+
+
+def _age_text(ts: float, now: float) -> str:
+    """条目在队列里等了多久；未记时间的条目不标。"""
+    if not ts or not now:
+        return ""
+    seconds = now - ts
+    if seconds < prompts.AGE_FLOOR_S:
+        return ""
+    for unit, label in prompts.AGE_UNITS:
+        if seconds >= unit:
+            return f"[{int(seconds // unit)} {label}] "
+    return ""
+
+
+def _block_of(entries: list, now: float = 0.0) -> list[tuple[str, str, list]]:
+    """按类型把条目分块，同类型的合成一块，顺序按首次出现。
+
+    `label` 为空的类型不进 user 段：它们的结果由事件日志投影成 `role:tool` 交给模型。
+    """
+    blocks: dict[str, tuple[str, str, list]] = {}
+    for entry in entries:
+        try:
+            spec = lookup(getattr(entry, "type", ""))
+        except KeyError:
+            spec = None
+        label = spec.label if spec else ""
+        if not label:
+            continue
+        text = _age_text(getattr(entry, "ts", 0.0), now) + entry.text
+        block = blocks.get(label)
+        if block is None:
+            blocks[label] = (label, spec.hint, [text])
+        else:
+            block[2].append(text)
+    return list(blocks.values())
+
 
 class PlaytogetherTurn:
     """游戏会话的一次调用。`complete` 返回带 `content` 与 `tool_calls` 的结果。"""
 
     def __init__(self, complete, playtogether_name: str, guide=None, tools=None, observe=None,
                  history=None, record_tool_events=None, memory=None,
-                 narrate=None, speak_aside=None, max_rounds: int = MAX_TOOL_ROUNDS):
+                 narrate=None, speak_aside=None, max_rounds: int = MAX_TOOL_ROUNDS,
+                 now=None):
         self._complete = complete
         self._playtogether_name = playtogether_name
         self._guide = guide or (lambda: "")
@@ -35,18 +77,27 @@ class PlaytogetherTurn:
         self._narrate_hook = narrate or (lambda output: None)
         self._speak_aside = speak_aside or (lambda text: None)
         self._max_rounds = max_rounds
+        self._now = now or time.monotonic
 
     def __call__(self, entries: list, note: str | None, skip: tuple = ()) -> PlaytogetherSessionOutput:
         messages = self._build_messages(entries, note, skip)
         return self._converse(messages)
 
     def _build_messages(self, entries: list, note: str | None, skip: tuple) -> list:
-        """系统提示 + 本会话历史 + 本轮场面与条目；系统前缀逐轮不变。"""
-        parts = [self._scene()]
-        parts.extend(entry.text for entry in entries)
+        """系统提示 + 本会话历史 + 本轮状态与触发原因；系统前缀逐轮不变。"""
+        state = self._scene()
+        blocks = [prompts.section(prompts.STATE_TITLE) + prompts.STATE_NOTE
+                  + ("\n" + state if state else "")]
+        why = [prompts.section(prompts.WHY_TITLE)]
+        for label, hint, texts in _block_of(entries, self._now()):
+            why.append(prompts.block(label) + "\n" + "\n".join(texts))
+            if hint:
+                why.append(hint)
         if note:
-            parts.append(note)
-        current = "\n".join(part for part in parts if part) or "（暂无新事件）"
+            why.append(note)
+        if len(why) > 1:
+            blocks.append("\n\n".join(why))
+        current = "\n\n".join(blocks) + "\n\n" + _TURN_STEPS
         return [
             *self._merge_system(self._history(skip)),
             {"role": "user", "content": current},

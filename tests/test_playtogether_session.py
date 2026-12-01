@@ -328,7 +328,15 @@ class TestSnapshot:
 class TestPersistence:
     def test_pushed_entries_are_recorded_by_type(self):
         recorded = []
-        h = harness(record_note=lambda type_id, text: recorded.append((type_id, text)))
+        h = harness(record_entry=lambda type_id, text: recorded.append((type_id, text)))
         h.session.push("query", "过来帮我")
         h.session.push("end", "")
         assert recorded == [("user_msg", "过来帮我")]
+
+    def test_task_done_goes_through_completion_writer(self):
+        completions = []
+        h = harness(record_completion=lambda call_id, text, ok=True:
+                    completions.append((call_id, text, ok)))
+        h.session.push("task_done", "script 完成：挖了 10 个石头",
+                       tool_call_id="c1", ok=True)
+        assert completions == [("c1", "script 完成：挖了 10 个石头", True)]

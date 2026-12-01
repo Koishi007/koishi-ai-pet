@@ -3,38 +3,35 @@
 /** 方块与物品类 op：挖、放、采、填、捡、装备、丢弃、存取。 */
 
 const Vec3 = require('vec3');
-const {
-  vecOf, requireBot, itemByName, findNearestBlock, findPlayerEntity, isEdible, waitFor,
-  waitForGoal, unknownBlock, haltPath, swingAt, physicsStalled,
-} = require('../util');
+const { requireBot, itemByName, unknownBlock, haltPath, pointOf, nameOf, vecOf }
+  = require('../util');
 const perception = require('../perception');
-const { surveyOf } = perception;
-const recipes = require('../recipes');
-const { checkCommand, looksFailed } = require('../commands');
 const {
-  waitReplies, placeAt, blocksSelf, hasSupport, cropAge, bestBlock, waitForClear,
-  waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear,
-  MATURE_AGE, CROP_NAMES, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE,
-  GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,
-} = require('../actions');
+  placeAt, hasSupport, bestBlock, waitForGround,
+  MAX_FILL, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,
+} = require('../primitives');
 const { Op } = require('../../../runtime/op');
 
 class DigOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const block = bot.blockAt(new Vec3(Number(this.args.x), Number(this.args.y), Number(this.args.z)));
+    const dest = pointOf(this.args);
+    const block = bot.blockAt(dest);
     if (!block) throw new Error('该坐标没有方块');
     if (block.boundingBox === 'empty') {
-      throw new Error(`(${Number(this.args.x)}, ${Number(this.args.y)}, ${Number(this.args.z)}) `
-        + `是 ${block.name}，没有可挖的方块`);
+      throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 是 ${block.name}，没有可挖的方块`);
     }
     // 工具插件按方块类型挑最快且不会损坏的镐/铲，省去模型自己判断
     if (bot.tool && typeof bot.tool.equipForBlock === 'function') {
       await bot.tool.equipForBlock(block, { requireHarvest: true }).catch(() => {});
     }
     await bot.dig(block);
-    return { ok: true, data: { headline: `挖掉了 ${block.name}` } };
+    return { ok: true, data: {
+      headline: `挖掉了 ${block.name}`,
+      item: block.name,
+      position: vecOf(block),
+    } };
   }
 }
 
@@ -42,17 +39,18 @@ class PlaceOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const x = Number(this.args.x);
-    const y = Number(this.args.y);
-    const z = Number(this.args.z);
-    const item = itemByName(bot, String(this.args.item));
-    if (!item) throw new Error(`背包里没有 ${this.args.item}`);
-    const dest = new Vec3(x, y, z);
+    const dest = pointOf(this.args);
+    const item = itemByName(bot, nameOf(this.args));
+    if (!item) throw new Error(`背包里没有 ${nameOf(this.args)}`);
     if (bot.entity && bot.entity.position.distanceTo(dest) > 4.5) {
-      throw new Error('离得太远，先走到 (x, y, z) 附近再放');
+      throw new Error('离得太远，先走到目标附近再放');
     }
     await placeAt(bot, item, dest);
-    return { ok: true, data: { headline: `在 (${x}, ${y}, ${z}) 放了 ${item.name}` } };
+    return { ok: true, data: {
+      headline: `在 (${dest.x}, ${dest.y}, ${dest.z}) 放了 ${item.name}`,
+      item: item.name,
+      position: vecOf({ position: dest }),
+    } };
   }
 }
 
@@ -60,7 +58,7 @@ class CollectOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const name = String(this.args.block);
+    const name = nameOf(this.args);
     const bad = unknownBlock(bot, name);
     if (bad) throw new Error(bad);
     const wanted = Math.max(1, Number(this.args.count || 1));
@@ -96,7 +94,12 @@ class CollectOp extends Op {
     if (!done) throw lastError || new Error(`没采到 ${name}`);
     if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
     const note = done < targets.length ? `（${targets.length - done} 个走不过去）` : '';
-    return { ok: true, data: { headline: `采集 ${done} 个 ${name}${note}` } };
+    return { ok: true, data: {
+      headline: `采集 ${done} 个 ${name}${note}`,
+      item: name,
+      count: done,
+      requested: wanted,
+    } };
   }
 }
 
@@ -104,10 +107,10 @@ class FillOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const wanted = String(this.args.item);
+    const wanted = nameOf(this.args);
     if (!itemByName(bot, wanted)) throw new Error(`背包里没有 ${wanted}`);
-    const from = new Vec3(Number(this.args.x1), Number(this.args.y1), Number(this.args.z1));
-    const to = new Vec3(Number(this.args.x2), Number(this.args.y2), Number(this.args.z2));
+    const from = pointOf(this.args, 'x1', 'y1', 'z1');
+    const to = pointOf(this.args, 'x2', 'y2', 'z2');
     const low = new Vec3(Math.min(from.x, to.x), Math.min(from.y, to.y), Math.min(from.z, to.z));
     const high = new Vec3(Math.max(from.x, to.x), Math.max(from.y, to.y), Math.max(from.z, to.z));
     const volume = (high.x - low.x + 1) * (high.y - low.y + 1) * (high.z - low.z + 1);
@@ -163,6 +166,8 @@ class FillOp extends Op {
     const note = skipped ? `，${skipped} 格没有支撑跳过` : '';
     return { ok: true, data: {
       headline: `填了 ${placed}/${targets.length} 格 ${wanted}${note}`,
+      item: wanted,
+      count: placed,
       placed, skipped,
     } };
   }
@@ -173,7 +178,7 @@ class PillarOp extends Op {
   
     const bot = this.ctx.bot;
     const count = Math.min(16, Math.max(1, Number(this.args.count || 3)));
-    const wanted = this.args.item ? String(this.args.item) : '';
+    const wanted = nameOf(this.args);
     const chosen = wanted ? itemByName(bot, wanted) : bestBlock(bot);
     if (!chosen) throw new Error(wanted ? `背包里没有 ${wanted}` : '背包里没有能垫脚的方块');
     if (!(bot.registry && bot.registry.blocksByName && bot.registry.blocksByName[chosen.name])) {
@@ -227,6 +232,8 @@ class PillarOp extends Op {
     const height = Math.round((bot.entity.position.y - startY) * 10) / 10;
     return { ok: true, data: {
       headline: `垫了 ${placed} 格，升高 ${height} 格${stopReason ? `，后面停住：${stopReason}` : ''}`,
+      item: chosen.name,
+      count: placed,
       placed, height,
     } };
   }
@@ -237,7 +244,7 @@ class PickupOp extends Op {
   
     const bot = this.ctx.bot;
     if (!bot.collectBlock) throw new Error('采集插件未加载');
-    const wanted = String(this.args.item || '').trim();
+    const wanted = nameOf(this.args);
     const radius = Number(this.args.maxDistance || PICKUP_RADIUS);
     const targets = [];
     for (const entity of Object.values(bot.entities || {})) {
@@ -286,7 +293,13 @@ class PickupOp extends Op {
     if (!done) throw lastError || new Error('一个也没捡起来');
     if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
     const detail = [...gained].map(([name, count]) => `${name}×${count}`).join('、');
-    return { ok: true, data: { headline: `捡起 ${picked} 个：${detail}`, picked } };
+    return { ok: true, data: {
+      headline: `捡起 ${picked} 个：${detail}`,
+      item: wanted || '',
+      count: picked,
+      picked,
+      items: [...gained.entries()].map(([name, count]) => ({ name, count })),
+    } };
   }
 }
 
@@ -295,12 +308,12 @@ class EquipOp extends Op {
   
     const missing = requireBot(this.ctx);
     if (missing) return missing;
-    const item = itemByName(this.ctx.bot, String(this.args.item));
+    const item = itemByName(this.ctx.bot, nameOf(this.args));
     if (!item) {
-      return { ok: false, code: 'item_missing', reason: `背包里没有 ${this.args.item}` };
+      return { ok: false, code: 'item_missing', reason: `背包里没有 ${nameOf(this.args)}` };
     }
     await this.ctx.bot.equip(item, 'hand');
-    return { ok: true, data: { headline: `已装备 ${item.name}` } };
+    return { ok: true, data: { headline: `已装备 ${item.name}`, item: item.name } };
   }
 }
 
@@ -308,15 +321,18 @@ class TossOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const item = itemByName(bot, String(this.args.item));
+    const item = itemByName(bot, nameOf(this.args));
     if (!item) {
-      return { ok: false, code: 'item_missing', reason: `背包里没有 ${String(this.args.item)}` };
+      return { ok: false, code: 'item_missing', reason: `背包里没有 ${nameOf(this.args)}` };
     }
     const wanted = Number(this.args.count || 0);
     const count = wanted > 0 ? Math.min(wanted, item.count) : item.count;
     await bot.toss(item.type, null, count);
     if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
-    return { ok: true, data: { headline: `丢出 ${item.name}×${count}` } };
+    return { ok: true, data: {
+      headline: `丢出 ${item.name}×${count}`,
+      item: item.name, count,
+    } };
   }
 }
 
@@ -324,7 +340,7 @@ class ContainerOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const position = new Vec3(Number(this.args.x), Number(this.args.y), Number(this.args.z));
+    const position = pointOf(this.args);
     const block = bot.blockAt(position);
     if (!block) throw new Error('该坐标没有方块');
     const box = await bot.openContainer(block);
@@ -333,17 +349,21 @@ class ContainerOp extends Op {
         name: item.name, count: item.count,
       }));
       let moved = '';
+      let taken = 0;
+      let stored = 0;
       if (this.args.take) {
         const wanted = box.containerItems()
-          .filter((item) => item.name === String(this.args.take));
+          .filter((item) => item.name === nameOf(this.args, 'take'));
         for (const item of wanted) await box.withdraw(item.type, null, item.count);
-        moved += `取出 ${this.args.take}×${wanted.reduce((sum, i) => sum + i.count, 0)}；`;
+        taken = wanted.reduce((sum, i) => sum + i.count, 0);
+        moved += `取出 ${nameOf(this.args, 'take')}×${taken}；`;
       }
       if (this.args.put) {
-        const held = itemByName(bot, String(this.args.put));
+        const held = itemByName(bot, nameOf(this.args, 'put'));
         if (held) {
           await box.deposit(held.type, null, held.count);
-          moved += `存入 ${this.args.put}×${held.count}；`;
+          stored = held.count;
+          moved += `存入 ${nameOf(this.args, 'put')}×${stored}；`;
         }
       }
       if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
@@ -351,7 +371,9 @@ class ContainerOp extends Op {
         ok: true,
         data: {
           headline: `打开${block.name}：${items.length} 种物品${moved ? '；' + moved : ''}`,
+          position: vecOf(block),
           items,
+          taken, stored,
         },
       };
     } finally {

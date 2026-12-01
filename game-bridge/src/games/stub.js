@@ -49,7 +49,8 @@ module.exports = {
     currentTask = null;
   },
 
-  async call(op, args) {
+  async call(op, args, options) {
+    const toolCallId = (options || {}).toolCallId || '';
     if (op === 'state') {
       counter += 1;
       return {
@@ -77,6 +78,7 @@ module.exports = {
         emit('task_done', {
           headline: '已到达目标点',
           kind: 'goto',
+          tool_call_id: toolCallId,
           ok: true,
           __delivery: { cls: 'immediate' },
         });

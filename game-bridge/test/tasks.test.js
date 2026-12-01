@@ -52,10 +52,13 @@ test('任务按入队顺序串行执行', async () => {
 
 test('完成的回执带 kind、ok 与步骤数', async () => {
   const { runner, events } = makeRunner();
-  runner.enqueue(new StubOp('dig', async () => {}));
+  const op = new StubOp('dig', async () => {});
+  op.toolCallId = 'call-1';
+  runner.enqueue(op);
   await tick();
 
   const [payload] = doneEvents(events);
+  assert.strictEqual(payload.tool_call_id, 'call-1');
   assert.strictEqual(payload.headline, 'dig 完成');
   assert.strictEqual(payload.kind, 'dig');
   assert.strictEqual(payload.ok, true);

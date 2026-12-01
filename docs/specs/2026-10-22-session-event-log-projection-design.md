@@ -96,8 +96,7 @@ CREATE TABLE IF NOT EXISTS session_artifacts (
 
 | 键 | 用途 |
 |---|---|
-| `tool_call_id` | OpenAI 协议的调用 id，投影时原样复用 |
-| `parent_seq` | 逻辑归属（如 tool_result 指向对应 tool_call） |
+| `tool_call_id` | OpenAI 协议的调用 id，投影时原样复用；`tool_result` 与异步完成回执靠它配对 |
 | `covers` | `[start_seq, end_seq]`，仅 `summary` / `snapshot` 使用 |
 | `supersedes` | 指向被本条修正或替代的事件 seq |
 
@@ -120,6 +119,7 @@ CREATE TABLE IF NOT EXISTS session_artifacts (
 2. 修正用补偿事件：结果被复核推翻时追加新的 `tool_result`，`refs.supersedes` 指向旧 seq。
 3. **时序**：最终响应由产出方写一条结构化 `assistant_turn`（`v=1`）；工具轮只写 `tool_call` 与执行后的 `tool_result`（同一 `group_id`），中间响应的 Summary / Speech 与最终输出重复，不入日志。
 4. 工具轮 `arguments.aside` 不单独建事件：留在该次 `tool_call.payload.args` 里，投影时取出并入工具轮 assistant `content`。
+5. 异步工具：调用帧带 `tool_call_id`，执行方在完成回执里原样带回；完成时以同一个 `refs.tool_call_id` 追加第二条 `tool_result`，`group_id` 留空。投影按调用 id 归回原组，取最后一条作为该次调用的正文，更早的「已受理」不进入视图。工具不需要返回任何任务号。
 5. `tool_call.payload.args` 存完整参数 JSON；超过 `ARTIFACT_INLINE_LIMIT` 时落 `session_artifacts`，`refs.args_artifact` 记 id，投影前读回。
 6. `tool_result.brief` 必须是人类可读短句；原文超过 `ARTIFACT_INLINE_LIMIT`（默认 2048 字符）才落 `session_artifacts`，否则只存 brief，不建 artifact。
 7. `summary.covers` 允许相邻，不允许重叠；重叠视为对旧 summary 的 supersede。
@@ -338,7 +338,7 @@ class MessageEncoder(Protocol):
 | 时机 | 事件 | 内容 |
 |---|---|---|
 | 工具轮响应 | `tool_call` × N | `name`、`args`（完整参数 JSON）、`side_effect`、`refs.tool_call_id`；`group_id=G` |
-| 工具执行完成 | `tool_result` × N | `ok`、`brief`、`artifact_id`；`group_id=G`、`refs.parent_seq` 指向对应 call |
+| 工具执行完成 | `tool_result` × N | `ok`、`brief`、`artifact_id`；`group_id=G`、`refs.tool_call_id` |
 | 解析失败 | `failed_turn` | 原文、`finish_reason`、tag；不参与投影 |
 | 最终响应 | `assistant_turn` | 结构化字段（`v=1`）与原文；不带 `group_id` |
 

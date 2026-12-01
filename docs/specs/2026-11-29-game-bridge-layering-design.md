@@ -77,14 +77,15 @@
 | `ops()` | 返回 op 声明数组 | 用于 `ready` 上报与 Python 侧注册 |
 | `connect(settings, emit, onReady, onFailed)` | 建立连接 | 内部创建 `ctx`，挂载各模块 |
 | `disconnect()` | 断开 | 释放任务与连接 |
-| `call(op, args)` | 分发一次调用 | 查 op 表执行，同步返回或入队 |
+| `call(op, args, options)` | 分发一次调用 | 查 op 表执行，同步返回或入队；`options.toolCallId` 透传给 `Op` |
 
 op 声明的字段固定为 `name` / `async` / `timeout` / `args` / `desc` 五项，与 Python 侧 `op_args_schema()` 的输入一致。
 
 分发约定：
 
-- op 表是 `{名字: run(ctx, args)}`，`call` 只查表，不再写成 if 链。
-- 同步 op 直接返回 `{ok, data}`；异步 op 返回受理结果并把动作交给 `ctx.tasks.enqueue`。
+- op 表条目是 `{op: 类, async, timeout, args, desc, needsBot}`，`call` 只查表实例化，不写成 if 链。
+- 同步 op 直接执行返回 `{ok, data}`；异步 op 返回受理结果并把实例交给 `ctx.tasks.enqueue`。
+- 任务回执 `task_done` 带 `tool_call_id`，取自该实例的 `toolCallId`；没有则空串。
 - 失败有两种表达：抛异常，或返回 `{ok: false, code, reason}`。计划执行器两者都认，都按失败停止。
 
 ## 6 目录结构
@@ -100,7 +101,7 @@ op 声明的字段固定为 `name` / `async` / `timeout` / `args` / `desc` 五�
 | `src/games/minecraft/index.js` | 组装与连接生命周期：创建 ctx、mineflayer 连接、插件、重连、导出五项 |
 | `src/games/minecraft/ops.js` | op 注册表：名称、参数、超时与用途 |
 | `src/games/minecraft/ops/` | 每类 op 一个继承 `Op` 的类，按用途切分 |
-| `src/games/minecraft/actions.js` | 原子动作的公共件：放置、找方块、等落地、合成台准备与农业常量 |
+| `src/games/minecraft/primitives.js` | 动作公共件：放置、等位、作物判定、合成台准备与节奏常量 |
 | `src/games/minecraft/commands.js` | 服务器指令：白名单、选择器禁令、回执判定与 OP 自检 |
 | `src/games/minecraft/navigation.js` | 寻路公共件：位置、卡住判定、寻路等待与视线避让 |
 | `src/games/minecraft/perception.js` | 状态快照的各个字段 |

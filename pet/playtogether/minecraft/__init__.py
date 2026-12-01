@@ -6,6 +6,7 @@ from pet.playtogether.playtogether_catalog import register_playtogether
 from pet.playtogether.launcher import start_playtogether, stop_playtogether
 from pet.playtogether.input_types import Delivery, register as register_type
 from pet.playtogether.minecraft.core import MinecraftAdapter
+from pet.playtogether.minecraft.prompt_guide import event_hint
 from pet.playtogether.minecraft.tools import OUTPUT_SCHEMA
 from pet.tools.output import ToolOutputDefinition
 from pet.tools.registry import TOOL_REGISTRY
@@ -24,44 +25,43 @@ NODE_PACKAGES = ("ws", "mineflayer", "mineflayer-pathfinder",
 PYTHON_MODULES = ("websockets",)
 
 # 游戏专属输入类型：名字是 Minecraft 的概念，换一款游戏由那款游戏的子包登记
-# 第三列是「恒急」，第四列是「到达即打断正在进行的动作」：主人说话与挨打必须让身体先停下，
-# 否则指令说了、模型答应了，游戏里的长动作还在跑
+# 每行：类型、投递档、恒急、打断当前动作、玩家话语；user 段的分块标题与提示在 prompt_guide
 _PLAYTOGETHER_EVENT_TYPES = (
-    ("chat", Delivery.STEER, True, True),
-    ("chat overheard", Delivery.AMBIENT, False, False),
-    ("hurt", Delivery.STEER, True, True),
-    ("targeted", Delivery.STEER, True, True),
-    ("death", Delivery.STEER, True, False),
-    ("respawn", Delivery.STEER, True, False),
-    ("inventory", Delivery.AMBIENT, False, False),
-    ("advancement", Delivery.AMBIENT, False, False),
+    ("chat", Delivery.STEER, True, True, True),
+    ("chat overheard", Delivery.AMBIENT, False, False, False),
+    ("hurt", Delivery.STEER, True, True, False),
+    ("targeted", Delivery.STEER, True, True, False),
+    ("death", Delivery.STEER, True, False, False),
+    ("respawn", Delivery.STEER, True, False, False),
+    ("inventory", Delivery.AMBIENT, False, False, False),
+    ("advancement", Delivery.AMBIENT, False, False, False),
     # 本地反应层自己处置过的险情：常态只告知，险情由桥标 urgent 升格
-    ("reaction", Delivery.NOTICE, False, False),
+    ("reaction", Delivery.NOTICE, False, False, False),
     # 伤害来源推断：比「掉血了」多一个「谁打的」，供模型判断要不要还手
-    ("hurt_source", Delivery.AMBIENT, False, False),
+    ("hurt_source", Delivery.AMBIENT, False, False, False),
     # 昼夜切换：只在白天与夜晚交替时报一次
-    ("daytime", Delivery.AMBIENT, False, False),
+    ("daytime", Delivery.AMBIENT, False, False, False),
     # 主人走近：在范围外待够时间后走进 4 格才报，判定在桥侧，非主人由 hear_filter 丢掉
-    ("player_near", Delivery.STEER, True, False),
+    ("player_near", Delivery.STEER, True, False, False),
     # 主人被打：附近玩家受伤单独报，非主人由 hear_filter 丢掉
-    ("owner_hurt", Delivery.STEER, True, False),
+    ("owner_hurt", Delivery.STEER, True, False, False),
     # 桥自身的接入故障：插件没加载上、握手失败这类，模型要知道哪项能力缺了
-    ("bridge_error", Delivery.NOTICE, False, False),
+    ("bridge_error", Delivery.NOTICE, False, False, False),
     # 不死图腾被消耗：血刚见过底，模型要立刻知道
-    ("totem_pop", Delivery.STEER, True, False),
+    ("totem_pop", Delivery.STEER, True, False, False),
     # 私聊：单聊只发给一个人，与公共聊天同样打断当前动作
-    ("whisper", Delivery.STEER, True, True),
+    ("whisper", Delivery.STEER, True, True, True),
     # 玩家进出：进服那一刻的名单同步由桥侧过滤，这里只接真实进出
-    ("player_joined", Delivery.AMBIENT, False, False),
-    ("player_left", Delivery.AMBIENT, False, False),
+    ("player_joined", Delivery.AMBIENT, False, False, False),
+    ("player_left", Delivery.AMBIENT, False, False, False),
     # 天气：下雨与打雷各报一次
-    ("weather", Delivery.AMBIENT, False, False),
+    ("weather", Delivery.AMBIENT, False, False, False),
     # 被传送：坐标突变，之前记的路与目标都作废
-    ("teleport", Delivery.STEER, True, False),
+    ("teleport", Delivery.STEER, True, False, False),
     # 耐久见底：再挖几下工具就没
-    ("durability", Delivery.NOTICE, False, False),
+    ("durability", Delivery.NOTICE, False, False, False),
     # 天黑预告：比昼夜切换早约一分钟，留出收尾与回庇护所的时间
-    ("dusk", Delivery.AMBIENT, False, False),
+    ("dusk", Delivery.AMBIENT, False, False, False),
 )
 
 def register(registry=None) -> None:
@@ -84,10 +84,12 @@ def _make_panel():
 
 
 def _register_types() -> None:
-    for type_id, delivery, urgent, interrupts in _PLAYTOGETHER_EVENT_TYPES:
+    for type_id, delivery, urgent, interrupts, from_owner in _PLAYTOGETHER_EVENT_TYPES:
+        label, hint = event_hint(type_id)
         try:
             register_type(type_id, delivery, always_urgent=urgent,
-                          interrupts=interrupts, owner=PLAYTOGETHER_ID)
+                          from_owner=from_owner, interrupts=interrupts, owner=PLAYTOGETHER_ID,
+                          label=label, hint=hint)
         except ValueError:
             continue  # 已登记过
 

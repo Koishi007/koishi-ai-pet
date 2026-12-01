@@ -70,7 +70,7 @@ test('script_status 汇报脚本内每一步的结果', async () => {
   ];
   const ctx = {
     tasks: { snapshot: () => ({ op: 'script', state: 'running', queued: 1, running: true }) },
-    script: { status: 'running', elapsedMs: 2400, steps },
+    script: { status: 'running', elapsedMs: 2400, steps, calls: 2 },
   };
 
   const op = new ScriptStatusOp('script_status', ctx, {}, { needsBot: false });
@@ -79,4 +79,20 @@ test('script_status 汇报脚本内每一步的结果', async () => {
   assert.match(op.headline, /最近一步 dig/);
   assert.strictEqual(op.data.steps.length, 2);
   assert.strictEqual(op.data.queued, 1);
+});
+
+test('循环里的同签名调用在 status 里折成一条', async () => {
+  const steps = [
+    { describe: () => 'dig({"x":1,"y":64,"z":2}) done ×10：挖掉了 stone 3s' },
+  ];
+  const ctx = {
+    tasks: { snapshot: () => ({ op: 'script', state: 'done', queued: 0 }) },
+    script: { status: 'done', elapsedMs: 5000, steps, calls: 20 },
+  };
+
+  const op = new ScriptStatusOp('script_status', ctx, {}, { needsBot: false });
+  await op.run();
+  assert.match(op.headline, /共调用 20 次/);
+  assert.strictEqual(op.data.steps.length, 1);
+  assert.strictEqual(op.data.script.calls, 20);
 });
