@@ -61,11 +61,28 @@ class TestSystemTypes:
         spec = lookup("task_done")
         assert spec.completion is True
         assert spec.event_type == "tool_result"
-        # 结果由 role:tool 交给模型，user 段不再单独渲染一份
-        assert spec.label == ""
+        # 接力轮与自驱共用同一个块
+        assert spec.label == lookup("self_start").label
+        assert spec.hint == lookup("self_start").hint
 
     def test_query_maps_to_user_msg(self):
         assert lookup("query").event_type == "user_msg"
+
+    def test_owner_speech_is_recorded_and_world_events_are_not(self):
+        """玩家话语要跨轮可见；世界事件只在触发那一轮呈现，落库会与下一轮状态冲突。"""
+        import pet.playtogether.minecraft as minecraft
+
+        minecraft._register_types()
+        assert lookup("chat").event_type == "user_msg"
+        assert lookup("whisper").event_type == "user_msg"
+        for name in ("hurt", "weather", "dusk", "advancement", "tick", "self_start"):
+            assert lookup(name).event_type == "", name
+
+    def test_self_start_is_not_recorded(self):
+        """自驱轮自己说的话已落成 assistant_turn，不再补一条「我开了一轮」。"""
+        spec = lookup("self_start")
+        assert spec.ephemeral is True
+        assert spec.label != ""
 
     def test_end_is_control_and_not_recorded(self):
         spec = lookup("end")

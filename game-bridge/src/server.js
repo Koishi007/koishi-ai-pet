@@ -103,8 +103,7 @@ class BridgeServer {
     const emit = (name, payload) => this._offerEvent(name, payload);
     const onReady = () => this._broadcast(protocol.event('ready', {
       game: this.game,
-      ops: this._impl ? this._impl.ops() : [],
-      catalog: this._impl && this._impl.catalog ? this._impl.catalog() : [],
+      catalog: this._impl.catalog(),
     }));
     const onFailed = (headline) => this._broadcast(protocol.event('ready_failed', {
       headline: headline || '连接失败',
@@ -154,7 +153,7 @@ class BridgeServer {
       return;
     }
 
-    const known = this._impl.ops().some((op) => op.name === message.op);
+    const known = this._impl.catalog().some((op) => op.name === message.op);
     if (!known) {
       socket.send(protocol.reply(message.id, false, {
         code: protocol.CODES.UNKNOWN_OP, reason: message.op,

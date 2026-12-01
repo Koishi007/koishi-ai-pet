@@ -39,7 +39,7 @@ def _age_text(ts: float, now: float) -> str:
 def _block_of(entries: list, now: float = 0.0) -> list[tuple[str, str, list]]:
     """按类型把条目分块，同类型的合成一块，顺序按首次出现。
 
-    `label` 为空的类型不进 user 段：它们的结果由事件日志投影成 `role:tool` 交给模型。
+    `label` 为空的类型不进 user 段。
     """
     blocks: dict[str, tuple[str, str, list]] = {}
     for entry in entries:

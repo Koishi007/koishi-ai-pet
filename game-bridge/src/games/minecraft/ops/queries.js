@@ -3,7 +3,7 @@
 /** 查询与轻交互类 op：类内自实现，生命周期在基类。 */
 
 const Vec3 = require('vec3');
-const { requireBot, unknownBlock, pointOf, nameOf, vecOf } = require('../util');
+const { requireBot, unknownBlock, pointOf, nameOf, vecOf, findPlayerEntity } = require('../util');
 const perception = require('../perception');
 const { surveyOf } = perception;
 const { checkCommand, looksFailed } = require('../commands');
@@ -88,6 +88,40 @@ class LookOp extends Op {
     if (missing) return missing;
     await this.ctx.bot.look(Number(this.args.yaw) || 0, Number(this.args.pitch) || 0, true);
     return { ok: true, data: { headline: '已转向' } };
+  }
+}
+
+/** 转头：smooth-look 插件装着就走平滑转，没装就原生瞬转。 */
+function facePoint(bot, point) {
+  if (bot.smoothLook && typeof bot.smoothLook.lookAt === 'function') {
+    return bot.smoothLook.lookAt(point, true);
+  }
+  return bot.lookAt(point, true);
+}
+
+/** 转头看向玩家或生物的头部，或某个坐标点；有人说话后看他就用它。 */
+class LookAtOp extends Op {
+  async execute() {
+  
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    const bot = this.ctx.bot;
+    const wanted = String(this.args.name || '').trim();
+    if (wanted) {
+      const lower = wanted.toLowerCase();
+      const target = findPlayerEntity(bot, wanted)
+        || Object.values(bot.entities).find(
+          (entity) => entity !== bot.entity && String(entity.name || '').toLowerCase() === lower,
+        );
+      if (!target || !target.position) {
+        return { ok: false, code: 'no_target', reason: `附近找不到 ${wanted}` };
+      }
+      await facePoint(bot, target.position.offset(0, target.height || 1.6, 0));
+      return { ok: true, data: { headline: `转头看向 ${wanted}` } };
+    }
+    const point = pointOf(this.args);
+    await facePoint(bot, point);
+    return { ok: true, data: { headline: '转头看向指定坐标' } };
   }
 }
 
@@ -243,4 +277,4 @@ class CancelOp extends Op {
   }
 }
 
-module.exports = { StateOp, TaskOp, ScriptStatusOp, PlayersOp, LookOp, ScoreboardOp, ReadSignOp, FindBlockOp, SurveyOp, ChatOp, CommandOp, CancelOp };
+module.exports = { StateOp, TaskOp, ScriptStatusOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp, FindBlockOp, SurveyOp, ChatOp, CommandOp, CancelOp };

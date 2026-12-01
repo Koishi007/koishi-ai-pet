@@ -53,7 +53,7 @@ class InputType:
     delivery: Delivery
     always_urgent: bool = False         # 恒急，不看发送方
     from_owner: bool = False            # 玩家话语，落库为 user_msg
-    meta: bool = False                  # 不落库
+    ephemeral: bool = False             # 只活在这一轮：不落库，历史里不重现
     interrupts: bool = False            # 到达时打断正在进行的游戏动作
     handler: Callable | None = None     # 控制条目的执行函数，入参是会话
     owner: str = ""
@@ -82,27 +82,28 @@ class InputType:
 
     @property
     def event_type(self) -> str:
-        """落库的事件 type；`meta` 的类型不落库。"""
-        if self.meta:
+        """落库的事件 type；`ephemeral` 的类型返回空串，不落库。"""
+        if self.ephemeral:
             return ""
         if self.completion:
             return "tool_result"
         return "user_msg" if self.from_owner else "system_note"
-
 
 def _end_session(session) -> None:
     session.end(reason="user")
 
 
 # 系统包内置五个通用类型，首次查表时构造；文案在 playtogether_prompts 的 SYSTEM_HINTS
+# 每行：类型、投递档、恒急、玩家话语、不落库、打断、handler、优先级、完成回执
 _SYSTEM_ROWS: tuple[tuple, ...] = (
     ("query", Delivery.STEER, True, True, False, False, None, PRIORITY_EVENT, False),
     ("end", Delivery.CONTROL, False, False, True, False, _end_session, PRIORITY_EVENT, False),
-    ("tick", Delivery.AMBIENT, False, False, False, False, None, PRIORITY_EVENT, False),
+    # 提醒只在当轮捎带，进历史会变成过期噪声
+    ("tick", Delivery.AMBIENT, False, False, True, False, None, PRIORITY_EVENT, False),
     # 动作完成是继续决策的时机：恒急，否则要等满最长等待才开下一轮
     ("task_done", Delivery.STEER, True, False, False, False, None, PRIORITY_EVENT, True),
-    # 自驱：没人找她时自己开一轮，只在没有事件急件时开
-    ("self_start", Delivery.STEER, True, False, False, False, None, PRIORITY_SELF, False),
+    # 自驱轮自己说的话已经落成 assistant_turn，再记一条「我开了一轮」是重复记账
+    ("self_start", Delivery.STEER, True, False, True, False, None, PRIORITY_SELF, False),
 )
 
 _TABLE: dict[str, InputType] = {}
@@ -111,18 +112,18 @@ _TABLE: dict[str, InputType] = {}
 def _ensure_system_rows() -> None:
     if _TABLE:
         return
-    for (type_id, delivery, urgent, from_owner, meta, interrupts, handler, priority,
+    for (type_id, delivery, urgent, from_owner, ephemeral, interrupts, handler, priority,
          completion) in _SYSTEM_ROWS:
         label, hint = system_hint(type_id)
         _TABLE[type_id] = InputType(
             type_id=type_id, delivery=delivery, always_urgent=urgent,
-            from_owner=from_owner, meta=meta, interrupts=interrupts, handler=handler,
+            from_owner=from_owner, ephemeral=ephemeral, interrupts=interrupts, handler=handler,
             owner="playtogether", priority=priority, completion=completion,
             label=label, hint=hint)
 
 
 def register(type_id: str, delivery: Delivery, *, always_urgent: bool = False,
-             from_owner: bool = False, meta: bool = False, interrupts: bool = False,
+             from_owner: bool = False, ephemeral: bool = False, interrupts: bool = False,
              handler: Callable | None = None, owner: str = "",
              priority: int = PRIORITY_EVENT, completion: bool = False,
              label: str = "", hint: str = "") -> None:
@@ -132,7 +133,7 @@ def register(type_id: str, delivery: Delivery, *, always_urgent: bool = False,
         raise ValueError(f"输入类型已登记：{type_id}")
     _TABLE[type_id] = InputType(
         type_id=type_id, delivery=delivery, always_urgent=always_urgent,
-        from_owner=from_owner, meta=meta, interrupts=interrupts,
+        from_owner=from_owner, ephemeral=ephemeral, interrupts=interrupts,
         handler=handler, owner=owner, priority=priority, completion=completion,
         label=label, hint=hint)
 

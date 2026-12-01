@@ -508,9 +508,9 @@ pump ──有急件──► start_run
 |---|---|---|---|---|---|
 | `query` 玩家的话 | `STEER` | 是 | 是 | `user_msg` | 人说话了就该有回应 |
 | `end` 结束会话 | `CONTROL` | 否 | 是 | 不落库 | 见 §5.4 |
-| `tick` 定时提醒 | `AMBIENT` | 否 | 否 | `system_note` | 工具侧的主动提醒，有话说时捎带 |
-| `task_done` 动作完成 | `STEER` | 是 | 否 | `tool_result`（`completion=True`） | 桥的异步任务回流；同 `tool_call_id` 的第二条结果，投影取最后一条。只做唤醒，不进 user 段 |
-| `self_start` 自驱 | `STEER` | 是 | 否 | `system_note` | 没人找她时自己开一轮，见 §8.4 |
+| `tick` 定时提醒 | `AMBIENT` | 否 | 否 | 不落库 | 工具侧的主动提醒，只在当轮捎带 |
+| `task_done` 动作完成 | `STEER` | 是 | 否 | `tool_result`（`completion=True`） | 桥的异步任务回流；同 `tool_call_id` 的第二条结果，投影取最后一条；user 段按自驱的块进，标题与应对方向同 `self_start` |
+| `self_start` 自驱 | `STEER` | 是 | 否 | 不落库 | 没人找她时自己开一轮，见 §8.4。该轮自己的输出已落成 `assistant_turn` |
 
 开轮优先级与投递档正交：`InputType.priority` 取 `PRIORITY_EVENT`（0，默认）或 `PRIORITY_SELF`（1）。急件仍然决定"要不要开轮"，优先级决定"谁先开"：有事件急件时自驱永远不开。`self_start` 是唯一 `PRIORITY_SELF` 的内置类型。
 
@@ -526,7 +526,7 @@ pump ──有急件──► start_run
 | `respawn` | `STEER` | 是 | `[你重生了]` | 位置前提全变了 |
 | `inventory` | `AMBIENT` | 否 | `[背包变了]` | 随下次调用捎带 |
 | `advancement` | `AMBIENT` | 否 | `[达成进度]` | 奖励物品已在背包里 |
-| `reaction` | `NOTICE` | 发送方定 | `[本能反应]` | 本能替身体躲开的险情，常态只告知，险情按升格唤醒 |
+| `reaction` | `NOTICE` | 发送方定 | `[已经触发的本能反应]` | 反射弧自己处置掉的险情；脚本占用身体时整层静默 |
 | `hurt_source` | `AMBIENT` | 否 | `[谁打的你]` | 伤害来源推断，随挨打那次调用捎带 |
 | `daytime` | `AMBIENT` | 否 | `[天时变了]` | 昼夜交替，一天两条 |
 | `player_near` | `STEER` | 是 | `[主人过来了]` | 主人在范围外待够 10 分钟后再走进 4 格才报；走出视野也算离开，非主人由 `hear_filter` 丢掉 |
@@ -556,7 +556,7 @@ def register(type_id: str, delivery: Delivery, *, always_urgent: bool = False,
 
 新增一种输入类型只改子包的 `register()`，系统包与 `Delivery` 枚举都不动。只有需要**新的投递方式**时才改 `Delivery`，那是框架层面的改动。
 
-五档里 `FOLLOW_UP` 当前没有内置类型使用。它保留是因为机制完整，供将来的目标续跑使用。`NOTICE` 由 Minecraft 的 `reaction` 使用：常态捎带，险情由发送方标急升格，升格后按 `STEER` 办。
+五档里 `FOLLOW_UP` 当前没有内置类型使用。它保留是因为机制完整，供将来的目标续跑使用。`NOTICE` 由 Minecraft 的 `reaction` 使用：反射弧自己处置掉险情时常态捎带，对岩浆与溺水由发送方标急升格，升格后按 `STEER` 办。脚本占用身体时反射弧整层静默，不产生 `reaction`。
 
 ### 6.2 落库映射
 
@@ -568,9 +568,12 @@ def register(type_id: str, delivery: Delivery, *, always_urgent: bool = False,
 |---|---|---|
 | `completion=True`（异步完成回执） | `tool_result` | `{"ok": ..., "brief": ...}` |
 | `from_owner=True` 或标记为玩家话语 | `user_msg` | `{"text": ...}` |
-| 其余（子包登记的所有事件） | `system_note` | `{"text": ...}` |
+| `ephemeral=True`（世界事件、提醒与自驱） | 不落库 | 无 |
+| 其余 | `system_note` | `{"text": ...}`，当前没有内置类型走这条 |
 
-上表覆盖系统包与子包的全部类型：`query` 与 Minecraft 的 `chat` / `whisper` 走 `user_msg`，`task_done` 走 `tool_result`，其余走 `system_note`。子包登记新类型时通过声明决定走哪条，不需要知道 `EVENT_TYPES` 有哪些。
+上表覆盖系统包与子包的全部类型：`query` 与 Minecraft 的 `chat` / `whisper` 走 `user_msg`，`task_done` 走 `tool_result`，其余全部标 `ephemeral` 不落库。`system_note` 分支留给子包自行登记需要落库的非玩家事件，当前没有类型用到。
+
+世界事件不落库的理由：它们只在触发它的那一轮由 user 段分块呈现，落库后会在后续每轮以「[上下文备注]」形式重现，与 `## 当前状态` 的实时读数冲突，且越积越长。玩家话语与完成回执要跨轮可见，因此仍落库。自驱轮同理不落库：那一轮模型自己的输出已经写成 `assistant_turn`，再记一条「我自发开了一轮」是重复记账。
 
 完成回执是对同一次调用已有 `tool_result` 的第二次写入：`refs.tool_call_id` 与受理那次相同，`group_id` 留空，投影阶段取最后一条作为该次调用的正文（`2026-10-22-session-event-log-projection-design.md` §3.3）。写入走会话注入的 `record_completion`，装配时绑到工具上下文的完成接口，游戏会话与桌面工具写出的完成行形态一致。
 
@@ -646,26 +649,19 @@ token 经环境变量传给子进程，不走命令行参数：命令行会出�
 
 ### 7.2 能力发现
 
-握手后桥推 `ready`，带 op 清单：
+握手后桥推 `ready`，带全量 op 清单：
 
 ```jsonc
-{"type":"event","event":"ready","game":"minecraft","ops":[
- {"name":"state","async":false,"timeout":5,
-  "args":{},"returns":"{position:{x,y,z}, health, food, …}",
-  "desc":"状态快照：自己的名字、坐标、血量、饥饿、背包、附近实体、危险与装备、农田与动物、最近聊天"},
- {"name":"goto","async":true,"timeout":10,
-  "args":{"x":"number","y":"number","z":"number","range":"number?"},
-  "returns":"{position:{x,y,z}}",
-  "desc":"寻路到坐标，受理即返回，完成推 task_done"}
-],
-"catalog":[
+{"type":"event","event":"ready","game":"minecraft","catalog":[
  {"name":"goto","args":{"x":"number","y":"number","z":"number","range":"number?"},
   "returns":"{position:{x,y,z}}",
   "desc":"寻路到坐标，受理即返回，完成推 task_done"}
 ]}
 ```
 
-`ops` 是直接暴露的入口，用于服务端校验直连调用；`catalog` 是全量 op 清单，脚本里可调的每个 op 都在里面。适配器把 `catalog` 逐行写进系统提示的游戏段，模型据此知道有哪些 op、各要什么参数、返回什么结构。两者分开是因为直连只放行 `ops` 里的入口，隐藏 op 只能经 `script` 调用。
+`catalog` 是 op 表的全量投影：脚本里可调的每个 op 都在里面，带名称、参数、返回结构与用途。适配器把它逐行写进系统提示的游戏段，模型据此知道有哪些 op、各要什么参数、返回什么结构。服务端按它校验入站 `call` 的 op 名。
+
+模型的工具面不由桥决定：桥只交出词表，哪些 op 注册成会话工具由 `pet/playtogether/minecraft/tools.py` 的 `SESSION_METHODS` 定义，即 `script` 与三个配套入口（看场面、查脚本进度、急停），游戏内操作一律写进 `script`。
 
 `returns` 是模型写脚本的前提：一次调用要跑完整逻辑，得知道上一步的返回值能不能直接当下一步的参数。
 
@@ -690,7 +686,7 @@ token 经环境变量传给子进程，不走命令行参数：命令行会出�
 |---|---|---|
 | `state` | 读缓存快照 | 同步 |
 | `goto` / `dig` / `place` / `equip` / `attack` | 异步动作 | 受理 |
-| `find_block` / `players` / `look` | 同步查询或转向 | 同步 |
+| `find_block` / `players` / `look` / `look_at` | 同步查询或转向 | 同步 |
 | `task` / `cancel` | 查进度 / 取消当前动作 | 同步 |
 | `script` | 一段 JS 在沙箱里按序调用 op，可循环、判断、读中间结果 | 受理，结束后一条 `task_done` |
 | `script_status` | 脚本每一步 op 的调用结果、在不在跑、已跑多久、排队几个 | 同步 |
@@ -708,7 +704,7 @@ token 经环境变量传给子进程，不走命令行参数：命令行会出�
 
 异步 op 的受理回执只有「已受理」，结果由结束时的 `task_done` 带出：`headline` 取任务体返回的 `data.headline`，例如「fill 完成：填了 3/3 格 sand」。这条完成回执以同一个 `tool_call_id` 落成第二条 `tool_result`，模型在 `tool` 消息里直接看到结果。
 
-`script` 收到一段 JS，在 `node:vm` 的独立上下文里执行。沙箱只注入三样：`bot`（41 个 op 包成 async 函数，返回 `data`）、`log()`、`sleep()`；不注入 `require`、`process` 与网络能力。脚本里的 op 走 `ops.call(..., {inline: true})` 内联执行，不占队列、不发中间回执。
+`script` 收到一段 JS，在 `node:vm` 的独立上下文里执行。沙箱只注入三样：`bot`（43 个 op 包成 async 函数，返回 `data`）、`log()`、`sleep()`；不注入 `require`、`process` 与网络能力。脚本里的 op 走 `ops.call(..., {inline: true})` 内联执行，不占队列、不发中间回执。
 
 ### 7.3.1 脚本编写规范
 
@@ -762,7 +758,7 @@ await bot.wait({ until: [{ path: 'health', op: 'gte', value: 16 }] });
 
 `script_status` 的 headline 据此分两种措辞：调用次数等于类数时说「已调用 N 个 op」，否则说「共调用 N 次、M 类」。
 
-上报给模型的入口只有四个：`script`（脚本）、`script_status`（查脚本进度）、`state`（看场面）、`cancel`（急停），其余 op 一律藏在 script 里，`declarations()` 按 `VISIBLE_OPS` 过滤。整段脚本默认 120 秒上限，超时与取消都由 op 基类打断，脚本内部每一步也是 op 实例，`script_status` 据它们的 `status` 与 `headline` 汇报进度。隐藏不等于不可知：`catalog()` 不过滤，全量清单经 `ready` 交给适配器，逐轮写进系统提示。
+交给模型的工具入口只有四个：`script`（脚本）、`script_status`（查脚本进度）、`state`（看场面）、`cancel`（急停），其余 op 一律写进 script 里调。这份名单是 Python 适配器的决定（`tools.py` 的 `SESSION_METHODS`），桥不参与筛选。整段脚本默认 120 秒上限，超时与取消都由 op 基类打断，脚本内部每一步也是 op 实例，`script_status` 据它们的 `status` 与 `headline` 汇报进度。不注册成工具不等于不可知：全量 op 表经 `ready` 的 `catalog` 交给适配器，逐轮写进系统提示。
 
 ### 7.4 输出契约
 
@@ -825,7 +821,7 @@ OP_OUTPUT = {
 |---|---|---|
 | `:minecraft start` / `:minecraft stop` 命令 | 固定：`pet/app.py` 装配时由子包 `register()` 登记，命令名取子包名 | 命令本身不依赖桥，`start` 时才连桥 |
 | `minecraft` 工具本身 | 固定：装配时注册，`meta=True` | `meta` 的工具不进右键工具菜单，也不进 `tool_search` 的工具管理列表（`pet/ui/pet_window.py:749`、`registry.py:36`） |
-| `minecraft__*` 动作方法 | 动态：桥 `ready` 后按 op 清单注册 | 工具组为 `minecraft`，非 `default`，桌面场景不激活 |
+| `minecraft__*` 动作方法 | 动态：握手完成后由适配器 `attach_tools` 按 `SESSION_METHODS` 登记 | 工具组为 `minecraft`，非 `default`，桌面场景不激活 |
 
 `meta=True` 是这里的关键：右键菜单遍历 `TOOL_REGISTRY.tool_names` 生成可勾选项（`pet/ui/pet_window.py:745-757`），而游戏会话不是"勾选即启用的能力"，它要先连桥、填地址、点开始。把它放进那个菜单，用户看到的是一个勾了也不会发生任何事的开关，且与面板上的开始按钮重复。`tool_search`、`food`、`terminal` 同样是靠 `meta` 隐藏的。
 
@@ -915,7 +911,7 @@ class PlaytogetherAdapter:
 
 与启动链路相关的三件事也归子包：`prompt_guide()` 给系统提示里的游戏段，`bridge_settings()` 补桥需要的绝对路径与派生键，`preflight()` 决定这次能不能起、起不来怎么说。通用启动器只调用这三者，不判断具体游戏的登录方式与配置键。
 
-`register()` 一次做四件事：注册 `start` / `stop` 两个命令方法（§7.8）、登记 `:<game>` 终端命令、登记该游戏的工具组名、把该游戏登进 `catalog` 并给出适配器与面板工厂。这些都在装配时完成，不依赖桥连接；桥上报的 op 要等 `ready` 之后才动态加成工具方法。
+`register()` 一次做四件事：注册 `start` / `stop` 两个命令方法（§7.8）、登记 `:<game>` 终端命令、登记该游戏的工具组名、把该游戏登进 `catalog` 并给出适配器与面板工厂。这些都在装配时完成，不依赖桥连接；动作方法要等握手完成后由适配器登记，登记哪些由 `SESSION_METHODS` 决定，与桥上报的清单无关。
 
 适配器只回答游戏语义，不描述界面：面板是 `<game>/panel.py` 自己的事，它读写哪些配置键、显示哪些状态，都由它自己决定，不经过适配器转运。
 
@@ -980,7 +976,7 @@ def next_delay(self, rhythm: dict) -> float:
 
 开轮之前先过心愿表（§8.5）：这一轮要做什么由表里挑出来，而不是每次从状态现算。模型在输出里写的 `Goal` 记到当前那条心愿上，换一条心愿就换一份打算，不会串味。
 
-`self_start` 落库为 `system_note`，进历史：下一次投影里看得到她之前自发做过什么，模型不会原地重复。
+自驱轮不额外落触发记录：那一轮的输出已经是 `assistant_turn`，下一次投影里看得到她之前说过什么、做过什么，不会原地重复。
 
 ### 8.5 心愿表
 

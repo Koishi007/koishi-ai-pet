@@ -155,7 +155,7 @@ def start_playtogether(playtogether_id: str):
 
     client = PlaytogetherBridgeClient(ready["port"], process.token)
     try:
-        ops = client.start(timeout_s=CONNECT_TIMEOUT_S)
+        catalog = client.start(timeout_s=CONNECT_TIMEOUT_S)
     except BridgeError as e:
         client.stop()
         process.stop()
@@ -174,7 +174,7 @@ def start_playtogether(playtogether_id: str):
     wiring.mark_started()
     session.attach(playtogether_id=playtogether_id, process=process, client=client)
     return {"headline": f"开始一起玩 {entry.label}",
-            "data": {"playtogether": playtogether_id, "ops": [op.get("name") for op in ops]}}
+            "data": {"playtogether": playtogether_id, "ops": [op.get("name") for op in catalog]}}
 
 
 def stop_playtogether(playtogether_id: str):

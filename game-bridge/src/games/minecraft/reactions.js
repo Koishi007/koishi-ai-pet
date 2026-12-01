@@ -1,6 +1,6 @@
 'use strict';
 
-/** 本地反应层：不经过模型，跟随物理 tick 处置；更高层的决策仍归模型。 */
+/** 本地反应层：不经过模型，跟随物理 tick 处置；脚本占用身体时整层静默，不出手也不上报。 */
 
 const { isEdible, swingAt } = require('./util');
 const { hostilesNear } = require('./perception');
@@ -8,9 +8,6 @@ const { goalsNear } = require('./primitives');
 
 // 相邻两次同一反应的冷却，避免抖动式重复触发
 const REACTION_COOLDOWN_MS = 800;
-
-// 受击后多少毫秒内自动反击攻击者
-const RETALIATE_WINDOW_MS = 2000;
 
 // 主人挨打后多少毫秒内继续替他出手
 const OWNER_HURT_WINDOW_MS = 5000;
@@ -32,8 +29,6 @@ function createReactions(ctx) {
   let timer = null;
   let boundBot = null;
   let lastAt = {};
-  let attacker = null;
-  let speaker = null;
   let ownerHurt = null;
 
   /** 反应冷却：同一反应在窗口内只触发一次，避免周期性抖动。 */
@@ -42,6 +37,17 @@ function createReactions(ctx) {
     if (now - last < (windowMs || REACTION_COOLDOWN_MS)) return false;
     lastAt[name] = now;
     return true;
+  }
+
+  /** 脚本占用身体。 */
+  function scriptBusy() {
+    const current = ctx.tasks && ctx.tasks.current;
+    return Boolean(current && current.name === 'script');
+  }
+
+  /** 推一条 reaction，收尾说明身体做了什么。 */
+  function report(payload, acted) {
+    ctx.emit('reaction', { ...payload, headline: `${payload.headline}；${acted}` });
   }
 
   function blockNameAt(offset) {
@@ -59,15 +65,6 @@ function createReactions(ctx) {
     const held = bot.entity.equipment[0];
     if (!held) return null;
     return { name: held.name || '', count: 1 };
-  }
-
-  /** 转头看某个点：smooth-look 装上后由它平滑转，没装上就原生瞬转。 */
-  function lookAt(bot, point) {
-    if (bot.smoothLook && typeof bot.smoothLook.lookAt === 'function') {
-      bot.smoothLook.lookAt(point, true);
-      return;
-    }
-    bot.lookAt(point);
   }
 
   // 低血时优先喝药：效果按恢复量从即时到持续排，有哪瓶喝哪瓶
@@ -104,6 +101,20 @@ function createReactions(ctx) {
     }, 700);
   }
 
+  /** 往前冲一段：踩到火、头顶落石时离开原地。 */
+  function stepAway(bot, holdMs) {
+    try {
+      bot.setControlState('sprint', true);
+      bot.setControlState('forward', true);
+      setTimeout(() => {
+        try {
+          bot.setControlState('forward', false);
+          bot.setControlState('sprint', false);
+        } catch (error) { /* 已断开 */ }
+      }, holdMs);
+    } catch (error) { /* 控制状态在断开后不可用 */ }
+  }
+
   /** 有武器或护甲、血够、不是爆炸类怪，才在本地还手。 */
   function canFight(bot, name) {
     if (FLEE_ONLY.has(name)) return false;
@@ -118,6 +129,7 @@ function createReactions(ctx) {
   function react() {
     const bot = ctx.bot;
     if (!bot || !bot.entity || !ctx.state) return;
+    if (scriptBusy()) return;
     try {
       reactNow(bot);
     } catch (error) { /* 反应层出错不能拖停物理 tick */ }
@@ -134,23 +146,21 @@ function createReactions(ctx) {
         ctx.tasks.abort('掉进岩浆');
         rescueFromLava(bot);
         retreat(bot);
-        ctx.emit('reaction', {
-          headline: '掉进岩浆了，先浇灭再撤', act: 'escape_lava',
-          urgent: true, key: 'reaction:lava',
-        });
+        report({
+          headline: '掉进岩浆了', act: 'escape_lava', urgent: true, key: 'reaction:lava',
+        }, '浇灭并后撤了');
       }
       return;
     }
 
-    // 快没气了先浮上去：等模型那一轮来不及
+    // 快没气了先浮上去
     if (bot.oxygenLevel !== undefined && bot.oxygenLevel <= 6
         && (bot.entity.isInWater || inDanger.includes('water'))) {
       if (cooled('drown', now)) {
         surface(bot);
-        ctx.emit('reaction', {
-          headline: '快没气了，先浮上去', act: 'surface',
-          urgent: true, key: 'reaction:drown',
-        });
+        report({
+          headline: '快没气了', act: 'surface', urgent: true, key: 'reaction:drown',
+        }, '先浮上去了');
       }
       return;
     }
@@ -158,12 +168,11 @@ function createReactions(ctx) {
     // 怪贴脸：有家伙就还手，打不过不动，怎么处理由模型决定
     const close = hostilesNear(bot, 5)[0];
     if (close && (bot.health || 0) > 8) {
-      if (cooled('hostile', now) && canFight(bot, close.name)) {
+      if (canFight(bot, close.name) && cooled('hostile', now)) {
         swingAt(bot, close.entity).catch(() => {});
-        ctx.emit('reaction', {
-          headline: `${close.name} 靠过来了，先还手`, act: 'fight',
-          key: 'reaction:fight',
-        });
+        report({
+          headline: `${close.name} 靠过来了`, act: 'fight', key: 'reaction:fight',
+        }, '还了一下手');
       }
       return;
     }
@@ -171,24 +180,10 @@ function createReactions(ctx) {
     if (FIRE_BLOCKS.includes(inDanger) || FIRE_BLOCKS.includes(above)) {
       if (cooled('fire', now)) {
         ctx.tasks.abort('踩到火');
-        const x = (Math.random() - 0.5) * 6;
-        const z = (Math.random() - 0.5) * 6;
-        const target = bot.entity.position.offset(x, 0, z);
-        try {
-          bot.setControlState('sprint', true);
-          bot.setControlState('forward', true);
-          setTimeout(() => {
-            if (!bot) return;
-            bot.setControlState('forward', false);
-            bot.setControlState('sprint', false);
-          }, 600);
-        } catch (error) { /* 控制状态在断开后不可用 */ }
-        ctx.emit('reaction', {
-          headline: `踩到${inDanger}，先躲开`,
-          act: 'escape_fire',
-          at: { x: Math.round(target.x), y: Math.round(target.y), z: Math.round(target.z) },
-          key: 'reaction:fire',
-        });
+        stepAway(bot, 600);
+        report({
+          headline: `踩到${inDanger}`, act: 'escape_fire', key: 'reaction:fire',
+        }, '往前挪开了');
       }
       return;
     }
@@ -196,20 +191,10 @@ function createReactions(ctx) {
     if (FALLING_BLOCKS.some((name) => above.includes(name))) {
       if (cooled('falling', now)) {
         ctx.tasks.abort('头顶有落石');
-        try {
-          bot.setControlState('sprint', true);
-          bot.setControlState('forward', true);
-          setTimeout(() => {
-            if (!bot) return;
-            bot.setControlState('forward', false);
-            bot.setControlState('sprint', false);
-          }, 500);
-        } catch (error) { /* 同上 */ }
-        ctx.emit('reaction', {
-          headline: `头顶有${above}，先离开`,
-          act: 'escape_falling',
-          key: 'reaction:falling',
-        });
+        stepAway(bot, 500);
+        report({
+          headline: `头顶有${above}`, act: 'escape_falling', key: 'reaction:falling',
+        }, '往前挪开了');
       }
       return;
     }
@@ -221,9 +206,9 @@ function createReactions(ctx) {
       if (effect && cooled('potion', now)) {
         ctx.tasks.abort('喝药');
         bot.autoBuff.applyEffectsToSelf(effect).catch(() => {});
-        ctx.emit('reaction', {
-          headline: `血量太低，喝了一瓶${effect}`, act: 'potion', key: 'reaction:potion',
-        });
+        report({
+          headline: `血量太低，背包里有${effect}`, act: 'potion', key: 'reaction:potion',
+        }, '喝了一瓶');
         return;
       }
     }
@@ -239,20 +224,19 @@ function createReactions(ctx) {
           : bot.equip(edible, 'hand').then(() => bot.consume()).catch(() => {});
         Promise.resolve(eat).then(() => {
           if (ctx.state) ctx.state.health = bot.health;
-          ctx.emit('reaction', {
-            headline: `血量太低，吃了点东西`, act: 'eat', key: 'reaction:eat',
-          });
+          report({
+            headline: '血量太低', act: 'eat', key: 'reaction:eat',
+          }, '吃了点东西');
         });
       }
       return;
     }
 
-    // 一次 tick 只出手一次：自己被打优先，其次替主人打
-    if (!retaliate()) defendOwner();
-    faceSpeaker();
+    // 自己被打不再转身回击，是否还手交给模型；这一步只在主人挨打时赶过去
+    defendOwner();
   }
 
-  /** 主人在挨打：放下手上的事，赶到主人身边的敌人那里；贴脸后的还手由上面的分支接手。 */
+  /** 主人在挨打时赶到攻击者那里；贴脸后的迎战由上面的分支接手。 */
   function defendOwner() {
     const bot = ctx.bot;
     const now = Date.now();
@@ -270,54 +254,10 @@ function createReactions(ctx) {
     const at = target.entity.position;
     ctx.tasks.abort('去帮主人');
     if (bot.pathfinder) bot.pathfinder.setGoal(goalsNear(at.x, at.y, at.z, 3));
-    ctx.emit('reaction', {
-      headline: `${ownerHurt.name} 在挨打，先去 ${target.name} 那边`,
+    report({
+      headline: `${ownerHurt.name} 在挨打，${target.name} 就在旁边`,
       act: 'defend_owner', key: 'reaction:defend',
-    });
-  }
-
-  /** 受击后短暂窗口内自动回击攻击者；不能代替模型的战斗决策，只保证不站着挨打。 */
-  function retaliate() {
-    const bot = ctx.bot;
-    const now = Date.now();
-    if (!attacker || now - attacker.at > RETALIATE_WINDOW_MS) {
-      attacker = null;
-      return false;
-    }
-    if (!cooled('retaliate', now)) return false;
-    const target = bot.entities && bot.entities[attacker.id];
-    if (!target || !target.position) {
-      attacker = null;
-      return false;
-    }
-    const distance = bot.entity.position.distanceTo(target.position);
-    if (distance > 4) return false;
-    swingAt(bot, target).catch(() => {});
-    ctx.emit('reaction', {
-      headline: `被${target.name || target.username || '攻击者'}打了，还手`,
-      act: 'retaliate', key: 'reaction:retaliate',
-    });
-    return true;
-  }
-
-  /** 有人对 Bot 说话时转头看他；不做决策，只是眼神跟过去。 */
-  function faceSpeaker() {
-    const bot = ctx.bot;
-    if (!speaker || Date.now() - speaker.at > 3000) {
-      speaker = null;
-      return;
-    }
-    const entity = bot.entities && bot.entities[speaker.id];
-    if (!entity || !entity.position) {
-      speaker = null;
-      return;
-    }
-    try {
-      lookAt(bot, entity.position.offset(0, entity.height || 1.6, 0));
-    } catch (error) {
-      return;
-    }
-    speaker = null;
+    }, '赶过去了');
   }
 
   /** 反应层挂在物理 tick 上，20 tick/s。定时器兜底服务端 tick 暂停时仍能检查。 */
@@ -342,17 +282,12 @@ function createReactions(ctx) {
       timer = null;
     }
     lastAt = {};
-    attacker = null;
-    speaker = null;
     ownerHurt = null;
   }
 
   return {
     start,
     stop,
-    noteAttacker(id) {
-      attacker = { id, at: Date.now() };
-    },
     /** 记下挨打的玩家；owner_names 为空时所有人都算。 */
     noteOwnerHurt(name) {
       const owners = (ctx.settings && ctx.settings.owner_names) || [];
@@ -361,9 +296,6 @@ function createReactions(ctx) {
         || owners.some((owner) => String(owner).toLowerCase() === wanted);
       if (!isOwner) return;
       ownerHurt = { name, at: Date.now() };
-    },
-    noteSpeaker(id) {
-      speaker = { id, at: Date.now() };
     },
   };
 }

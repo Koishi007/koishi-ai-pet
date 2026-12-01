@@ -53,6 +53,35 @@ test('op 返回 ok:false 时脚本中断', async () => {
     /dig: 该坐标没有方块/);
 });
 
+test('语法错误带出错行号与那一行原文', async () => {
+  const code = ['const a = 1;', 'await bot.chat({text:"x"}', 'return a;'].join('\n');
+  const error = await run({}, { code }, { cancelled: false }, fakeCallOp({}).callOp)
+    .then(() => null, (e) => e);
+  assert.strictEqual(error.kind, 'script_syntax');
+  assert.strictEqual(error.line, 2);
+  assert.match(error.sourceText, /bot\.chat/);
+});
+
+test('运行时错误归为 script_runtime 并定位到行', async () => {
+  const code = ['log("开始");', 'const r = null;', 'return r.text.length;'].join('\n');
+  const error = await run({}, { code }, { cancelled: false }, fakeCallOp({}).callOp)
+    .then(() => null, (e) => e);
+  assert.strictEqual(error.kind, 'script_runtime');
+  assert.strictEqual(error.line, 3);
+  assert.deepStrictEqual(error.logs, ['开始']);
+});
+
+test('op 失败保留失败前写下的日志', async () => {
+  const { callOp } = fakeCallOp({
+    dig: () => ({ ok: false, code: 'no_block', reason: '该坐标没有方块' }),
+  });
+  const code = ['log("第1步");', 'await bot.dig({ x: 1, y: 2, z: 3 });'].join('\n');
+  const error = await run({}, { code }, { cancelled: false }, callOp)
+    .then(() => null, (e) => e);
+  assert.strictEqual(error.kind, 'op_failed');
+  assert.deepStrictEqual(error.logs, ['第1步']);
+});
+
 test('log 进 body，取最后 20 行', async () => {
   const code = 'for (let i = 0; i < 3; i += 1) log("第", i, "步"); return "done"';
   const result = await run({}, { code }, { cancelled: false }, fakeCallOp({}).callOp);
@@ -74,8 +103,7 @@ test('空 code 直接拒绝', async () => {
                        /code 为空/);
 });
 
-test('循环里同签名的 op 调用在 steps 里只留一条', async () => {
-  const { ScriptOp } = require('../src/games/minecraft/ops/scripting');
+test('循环里同签名的 op 调用在 steps 里只留一条', async () => {  const { ScriptOp } = require('../src/games/minecraft/ops/scripting');
 
   const ctx = {
     bot: {}, settings: {}, state: {},

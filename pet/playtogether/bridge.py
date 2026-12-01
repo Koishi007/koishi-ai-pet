@@ -244,8 +244,7 @@ class PlaytogetherBridgeClient:
         self._names: dict[int, str] = {}
         self._next_id = 1
         self._lock = threading.Lock()
-        self.ops: list[dict] | None = None
-        self.catalog: list[dict] = []
+        self.catalog: list[dict] | None = None
         self.playtogether = ""
         self.closed = False
         self.on_event = None
@@ -253,7 +252,7 @@ class PlaytogetherBridgeClient:
         self._failure: BridgeError | None = None
 
     def start(self, timeout_s: float = REPLY_TIMEOUT_S) -> list[dict]:
-        """连上桥并完成握手，返回 op 清单；失败抛出 `BridgeError`。"""
+        """连上桥并完成握手，返回游戏 op 全量清单；失败抛出 `BridgeError`。"""
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
         if not self._ready_event.wait(timeout_s):
@@ -263,11 +262,11 @@ class PlaytogetherBridgeClient:
             error = self._handshake_error
             self.stop()
             raise error
-        if self.ops is None:
+        if self.catalog is None:
             error = self._failure or BridgeError("bridge_start_failed", "握手未完成")
             self.stop()
             raise error
-        return self.ops
+        return self.catalog
 
     def _run_loop(self) -> None:
         self._loop = asyncio.new_event_loop()
@@ -287,7 +286,6 @@ class PlaytogetherBridgeClient:
                     await self._handshake(ws)
                 except BridgeError as e:
                     self._handshake_error = e
-                    self.ops = None
                     self._ready_event.set()
                     return
                 async for raw in ws:
@@ -297,7 +295,7 @@ class PlaytogetherBridgeClient:
             self._failure = BridgeError("connection_failed", str(e))
         finally:
             # 只有在握手完成之后断开才算「连接结束」；握手前的失败由 start 报出具体原因
-            if self.ops is None and self._handshake_error is None:
+            if self.catalog is None and self._handshake_error is None:
                 if self._failure is None:
                     self._failure = BridgeError("bridge_start_failed", "连接在握手前结束")
             self.closed = True
@@ -339,7 +337,6 @@ class PlaytogetherBridgeClient:
     def _on_event(self, message: dict) -> None:
         name = message.get("event", "")
         if name == "ready":
-            self.ops = message.get("ops") or []
             self.catalog = message.get("catalog") or []
             self.playtogether = message.get("game", "")
             self._ready_event.set()

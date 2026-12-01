@@ -9,7 +9,7 @@ const R_ACT = `{item, count, position:${POS}}`;
 
 const { requireBot } = require('./util');
 const {
-  StateOp, TaskOp, ScriptStatusOp, PlayersOp, LookOp, ScoreboardOp, ReadSignOp,
+  StateOp, TaskOp, ScriptStatusOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp,
   FindBlockOp, SurveyOp, ChatOp, CommandOp, CancelOp,
   GotoOp, GotoBlockOp, ExploreOp, FollowOp, StopFollowOp,
   DigOp, PlaceOp, CollectOp, FillOp, PillarOp, PickupOp, EquipOp, TossOp, ContainerOp,
@@ -18,10 +18,6 @@ const {
   SleepOp, FishOp, EatOp, AttackOp, GiveToPlayerOp, SneakOp, JumpOp, WaitOp,
   ScriptOp,
 } = require('./ops/index');
-
-// 直接暴露给模型的入口：游戏内操作一律写进 script，其余三个是脚本的配套
-// （看场面、看脚本进度、急停）。剩余 op 只在 script 里可调，见 declarations()
-const VISIBLE_OPS = new Set(['script', 'script_status', 'state', 'cancel']);
 
 const OPS = {
   state: {
@@ -88,6 +84,13 @@ const OPS = {
     op: LookOp, async: false, timeout: 5,
     args: { yaw: 'number', pitch: 'number' },
     desc: '转向指定角度',
+    returns: "{}",
+  },
+  look_at: {
+    op: LookAtOp, async: false, timeout: 5,
+    args: { name: 'string?', x: 'number?', y: 'number?', z: 'number?' },
+    desc: '转头看向某个玩家或生物（name），或某个坐标点（x/y/z 或上一个 op 的 position）；'
+        + '有人说话后看他就用这个',
     returns: "{}",
   },
   task: {
@@ -305,20 +308,6 @@ const OPS = {
   },
 };
 
-/** 协议上报用的声明清单：只报直接暴露的入口，其余 op 藏在 script 里。 */
-function declarations() {
-  return Object.entries(OPS)
-    .filter(([name]) => VISIBLE_OPS.has(name))
-    .map(([name, entry]) => ({
-      name,
-      async: Boolean(entry.async),
-      timeout: entry.timeout,
-      args: entry.args,
-      returns: entry.returns || '',
-      desc: entry.desc,
-    }));
-}
-
 /** 全量 op 清单：脚本里可调的每个 op 的名称、参数、返回结构与用途，供模型逐轮查阅。 */
 function catalog() {
   return Object.entries(OPS).map(([name, entry]) => ({
@@ -368,4 +357,4 @@ async function call(ctx, op, args, options) {
   return ctx.tasks.enqueue(instance);
 }
 
-module.exports = { OPS, declarations, catalog, createOp, call, VISIBLE_OPS };
+module.exports = { OPS, catalog, createOp, call };

@@ -11,6 +11,53 @@ const MAX_TIMEOUT_MS = 300000;
 const MAX_LOGS = 200;
 // sleep 单次上限，防止脚本里写 sleep(1e9) 卡死
 const MAX_SLEEP_MS = 30000;
+// 沙箱把代码包进 async 函数，栈里的行号减去这一层才是脚本里的行
+const WRAPPER_LINE = 1;
+// 失败回执带上最后这么多行日志
+const TAIL_LOGS = 5;
+// 栈里的文件名要能与本模块的 script.js 区分，否则取到本模块的行号
+const SANDBOX_FILE = 'user-script.js';
+
+/** 脚本异常：分类、出错行、出错那行原文与失败前的日志。 */
+class ScriptError extends Error {
+  constructor(message, kind, extra) {
+    super(message);
+    this.name = 'ScriptError';
+    this.kind = kind || 'script_runtime';
+    const more = extra || {};
+    this.line = more.line || 0;
+    this.sourceText = more.sourceText || '';
+    this.logs = more.logs || [];
+  }
+}
+
+/** 从栈里取脚本行号与那一行原文；栈里没有沙箱帧时返回空对象。 */
+function locate(error, code) {
+  const stack = String((error && error.stack) || '');
+  const match = stack.match(new RegExp(`${SANDBOX_FILE.replace('.', '\\.')}:(\\d+)`));
+  if (!match) return {};
+  const line = Number(match[1]) - WRAPPER_LINE;
+  if (!Number.isFinite(line) || line < 1) return {};
+  const rows = code.split('\n');
+  const sourceText = rows[line - 1] !== undefined ? rows[line - 1].trim() : '';
+  return { line, sourceText };
+}
+
+/** 把任意异常收成 ScriptError：取消优先，语法与运行时按 error.name 归类。 */
+function diagnose(error, code, logs, current) {
+  const tail = logs.slice(-TAIL_LOGS);
+  if (current && current.cancelled) {
+    return new ScriptError('已取消', 'script_cancelled', { logs: tail });
+  }
+  if (error instanceof ScriptError) {
+    return new ScriptError(error.message, error.kind,
+                           { ...locate(error, code), logs: tail.length ? tail : error.logs });
+  }
+  // 沙箱里的错误来自另一个 realm，instanceof 判不出类型
+  const kind = error && error.name === 'SyntaxError' ? 'script_syntax' : 'script_runtime';
+  return new ScriptError(String((error && error.message) || error), kind,
+                         { ...locate(error, code), logs: tail });
+}
 
 /** 把脚本返回值压成一行可读文本：对象走 JSON，循环引用退化成字符串。 */
 function summarize(value) {
@@ -33,7 +80,7 @@ function summarize(value) {
  */
 async function run(ctx, args, current, callOp) {
   const code = String((args && args.code) || '').trim();
-  if (!code) throw new Error('code 为空');
+  if (!code) throw new ScriptError('code 为空', 'script_invalid');
 
   const logs = [];
   const bot = {};
@@ -41,10 +88,10 @@ async function run(ctx, args, current, callOp) {
     if (name === 'script') continue;
     // 每个 op 包一层：ok:false 转成异常，data 直接返回，脚本里 await 就能拿到结果
     bot[name] = async (payload) => {
-      if (current.cancelled) throw new Error('已取消');
+      if (current.cancelled) throw new ScriptError('已取消', 'script_cancelled');
       const raw = await callOp(name, payload || {}, current);
       if (raw && raw.ok === false) {
-        throw new Error(`${name}: ${raw.reason || raw.code || '失败'}`);
+        throw new ScriptError(`${name}: ${raw.reason || raw.code || '失败'}`, 'op_failed');
       }
       return raw && raw.data !== undefined ? raw.data : raw;
     };
@@ -64,21 +111,27 @@ async function run(ctx, args, current, callOp) {
     }),
   };
 
-  const value = await vm.runInNewContext(`(async () => {\n${code}\n})()`, sandbox,
-                                         { filename: 'script.js' });
-  if (current.cancelled) throw new Error('已取消');
+  try {
+    const value = await vm.runInNewContext(`(async () => {\n${code}\n})()`, sandbox,
+                                           { filename: SANDBOX_FILE });
+    if (current.cancelled) throw new ScriptError('已取消', 'script_cancelled');
 
-  const body = logs.slice(-20).join('\n');
-  return {
-    ok: true,
-    data: {
-      headline: summarize(value),
-      result: value,
-      logs: logs.slice(-20),
-      lines: logs.length,
-    },
-    body,
-  };
+    const body = logs.slice(-20).join('\n');
+    return {
+      ok: true,
+      data: {
+        headline: summarize(value),
+        result: value,
+        logs: logs.slice(-20),
+        lines: logs.length,
+      },
+      body,
+    };
+  } catch (error) {
+    throw diagnose(error, code, logs, current);
+  }
 }
 
-module.exports = { run, summarize, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS };
+module.exports = {
+  run, summarize, ScriptError, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS,
+};

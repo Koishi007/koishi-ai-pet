@@ -140,19 +140,20 @@ class TestMessages:
         assert chat_at < current.index("帮我砍点木头") < hurt_at
         assert current.index(lookup("hurt").hint) > current.index("被打了一下")
 
-    def test_completion_result_is_not_rendered_into_user_segment(self):
-        """动作结果只走 role:tool 投影，user 段不再出现平行的「动作结果」块。"""
+    def test_completion_result_reuses_self_start_block(self):
+        """完成回执进 user 段的自驱块：结果句在标题之后、应对方向之前。"""
         import pet.playtogether.minecraft as minecraft
         from pet.playtogether.input_queue import Entry
+        from pet.playtogether.input_types import lookup
 
         minecraft._register_types()
         game, gateway = turn([Completion(content="Summary: ok\n")])
         game([Entry(seq=1, type="task_done", text="script 完成：挖了 10 个石头",
                     ts=0.0, urgent=True)], None)
         current = gateway.calls[0][0][-1]["content"]
-        assert "script 完成：挖了 10 个石头" not in current
-        assert "### 动作结果" not in current
-        assert "## 你需要关注的信息" not in current
+        spec = lookup("task_done")
+        assert "## 你需要关注的信息" in current
+        assert current.index(spec.label) < current.index("script 完成：挖了 10 个石头") < current.index(spec.hint)
 
     def test_turn_steps_close_the_user_message(self):
         from pet.playtogether.turn import _TURN_STEPS

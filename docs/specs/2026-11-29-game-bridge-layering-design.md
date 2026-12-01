@@ -74,7 +74,7 @@
 | 导出 | 签名 | 说明 |
 |---|---|---|
 | `name` | 字符串 | 游戏 id，与 Python 侧子包同名 |
-| `ops()` | 返回 op 声明数组 | 用于 `ready` 上报与 Python 侧注册 |
+| `catalog()` | 返回全量 op 清单数组 | 供 `ready` 上报；服务端按它校验入站 `call` 的 op 名 |
 | `connect(settings, emit, onReady, onFailed)` | 建立连接 | 内部创建 `ctx`，挂载各模块 |
 | `disconnect()` | 断开 | 释放任务与连接 |
 | `call(op, args, options)` | 分发一次调用 | 查 op 表执行，同步返回或入队；`options.toolCallId` 透传给 `Op` |
@@ -105,7 +105,7 @@ op 声明的字段固定为 `name` / `async` / `timeout` / `args` / `desc` 五�
 | `src/games/minecraft/commands.js` | 服务器指令：白名单、选择器禁令、回执判定与 OP 自检 |
 | `src/games/minecraft/navigation.js` | 寻路公共件：位置、卡住判定、寻路等待与视线避让 |
 | `src/games/minecraft/perception.js` | 状态快照的各个字段 |
-| `src/games/minecraft/reactions.js` | 反射弧：踩火、落石、低血进食、自动还手 |
+| `src/games/minecraft/reactions.js` | 反射弧：踩火、落石、低血进食、怪贴脸迎战；不反击打自己的对象，脚本占用身体时整层静默 |
 | `src/games/minecraft/events.js` | bot 事件到输入类型的映射 |
 | `src/games/minecraft/recipes.js` | 合成树推演 |
 | `src/games/minecraft/util.js` | 坐标取整、等事件、按名字找物品与实体、可食物判定 |

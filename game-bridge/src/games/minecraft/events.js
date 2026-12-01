@@ -264,9 +264,6 @@ function attachHandlers(ctx, hooks) {
     if (!username || username === bot.username) return;
     if (!(bot.players && username in bot.players)) return;
     perception.pushChat(ctx.state, username, message);
-    const sender = bot.players && bot.players[username]
-      && bot.players[username].entity;
-    if (sender) hooks.reactions.noteSpeaker(sender.id);
     // 主人说话就地停下手上动作：等 Python 侧下发 cancel 会让长动作继续跑几秒
     ctx.tasks.abort('主人说话');
     const addressed = typeof message === 'string'
@@ -286,9 +283,6 @@ function attachHandlers(ctx, hooks) {
   bot.on('whisper', (username, message) => {
     if (!username || username === bot.username) return;
     perception.pushChat(ctx.state, username, message);
-    const sender = bot.players && bot.players[username]
-      && bot.players[username].entity;
-    if (sender) hooks.reactions.noteSpeaker(sender.id);
     ctx.tasks.abort('主人私聊');
     ctx.emit('whisper', {
       headline: `${username} 私聊：${message}`,
@@ -411,7 +405,6 @@ function attachHandlers(ctx, hooks) {
   // bloodhound 用挥臂与掉血做关联，比只有「掉血了」多一个「谁打的」
   bot.on('onCorrelateAttack', (source, victim, weapon) => {
     if (!source || victim !== bot.entity) return;
-    hooks.reactions.noteAttacker(source.id);
     const label = source.username || source.name || '未知';
     ctx.tasks.abort('挨打');
     ctx.emit('targeted', {

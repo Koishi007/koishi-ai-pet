@@ -240,10 +240,6 @@ function disconnect() {
 module.exports = {
   name: 'minecraft',
 
-  ops() {
-    return ops.declarations();
-  },
-
   catalog() {
     return ops.catalog();
   },

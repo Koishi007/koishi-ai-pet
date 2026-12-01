@@ -74,7 +74,10 @@ class TaskRunner {
       this._emit('bridge_error', { headline: `打断时清理失败：${error && error.message}` });
     }
     if (current) {
-      this.emitTaskDone(current, { ok: false, interrupted: true, reason });
+      // 任务体在 cancel 里可以补自己的说明，那个比调用方的 reason 详细
+      this.emitTaskDone(current, {
+        ok: false, interrupted: true, reason: current.reason || reason,
+      });
     }
     return { current, dropped };
   }

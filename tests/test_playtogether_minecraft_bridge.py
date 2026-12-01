@@ -51,48 +51,37 @@ def run_node(snippet: str, timeout=60):
 
 @needs_node
 class TestOpList:
-    def test_exposed_ops_are_script_and_its_helpers(self):
-        """只暴露 script 与三个配套入口，其余 op 全部藏在脚本里。"""
-        out = run_node(
-            "const m = require('./src/games/minecraft');"
-            "return m.ops().map(o => o.name);")
-        assert sorted(out) == ["cancel", "script", "script_status", "state"]
-
-    def test_async_ops_are_action_and_script(self):
-        out = run_node(
-            "const m = require('./src/games/minecraft');"
-            "return m.ops().filter(o => o.async).map(o => o.name);")
-        assert sorted(out) == ["script"]
-
-    def test_sync_ops_stay_instant(self):
-        out = run_node(
-            "const m = require('./src/games/minecraft');"
-            "return m.ops().filter(o => !o.async).map(o => o.name);")
-        assert sorted(out) == ["cancel", "script_status", "state"]
-
-    def test_exposed_ops_match_python_session_methods(self):
-        """桥上报的入口必须与 Python 侧登记的入口一一对应。"""
+    def test_session_methods_exist_in_bridge_ops(self):
+        """Python 适配器登记的方法在桥 op 表里必须有对应条目。"""
         from pet.playtogether.minecraft.tools import SESSION_METHODS
 
         out = run_node(
-            "const m = require('./src/games/minecraft');"
-            "return m.ops().map(o => o.name);")
-        assert sorted(out) == sorted(SESSION_METHODS)
+            "const { OPS } = require('./src/games/minecraft/ops');"
+            "return Object.keys(OPS);")
+        assert set(SESSION_METHODS) <= set(out)
 
-    def test_all_ops_remain_callable_from_script(self):
-        """隐藏只是不上报，隐藏 op 在脚本里仍然可调。"""
+    def test_script_is_the_only_async_session_entry(self):
+        """四个会话入口里只有 script 需要等执行，其余即问即答。"""
+        out = run_node(
+            "const { OPS } = require('./src/games/minecraft/ops');"
+            "return ['script', 'script_status', 'state', 'cancel']"
+            ".filter(n => OPS[n].async);")
+        assert out == ["script"]
+
+    def test_catalog_covers_the_whole_op_table(self):
+        """ready 把全量 op 表交给 Python，桥侧不做删减。"""
         out = run_node(
             "const m = require('./src/games/minecraft/ops');"
-            "const listed = m.catalog().length;"
-            "return [Object.keys(m.OPS).length, listed];")
+            "return [Object.keys(m.OPS).length, m.catalog().length];")
         total, listed = out
         assert total >= 40
         assert listed == total
 
     def test_every_op_declares_timeout(self):
         out = run_node(
-            "const m = require('./src/games/minecraft');"
-            "return m.ops().every(o => typeof o.timeout === 'number' && o.timeout > 0);")
+            "const { OPS } = require('./src/games/minecraft/ops');"
+            "return Object.values(OPS).every("
+            "e => typeof e.timeout === 'number' && e.timeout > 0);")
         assert out is True
 
     def test_every_op_declares_its_return_shape(self):

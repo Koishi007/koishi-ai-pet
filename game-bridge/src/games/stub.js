@@ -28,10 +28,6 @@ let currentTask = null;
 module.exports = {
   name,
 
-  ops() {
-    return OPS;
-  },
-
   catalog() {
     return OPS;
   },

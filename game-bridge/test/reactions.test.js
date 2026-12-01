@@ -38,10 +38,15 @@ function makeCtx(bot, owners) {
     settings: { owner_names: owners || [] },
     aborted: [],
     events,
-    tasks: { abort: (reason) => { ctx.aborted.push(reason); } },
+    tasks: { current: null, abort: (reason) => { ctx.aborted.push(reason); } },
     emit: (name, payload) => { events.push({ name, payload }); },
   };
   return ctx;
+}
+
+/** 让反应层认为脚本占着身体。 */
+function scriptRunning(ctx) {
+  ctx.tasks.current = { name: 'script' };
 }
 
 function addEntity(bot, id, name, position) {
@@ -165,7 +170,6 @@ test('身边有怪先处理身边的，不推 defend', async () => {
   const reactions = createReactions(ctx);
   reactions.start();
   try {
-    reactions.noteAttacker(9);
     reactions.noteOwnerHurt('KoiLull');
     await tick(reactions, bot);
   } finally {
@@ -195,4 +199,76 @@ test('打不过时不动：不推架高与退开', async () => {
   const keys = ctx.events.map((item) => item.payload.key);
   assert.ok(!keys.includes('reaction:pillar'));
   assert.ok(!keys.includes('reaction:retreat'));
+});
+
+test('脚本在跑时遇到怪：整层静默，不出手也不上报', async () => {
+  const bot = makeBot();
+  addEntity(bot, 7, 'zombie', new Vec3(2, 64, 0));
+  const ctx = makeCtx(bot);
+  scriptRunning(ctx);
+  const reactions = createReactions(ctx);
+  reactions.start();
+  try {
+    await tick(reactions, bot);
+  } finally {
+    reactions.stop();
+  }
+  assert.deepEqual(bot.attacks, []);
+  assert.equal(ctx.aborted.length, 0);
+  assert.deepEqual(ctx.events, []);
+});
+
+test('脚本在跑时踩到火：控制状态与任务都不动', async () => {
+  const bot = makeBot();
+  const controls = [];
+  bot.setControlState = (name, on) => { controls.push([name, on]); };
+  bot.blockAt = () => ({ name: 'fire', boundingBox: 'empty', position: new Vec3(0, 0, 0) });
+  const ctx = makeCtx(bot);
+  scriptRunning(ctx);
+  const reactions = createReactions(ctx);
+  reactions.start();
+  try {
+    await tick(reactions, bot);
+  } finally {
+    reactions.stop();
+  }
+  assert.deepEqual(controls, []);
+  assert.equal(ctx.aborted.length, 0);
+  assert.deepEqual(ctx.events, []);
+});
+
+test('脚本在跑时主人被围：不下寻路目标也不上报', async () => {
+  const bot = makeBot();
+  bot.players.KoiLull = { entity: { username: 'KoiLull', position: new Vec3(6, 64, 0) } };
+  addEntity(bot, 7, 'zombie', new Vec3(8, 64, 0));
+  const ctx = makeCtx(bot);
+  scriptRunning(ctx);
+  const reactions = createReactions(ctx);
+  reactions.start();
+  try {
+    reactions.noteOwnerHurt('KoiLull');
+    await tick(reactions, bot);
+  } finally {
+    reactions.stop();
+  }
+  assert.equal(bot.pathfinder.goal, null);
+  assert.equal(ctx.aborted.length, 0);
+  assert.deepEqual(ctx.events, []);
+});
+
+test('脚本结束后恢复正常出手', async () => {
+  const bot = makeBot();
+  addEntity(bot, 7, 'zombie', new Vec3(2, 64, 0));
+  const ctx = makeCtx(bot);
+  scriptRunning(ctx);
+  const reactions = createReactions(ctx);
+  reactions.start();
+  try {
+    await tick(reactions, bot);
+    ctx.tasks.current = null;
+    await tick(reactions, bot);
+  } finally {
+    reactions.stop();
+  }
+  assert.equal(bot.attacks.length, 1);
 });
