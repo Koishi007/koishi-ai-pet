@@ -9,7 +9,7 @@
 `ContextBuilder._build_system(mode, task)`：
 
 1. `prompts.build_system_prompt(mode, task)` 产出的静态块，顺序固定：
-   身份 → 独立生活设定 → 输入可信度 → 你的人格 → 人格台词范例 →
+   身份 → 独立生活设定 → 输入可信度 → 人格设定 → 人格台词范例 →
    称呼 → 表达底线 → 记忆格式（`autonomous` / `chat` / `analyze`）→ **感知段**（按 `mode`，末尾是动作表）→ **任务段**（按 `task`）→ `<<FEELING>>` 锚点。
    人格与范例为空、记忆格式不适用时会跳过对应块。锚点排在所有静态块之后 - 运行时块接在它后面，
    静态前缀（锚点之前）逐轮不变才能命中 prompt 缓存。

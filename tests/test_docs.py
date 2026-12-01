@@ -32,7 +32,7 @@ STYLE_CHECKED = (ROOT / "README.md", ROOT / "CONTRIBUTING.md",
                  ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md")
 
 # 提示词章节名等被引用的术语，其中的第二人称按原文保留
-SECOND_PERSON_TERMS = ("你惦记着的事", "你现在的状态", "你对用户的记忆", "你的人格")
+SECOND_PERSON_TERMS = ("你惦记着的事", "你现在的状态", "你对用户的记忆")
 
 # 「你」这种被引用为示例的字（含引号包裹）不算第二人称
 SECOND_PERSON = re.compile(r"(?<![「『《])(你|您)(?![」』》])")
