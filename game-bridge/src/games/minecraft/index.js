@@ -212,9 +212,8 @@ function connectBot() {
   }
   context.settings = settings;
   context.attach(bot, perception.freshState());
-  // 握手前 bot.registry 还不存在，插件最早只能在 inject_allowed 之后注入
-  if (bot.registry) injectPlugins(bot);
-  else bot.once('inject_allowed', () => injectPlugins(bot));
+  // 内置插件在 inject_allowed 之后才执行
+  bot.once('inject_allowed', () => injectPlugins(bot));
   attachHandlers(context, hooks);
 }
 

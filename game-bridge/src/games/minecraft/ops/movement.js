@@ -9,7 +9,7 @@ const {
 } = require('../navigation');
 const {
   findNearestBlock, findPlayerEntity, unknownBlock, physicsStalled, haltPath, vecOf,
-  pointOf, nameOf,
+  pointOf, nameOf, ENTITY_KEYS,
 } = require('../util');
 const { goalsNear } = require('../primitives');
 const { log } = require('../../../log');
@@ -99,7 +99,7 @@ class FollowOp extends Op {
 /** 目标不在视野时当场拒绝，不进队列。 */
   validate() {
     
-      const who = nameOf(this.args);
+      const who = nameOf(this.args, ENTITY_KEYS);
       const target = findPlayerEntity(this.ctx.bot, who);
       if (!target) return { ok: false, code: 'no_player', reason: `视野里没有 ${who}` };
       return null;
@@ -109,7 +109,7 @@ class FollowOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const name = nameOf(this.args);
+    const name = nameOf(this.args, ENTITY_KEYS);
     if (physicsStalled(this.ctx)) {
       throw new Error('身体动不了：服务器没给位置更新，物理未运行');
     }

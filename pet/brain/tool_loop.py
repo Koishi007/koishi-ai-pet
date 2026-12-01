@@ -9,6 +9,7 @@ import logging
 from typing import Optional, Protocol
 
 from pet.brain.tool_batch import DEFAULT_FAILURE_HINT, FAILURE_HINTS, execute_tool_batch
+from pet.brain.tool_budget import LoopBudget, RepeatGuard
 from pet.brain.output import BehaviorOutput
 from pet.brain.parsing import ordered_tool_calls, parse_behavior
 from pet.tools.executor import ToolExecutor
@@ -83,13 +84,22 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
     display_round = 0  # 仅用于日志展示
     used_recall = False  # 整次工具循环里是否用过回忆类工具
     recall_instruction_added = False
+    budget = LoopBudget(max_rounds=max_rounds)
+    budget.apply_floor(current_messages)
+    repeat = RepeatGuard()
+    hard_stopped = False
 
     while real_round < max_rounds:
+        stop = budget.stop_reason(current_messages)
+        if stop == "pressure":
+            logger.warning(f"[Behavior] context pressure reached, stop after {real_round} rounds")
+            break
         session.note_progress()  # 每轮工具调用都算进展，长流程不被看门狗误杀
         meta_round += 1
         display_round += 1
         if meta_round > session.meta_tool_max_rounds:
             logger.warning(f"[Behavior] reached META_MAX_ROUNDS={session.meta_tool_max_rounds}, force terminate")
+            hard_stopped = True
             break
 
         tool_calls = ordered_tool_calls(tool_calls_map)
@@ -113,6 +123,7 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
 
         # 按 index 排序后依次 append（保持顺序一致性）
         round_images = []
+        repeat_notes = []
         for idx in sorted_indices:
             item = tool_results[idx]
             tc = item.call
@@ -120,9 +131,12 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
             current_messages.append({
                 "role": "tool",
                 "tool_call_id": tc["id"],
-                "content": item.text,
+                "content": budget.prune_tool_text(item.text),
             })
             logger.info(f"[Behavior] tool_round_{display_round} {tc['name']} -> {'OK' if result.ok else 'FAIL'}")
+            note = repeat.observe(tc["name"], tc.get("arguments"))
+            if note:
+                repeat_notes.append(note)
             images = result.meta.get("images") or []
             if images and session.has_vision:
                 # 图片只在当轮上下文里，工具记录留一条可再次读取的引用
@@ -143,6 +157,10 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
             if tc["name"] in session.recall_tool_names:
                 used_recall = True
 
+        # 重复调用提醒：只建议不阻止，放在本轮结果之后
+        for note in repeat_notes:
+            current_messages.append({"role": "user", "content": note})
+
         # tool 角色只承载文本，图片另起一条 user 消息附在紧接的一次请求里
         image_msg = None
         if round_images:
@@ -157,6 +175,7 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
         # 非元工具轮次才计数
         if not all_meta:
             real_round += 1
+            budget.note_round()
 
         # 回忆结果衔接：想起的内容已在库里，避免模型再写一遍 Memory 行
         if used_recall and not recall_instruction_added:
@@ -166,16 +185,16 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
                 "content": "这些是你想起来的记忆，本来就在库里，自然说出来即可，不必再输出 Memory 行"
             })
 
-        # 最终轮精简指令：仅在至少执行过一个非元工具后追加
-        if not all_meta and not final_instruction_added:
-            remaining = max_rounds - real_round
-            low_threshold = -(-max_rounds // 10)  # 10% 向上取整
-            low = "，轮次不多了请尽快输出" if remaining <= low_threshold else ""
-            current_messages.append({
-                "role": "user",
-                "content": f"工具已执行，可直接输出最终行为（Summary+Speech(可多个)+Action），无需重复分析；有值得记忆的信息才输出 Memory（剩余工具轮次：{remaining}/{max_rounds}{low}）"
-            })
-            final_instruction_added = True
+        # 额度提示：只在第一次追加，之后改同一条消息的正文，避免每轮多一条
+        if not all_meta:
+            hint = budget.hint_text(current_messages, real_round)
+            if hint:
+                if not final_instruction_added:
+                    current_messages.append({"role": "user", "content": hint})
+                    final_instruction_added = True
+                    budget.hint_index = len(current_messages) - 1
+                elif 0 <= budget.hint_index < len(current_messages):
+                    current_messages[budget.hint_index]["content"] = hint
 
         # 再次调用 LLM（每轮重建 tools_param，包含新激活的分组）
         _chunk_invoked[0] = False
@@ -210,7 +229,10 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
         first_content = content
         tool_calls_map = new_tool_calls
 
-    logger.warning(f"[Behavior] reached MAX_ROUNDS={max_rounds} (real_rounds={real_round}, meta_rounds={meta_round}), force terminate tool loop")
+    stop = "meta" if hard_stopped else (budget.stop_reason(current_messages) or "rounds")
+    logger.warning(
+        f"[Behavior] tool loop stopped by {stop} after {real_round} rounds "
+        f"(pruned={budget.pruned}, max_rounds={max_rounds})")
     result = parse_behavior(first_content, action_fallback=False)
     result.speech_streamed = speech_streamed
     result.used_tools = real_round > 0

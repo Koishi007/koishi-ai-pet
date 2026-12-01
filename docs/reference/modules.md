@@ -56,6 +56,7 @@
 | `pet/brain/repair.py` | 格式修复重试：缺少必填字段时改写 messages 再跑一次。 | `action_bounds()` `action_requirement()` `missing_required()` `retry_if_incomplete()` `repair_messages()` |
 | `pet/brain/summary.py` | 摘要流水线的执行端：把上下文淘汰产生的待摘要条目压成一句写回上下文。 | `SummaryHooks` `flush_summaries()` `summarize_with_llm()` |
 | `pet/brain/tool_batch.py` | 工具批执行：派发、执行、记账与渲染。 | `BatchResult` `failure_hint()` `is_serial()` `execute_tool_batch()` `tool_brief()` |
+| `pet/brain/tool_budget.py` | 工具轮次的上下文卫生：单条结果裁剪、轮次与压力双阈值、重复调用提醒。 | `prune_text()` `estimate_tokens()` `messages_tokens()` `LoopBudget` `RepeatGuard` |
 | `pet/brain/tool_channel.py` | 工具通道选择：默认 native，端点明确拒绝时逐档降级并缓存结果。 | `ToolChannelState` `default_state()` `is_tool_rejection()` `next_channel()` `replay_args_mode()` `override_for()` |
 | `pet/brain/tool_loop.py` | 工具轮次：执行 LLM 请求的工具并循环，直到模型不再请求工具。 | `ToolSession` `run_tool_loop()` |
 | `pet/brain/win_detector.py` | Win32 窗口枚举 | `is_window_alive()` `get_window_rect()` `is_window_occluded()` `get_visible_windows()` |
@@ -222,4 +223,4 @@
 | `pet/voice/voice_session.py` | 语音会话编排：麦克风采集 → 讯飞识别 | `VoiceSession` |
 | `pet/voice/xunfei_stt.py` | 讯飞语音听写 (iat) WebSocket API 封装 | `XunfeiSTT` |
 
-共 214 个模块。
+共 215 个模块。

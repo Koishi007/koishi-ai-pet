@@ -4,6 +4,7 @@
 
 const {
   itemByName, findPlayerEntity, isEdible, waitForGoal, swingAt, nameOf, vecOf,
+  ENTITY_KEYS, ITEM_KEYS,
 } = require('../util');
 const { compile, snapshotOf } = require('../wait');
 const perception = require('../perception');
@@ -69,7 +70,7 @@ class AttackOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const wanted = nameOf(this.args);
+    const wanted = nameOf(this.args, ENTITY_KEYS);
     // 玩家实体的 name 恒为 'player'，先按 username 找人，再退回实体类型名
     const target = findPlayerEntity(bot, wanted)
       || Object.values(bot.entities).find(
@@ -88,11 +89,11 @@ class GiveToPlayerOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const who = nameOf(this.args, 'name');
+    const who = nameOf(this.args, ENTITY_KEYS);
     if (!who) throw new Error('要递给谁，用 name 指定玩家');
     const target = findPlayerEntity(bot, who);
     if (!target) throw new Error(`附近没有 ${who}`);
-    const wanted = nameOf(this.args);
+    const wanted = nameOf(this.args, 'item', ITEM_KEYS);
     const item = itemByName(bot, wanted);
     if (!item) throw new Error(`背包里没有 ${wanted}`);
     const amount = Number(this.args.count || 0);

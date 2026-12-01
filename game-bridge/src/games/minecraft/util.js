@@ -21,26 +21,37 @@ function vecOf(entity) {
 }
 
 /**
- * 坐标参数：既能接 `{x, y, z}` 三个键，也能接一个 op 返回值里的 `position`。
- *
+ * 坐标参数：`{x,y,z}`、`{position:{x,y,z}}` 与 `[x,y,z]` 都收，也接 Vec3。
  * 所有收坐标的 op 都从这里取，脚本可以直接把上一个 op 的结果递进去。
  */
 function pointOf(args, a = 'x', b = 'y', c = 'z') {
   const source = args || {};
-  const point = source.position || source;
+  const point = Array.isArray(source) ? { x: source[0], y: source[1], z: source[2] }
+    : (source.position || source);
   const x = Number(point[a] !== undefined ? point[a] : point.x);
   const y = Number(point[b] !== undefined ? point[b] : point.y);
   const z = Number(point[c] !== undefined ? point[c] : point.z);
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
-    throw new Error('坐标不完整：要么给 x/y/z，要么给 position:{x,y,z}');
+    throw new Error('坐标不完整：写 {x, y, z}、{position:{x,y,z}}，'
+      + '或直接把上一个 op 的 position / 实体传进来');
   }
   return new Vec3(x, y, z);
 }
 
-/** 方块与物品参数：`name` 与 `item` / `block` 是同义词，脚本换着写都认。 */
-function nameOf(args, ...keys) {
+/**
+ * 取名字类参数。`keys` 里给的键按顺序优先；都没命中时只在 `fallback` 范围内找同义词。
+ * `fallback` 默认是方块/物品的同义词 `name`、`item`、`block`；
+ * 收实体名的 op 传 `ENTITY_KEYS`，避免把物品名当成玩家名。
+ */
+const ENTITY_KEYS = ['name', 'player', 'username'];
+const ITEM_KEYS = ['name', 'item', 'block'];
+
+function nameOf(args, ...rest) {
   const source = args || {};
-  for (const key of [...keys, 'name', 'item', 'block']) {
+  const keys = rest.filter((key) => typeof key === 'string');
+  const last = rest[rest.length - 1];
+  const fallback = Array.isArray(last) ? last : ITEM_KEYS;
+  for (const key of [...keys, ...fallback]) {
     const value = source[key];
     if (value !== undefined && value !== null && String(value).trim()) {
       return String(value).trim();
@@ -185,7 +196,29 @@ function isEdible(item) {
   return EDIBLE_SUFFIXES.some((suffix) => item.name.includes(suffix.trim()));
 }
 
+/** 按 keys 顺序绑定位置参数，键名末尾的 `?` 是可选标记，绑定时去掉。 */
+function bindArgs(values, keys) {
+  const list = keys || [];
+  if (!list.length) return {};
+  const out = {};
+  for (let index = 0; index < list.length; index += 1) {
+    const value = values[index];
+    if (value === undefined) break;
+    out[list[index].replace(/\?$/, '')] = value;
+  }
+  return out;
+}
+
+/** 调用参数归一：对象原样返回，数组与单值按位置绑定。 */
+function argsOf(args, keys) {
+  if (args === undefined || args === null) return {};
+  if (Array.isArray(args)) return bindArgs(args, keys);
+  if (typeof args === 'object') return args;
+  return bindArgs([args], keys);
+}
+
 module.exports = {
-  vecOf, pointOf, nameOf, requireBot, waitFor, waitForGoal, itemByName, findNearestBlock,
-  findPlayerEntity, isEdible, unknownBlock, physicsStalled, haltPath, swingAt,
+  vecOf, pointOf, nameOf, argsOf, bindArgs, ENTITY_KEYS, ITEM_KEYS, requireBot,
+  waitFor, waitForGoal, itemByName, findNearestBlock, findPlayerEntity, isEdible,
+  unknownBlock, physicsStalled, haltPath, swingAt,
 };

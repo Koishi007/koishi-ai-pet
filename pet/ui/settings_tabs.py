@@ -31,6 +31,7 @@ _EFFORT_THINKING_OFF = "关闭思考时不下发推理强度"
 
 def _hint(text: str) -> QLabel:
     label = QLabel(text)
+    label.setWordWrap(True)
     label.setStyleSheet(f"color:{_COLOR_TEXT_MUTED}; font-size:11px;")
     return label
 
@@ -323,6 +324,10 @@ class SettingsTabs:
 
         w.tool_rounds_edit = f.line("LLM_TOOL_MAX_ROUNDS", "99", QIntValidator(10, 99))
         form.addRow("工具调用最大轮次:", w.tool_rounds_edit)
+
+        w.tool_pressure_edit = f.line("LLM_TOOL_PRESSURE_TOKENS", "65536",
+                                      QIntValidator(16384, 262144))
+        form.addRow("工具调用token上限:", w.tool_pressure_edit)
         return group
 
     def on_mode_changed(self, mode: str) -> None:
@@ -348,7 +353,7 @@ class SettingsTabs:
         # 全程可编辑但 local 档下没有意义的字段
         for widget in (w.btn_switch_profile, w.fallback_check, w.btn_test,
                        w.label_test, w.test_output, w.temperature_edit,
-                       w.tool_rounds_edit, w.thinking_check, w.thinking_hint):
+                       w.tool_rounds_edit, w.tool_pressure_edit, w.thinking_check, w.thinking_hint):
             widget.setEnabled(not is_local)
 
         self._apply_provider_visibility()

@@ -409,7 +409,7 @@ class MinecraftAdapter(PlaytogetherAdapter):
         """把这一轮挑中的心愿写成注入文本；没有心愿就不开轮。"""
         if wish is None:
             return ""
-        text = wish_text(getattr(wish, "text_key", ""), getattr(wish, "params", None))
+        text = str(getattr(wish, "text", "") or "").strip()
         if not text:
             return ""
         return "\n".join([

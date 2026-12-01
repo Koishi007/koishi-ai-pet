@@ -6,6 +6,9 @@ const { BridgeServer } = require('./server');
 const registry = require('./games/registry');
 const { readyLine } = require('./protocol');
 
+// 同一条未捕获异常最多记录的次数
+const UNCAUGHT_LOG_LIMIT = 5;
+
 const USAGE = `用法：node src/index.js [--port <端口>] [--game <游戏>]
 
 环境变量：
@@ -97,13 +100,22 @@ async function main() {
   const port = await server.listen();
   process.stdout.write(`${readyLine(port, options.game)}\n`);
 
-  // 游戏库在连接失败等场景会抛未捕获异常，兜住它：桥不该因单次连接失败退出
-  process.on('uncaughtException', (error) => {
-    process.stderr.write(`uncaught: ${error && error.stack || error}\n`);
-  });
-  process.on('unhandledRejection', (reason) => {
-    process.stderr.write(`unhandled rejection: ${reason}\n`);
-  });
+  // 游戏库在连接失败等场景会抛未捕获异常，兜住它，桥不因单次连接失败退出。
+  // 同一异常可能每个 tick 重抛，按首行归并计数，超过上限只留一行汇总。
+  const seen = new Map();
+  const report = (label, value) => {
+    const text = String((value && value.stack) || value || '');
+    const key = text.split('\n')[0];
+    const times = (seen.get(key) || 0) + 1;
+    seen.set(key, times);
+    if (times <= UNCAUGHT_LOG_LIMIT) {
+      process.stderr.write(`${label}: ${text}\n`);
+    } else if (times === UNCAUGHT_LOG_LIMIT + 1) {
+      process.stderr.write(`${label}: 同一条错误已出现 ${times} 次，后续不再记录：${key}\n`);
+    }
+  };
+  process.on('uncaughtException', (error) => report('uncaught', error));
+  process.on('unhandledRejection', (reason) => report('unhandled rejection', reason));
 
   const shutdown = () => {
     server.close();

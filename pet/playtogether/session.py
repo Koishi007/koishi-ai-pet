@@ -1,5 +1,6 @@
 """会话内核：单推进点 `pump()`。内核不含 Qt，也不做 I/O，线程约束由宿主保证。"""
 
+import inspect
 import logging
 import threading
 import time
@@ -12,6 +13,19 @@ from pet.playtogether.input_types import (
 from pet.playtogether.wishes import WishBoard
 
 logger = logging.getLogger(__name__)
+
+
+def _accepts_token(turn) -> bool:
+    """回合实现是否接受协作式取消令牌；替身可能只实现三个位置参数。"""
+    if turn is None:
+        return False
+    try:
+        params = inspect.signature(turn).parameters
+    except (TypeError, ValueError):
+        return False
+    if "token" in params:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 class Hold(Enum):
@@ -49,6 +63,7 @@ class PlaytogetherSession:
         self._show_emotion = show_emotion or (lambda name: None)
         self._finish = finish or (lambda reason: None)
         self._turn = turn
+        self._turn_takes_token = _accepts_token(turn)
         self._record_turn = record_turn or (lambda output: None)
         self._record_entry = record_entry or (lambda type_id, text: None)
         self._record_completion = record_completion or (lambda call_id, text, ok=True: None)
@@ -68,6 +83,7 @@ class PlaytogetherSession:
         self._again = False
         self._run_id = 0
         self._next_run_id = 1
+        self._run_token: object | None = None
         self._retried = False
         self._entries: list = []
         self._note: str | None = None
@@ -159,8 +175,10 @@ class PlaytogetherSession:
             self._show_emotion = show_emotion
         if finish is not None:
             self._finish = finish
+            self._run_token = object()
         if turn is not None:
             self._turn = turn
+            self._turn_takes_token = _accepts_token(turn)
         if record_turn is not None:
             self._record_turn = record_turn
         if record_entry is not None:
@@ -236,12 +254,15 @@ class PlaytogetherSession:
         """走一步；返回 True 表示这一圈还有进展，值得再看一眼。"""
         if not self._active:
             return False
+        # 控制条目先于事件轮次：结束与中断不该等当前这一轮跑完
+        if self._run_controls():
+            return True
         if self._busy:
             return False
         if self._hold is None and self._can_start_run():
             self._start_run()
             return True
-        return self._run_controls()
+        return False
 
     def _can_start_run(self) -> bool:
         if not self._wants_run():
@@ -323,6 +344,7 @@ class PlaytogetherSession:
         self._retried = False
         self._run_id = self._next_run_id
         self._next_run_id += 1
+        self._run_token = object()
         # 取件在主线程完成：已取走的条目不再计入急件，`pump` 的循环才会收敛
         answer_due = self._inbox.wants_answer()
         self._entries = self._inbox.take_for_call(answer_due)
@@ -337,9 +359,10 @@ class PlaytogetherSession:
         entries = self._entries
         note = self._note
         skip = self._take_own_seqs(entries)
+        token = self._run_token
 
         def work():
-            output = self._run_episode(entries, note, skip)
+            output = self._run_episode(entries, note, skip, token=token)
             self._dispatch(lambda: self._finish_turn(run_id, output))
 
         if self._run_in_background is None:
@@ -356,15 +379,49 @@ class PlaytogetherSession:
                 seqs.append(seq)
         return tuple(seqs)
 
-    def _run_episode(self, entries: list, note: str | None, skip: tuple = ()):
-        """一次调用的计算部分；在工作线程执行，只读快照、不碰内核状态。"""
+    def _run_episode(self, entries: list, note: str | None, skip: tuple = (),
+                     token: object | None = None):
+        """一次调用的计算部分；在工作线程执行，只读快照、不碰内核状态。
+
+        `token` 交给支持它的回合实现；不接受该参数的替身按原签名调用。
+        """
         if self._turn is None:
             return PlaytogetherSessionOutput()
         try:
+            if self._turn_takes_token:
+                return self._turn(entries, note, skip, token=token)
             return self._turn(entries, note, skip)
         except Exception as e:
             logger.warning(f"[PlaytogetherSession] call failed: {e}")
             return None
+
+    def token_current(self, token: object) -> bool:
+        """令牌是否仍属当前轮：作废后工作线程在轮次边界自行退出。"""
+        return self._active and token is self._run_token
+
+    def abort_current(self, reason: str = "abort") -> bool:
+        """作废当前轮并放开推进：在途计算的产出会被 `_owns` 与令牌一起拦掉。
+
+        不等待工作线程退出；它在下一次模型调用或工具轮次边界看到令牌失效就收手。
+        """
+        if not self._busy:
+            return False
+        self._run_token = None
+        self._busy = False
+        self._clear_call()
+        self._cancel_bridge_script()
+        logger.info(f"[PlaytogetherSession] run {self._run_id} aborted {reason}")
+        return True
+
+    def _cancel_bridge_script(self) -> None:
+        """停掉桥上正在执行的脚本；失败只记录，不阻断取消。"""
+        client = self._client
+        if client is None:
+            return
+        try:
+            client.call("cancel", {}, timeout_s=5.0)
+        except Exception as e:
+            logger.warning(f"[PlaytogetherSession] cancel bridge script failed: {e}")
 
     def _finish_turn(self, run_id: int, output) -> None:
         """一轮结束：落地输出并按需补一次间隔唤醒。"""
@@ -469,6 +526,9 @@ class PlaytogetherSession:
         if not self._active and not self._busy:
             return
         logger.info(f"[PlaytogetherSession] end {reason or 'shutdown'}")
+        # 先作废在途轮次：工作线程在下次轮次边界退出，桥上脚本一并取消
+        self._run_token = None
+        self._cancel_bridge_script()
         self._busy = False
         self._hold = None
         self._hold_reason = ""

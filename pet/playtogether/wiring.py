@@ -121,6 +121,7 @@ class PlaytogetherWiring:
             memory=self._memory_text,
             narrate=self._narrate,
             speak_aside=self._apply_speech,
+            owns=lambda token: get_playtogether_session().token_current(token),
         )
 
     def _narrate(self, output) -> None:

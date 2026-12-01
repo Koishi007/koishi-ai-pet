@@ -108,6 +108,8 @@ const OPS = {
     args: { code: 'string', timeout: 'number?' },
     desc: '写一段 JS 按顺序做几件事，一次调用跑完整逻辑。可用 bot.<op名>(参数) 调任意动作，'
         + 'await 拿返回值；log() 记一行日志，sleep(毫秒) 等一会儿，return 的值会进回执。'
+        + '参数可传对象、按 args 顺序写值，或把坐标直接摊开：bot.goto({x,y,z})、'
+        + 'bot.goto(100,64,-200)、bot.goto([100,64,-200]) 等价。'
         + '例：const hit = await bot.find_block({name:"stone"}); '
         + 'if (!hit.found) return "附近没石头"; await bot.goto(hit.position); '
         + 'for (let i = 0; i < 10; i += 1) await bot.dig(hit.position); '

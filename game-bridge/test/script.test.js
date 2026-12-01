@@ -17,8 +17,7 @@ function fakeCallOp(table) {
 }
 
 test('脚本返回值进 headline', async () => {
-  const result = await run({}, { code: 'return 1 + 2' }, { cancelled: false },
-                            fakeCallOp({}).callOp);
+  const result = await run({}, { code: 'return 1 + 2' }, { cancelled: false },                            fakeCallOp({}).callOp);
   assert.strictEqual(result.data.headline, '3');
   assert.strictEqual(result.data.result, 3);
 });
@@ -103,7 +102,36 @@ test('空 code 直接拒绝', async () => {
                        /code 为空/);
 });
 
-test('循环里同签名的 op 调用在 steps 里只留一条', async () => {  const { ScriptOp } = require('../src/games/minecraft/ops/scripting');
+test('位置参数与数组按 op 声明的键序绑定', async () => {
+  const { callOp, calls } = fakeCallOp({
+    goto: () => ({ ok: true, data: { headline: '到了' } }),
+  });
+  const code = `
+    await bot.goto(1, 2, 3);
+    await bot.goto([4, 5, 6]);
+    await bot.goto({ x: 7, y: 8, z: 9, range: 2 });
+    return 'done';
+  `;
+  await run({}, { code }, { cancelled: false }, callOp);
+  // 沙箱传出的对象原型不同，按序列化结果比较
+  assert.deepStrictEqual(calls.map((item) => JSON.stringify(item.args)), [
+    JSON.stringify({ x: 1, y: 2, z: 3 }),
+    JSON.stringify({ x: 4, y: 5, z: 6 }),
+    JSON.stringify({ x: 7, y: 8, z: 9, range: 2 }),
+  ]);
+});
+
+test('单个值绑到第一个键', async () => {
+  const { callOp, calls } = fakeCallOp({
+    equip: () => ({ ok: true, data: { headline: '拿上了' } }),
+  });
+  await run({}, { code: 'await bot.equip("iron_sword"); return 1;' },
+            { cancelled: false }, callOp);
+  assert.strictEqual(JSON.stringify(calls[0].args), JSON.stringify({ item: 'iron_sword' }));
+});
+
+test('循环里同签名的 op 调用在 steps 里只留一条', async () => {
+  const { ScriptOp } = require('../src/games/minecraft/ops/scripting');
 
   const ctx = {
     bot: {}, settings: {}, state: {},

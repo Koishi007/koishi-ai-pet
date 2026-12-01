@@ -441,7 +441,8 @@ function attachHandlers(ctx, hooks) {
     if (!bot.time || typeof bot.time.timeOfDay !== 'number') return;
     const tick = bot.time.timeOfDay;
     const daylight = tick < NIGHT_TICK;
-    if (daylight) duskWarned = false;
+    // 离开预告区间才复位
+    if (tick < DUSK_WARN_TICK) duskWarned = false;
     if (daylight && !duskWarned && tick >= DUSK_WARN_TICK) {
       duskWarned = true;
       const minutes = Math.max(1, Math.round((NIGHT_TICK - tick) / TICKS_PER_MINUTE));

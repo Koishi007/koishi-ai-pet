@@ -4,6 +4,8 @@
 
 const vm = require('node:vm');
 
+const { argsOf, bindArgs } = require('./util');
+
 // 整段脚本的执行上限；由 Op 基类按 script 的 timeout 参数执行
 const DEFAULT_TIMEOUT_MS = 120000;
 const MAX_TIMEOUT_MS = 300000;
@@ -86,10 +88,13 @@ async function run(ctx, args, current, callOp) {
   const bot = {};
   for (const name of Object.keys(require('./ops').OPS)) {
     if (name === 'script') continue;
-    // 每个 op 包一层：ok:false 转成异常，data 直接返回，脚本里 await 就能拿到结果
-    bot[name] = async (payload) => {
+    const keys = Object.keys(require('./ops').OPS[name].args || {});
+    // 每个 op 包一层：接受对象、数组与 (x, y, z) 这类位置参数；
+    // ok:false 转成异常，data 直接返回，脚本里 await 就能拿到结果
+    bot[name] = async (...values) => {
       if (current.cancelled) throw new ScriptError('已取消', 'script_cancelled');
-      const raw = await callOp(name, payload || {}, current);
+      const args = values.length === 1 ? argsOf(values[0], keys) : bindArgs(values, keys);
+      const raw = await callOp(name, args, current);
       if (raw && raw.ok === false) {
         throw new ScriptError(`${name}: ${raw.reason || raw.code || '失败'}`, 'op_failed');
       }

@@ -5,6 +5,7 @@ import time
 
 from pet.brain.projection import Budget, Profile, project
 from pet.brain.tool_batch import execute_tool_batch
+from pet.brain.tool_budget import LoopBudget, RepeatGuard
 from pet.config import config
 from pet.playtogether import playtogether_prompts as prompts
 from pet.playtogether.input_types import lookup
@@ -14,8 +15,9 @@ from pet.tools.executor import ToolExecutor
 
 logger = logging.getLogger(__name__)
 
-# 一轮内最多跑几批工具；游戏动作本身是异步的，模型不需要长工具链
-MAX_TOOL_ROUNDS = 4
+def _max_rounds() -> int:
+    """轮次预算。"""
+    return config.LLM_TOOL_MAX_ROUNDS
 
 # 对话条数里留给工具组的比例，与桌面投影同一口径
 _GROUP_RATIO = 0.4
@@ -64,8 +66,8 @@ class PlaytogetherTurn:
 
     def __init__(self, complete, playtogether_name: str, guide=None, tools=None, observe=None,
                  history=None, record_tool_events=None, memory=None,
-                 narrate=None, speak_aside=None, max_rounds: int = MAX_TOOL_ROUNDS,
-                 now=None):
+                 narrate=None, speak_aside=None, max_rounds: int | None = None,
+                 now=None, owns=None):
         self._complete = complete
         self._playtogether_name = playtogether_name
         self._guide = guide or (lambda: "")
@@ -78,10 +80,17 @@ class PlaytogetherTurn:
         self._speak_aside = speak_aside or (lambda text: None)
         self._max_rounds = max_rounds
         self._now = now or time.monotonic
+        self._owns = owns
 
-    def __call__(self, entries: list, note: str | None, skip: tuple = ()) -> PlaytogetherSessionOutput:
+    @property
+    def max_rounds(self) -> int:
+        """本轮的轮次上限；未显式指定时现读配置。"""
+        return self._max_rounds if self._max_rounds is not None else _max_rounds()
+
+    def __call__(self, entries: list, note: str | None, skip: tuple = (),
+                 token: object | None = None) -> PlaytogetherSessionOutput:
         messages = self._build_messages(entries, note, skip)
-        return self._converse(messages)
+        return self._converse(messages, token)
 
     def _build_messages(self, entries: list, note: str | None, skip: tuple) -> list:
         """系统提示 + 本会话历史 + 本轮状态与触发原因；系统前缀逐轮不变。"""
@@ -128,20 +137,62 @@ class PlaytogetherTurn:
             logger.warning(f"[PlaytogetherTurn] observe failed: {e}")
             return ""
 
-    def _converse(self, messages: list) -> PlaytogetherSessionOutput:
-        """调模型；模型请求工具时先播这一轮的台词，再执行工具。"""
+    def _converse(self, messages: list, token: object | None = None) -> PlaytogetherSessionOutput:
+        """调模型；模型请求工具时先播这一轮的台词，再执行工具。
+
+        `token` 是协作式取消令牌，与 `is_current` 配对：工具轮次边界上令牌失效就收手，
+        不再发起下一次调用，也不再下发工具。
+        """
         tools = self._tools()
         content = ""
         calls: list = []
-        for round_index in range(self._max_rounds + 1):
+        rounds = self.max_rounds
+        budget = LoopBudget(max_rounds=rounds)
+        budget.apply_floor(messages)
+        repeat = RepeatGuard()
+        # 请求次数是工具轮次加一：最后一轮只取结论，不再执行工具
+        for _ in range(rounds + 1):
+            if token is not None and not self._is_current(token):
+                logger.info("[PlaytogetherTurn] call cancelled, stop before model call")
+                return parse(content)
+            # 压力判定在请求之前
+            if budget.pressure_hit(messages):
+                logger.warning(
+                    f"[PlaytogetherTurn] stop by pressure after {budget.rounds_done} rounds")
+                return parse(content)
             content, calls = self._complete(messages, tools=tools or None)
             if not calls:
                 return parse(content)
+            if token is not None and not self._is_current(token):
+                logger.info("[PlaytogetherTurn] call cancelled, drop pending tool calls")
+                return parse(content)
+            if budget.rounds_exhausted():
+                logger.warning(
+                    f"[PlaytogetherTurn] reached MAX_TOOL_ROUNDS={rounds} "
+                    f"(pruned={budget.pruned})")
+                return parse(content)
             # 工具调用那一轮的正文先播出去：动作一旦下发就会在游戏里发生
             self._narrate(parse(content))
-            messages = self._with_tool_round(messages, content, calls)
-        logger.warning(f"[PlaytogetherTurn] reached MAX_TOOL_ROUNDS={self._max_rounds}")
+            messages = self._with_tool_round(messages, content, calls, budget)
+            budget.note_round()
+            for call in calls:
+                note = repeat.observe(call.get("name", ""), call.get("arguments"))
+                if note:
+                    messages = [*messages, {"role": "user", "content": note}]
+        logger.warning(
+            f"[PlaytogetherTurn] reached MAX_TOOL_ROUNDS={rounds} "
+            f"(pruned={budget.pruned})")
         return parse(content)
+
+    def _is_current(self, token: object) -> bool:
+        """令牌是否仍属当前调用；会话没给判据时一律视为当前。"""
+        if self._owns is None:
+            return True
+        try:
+            return bool(self._owns(token))
+        except Exception as e:
+            logger.warning(f"[PlaytogetherTurn] owns check failed: {e}")
+            return True
 
     def _narrate(self, output: PlaytogetherSessionOutput) -> None:
         """播报工具轮次的中间输出；最终输出的落地由会话负责。"""
@@ -152,8 +203,8 @@ class PlaytogetherTurn:
         except Exception as e:
             logger.warning(f"[PlaytogetherTurn] narrate failed: {e}")
 
-    def _with_tool_round(self, messages: list, content: str, calls: list) -> list:
-        """执行一批工具，把调用与结果按协议追加成消息。"""
+    def _with_tool_round(self, messages: list, content: str, calls: list, budget=None) -> list:
+        """执行一批工具，把调用与结果按协议追加成消息；超长结果按预算裁剪。"""
         assistant = {"role": "assistant", "tool_calls": [
             {"id": call["id"], "name": call["name"], "arguments": call["arguments"]}
             for call in calls]}
@@ -164,7 +215,8 @@ class PlaytogetherTurn:
         batches = execute_tool_batch(calls, ToolExecutor(), recorder,
                                      speak_aside=self._speak_aside)
         for call, batch in zip(calls, batches):
-            out.append({"role": "tool", "tool_call_id": call["id"], "content": batch.text})
+            text = budget.prune_tool_text(batch.text) if budget is not None else batch.text
+            out.append({"role": "tool", "tool_call_id": call["id"], "content": text})
         return out
 
 

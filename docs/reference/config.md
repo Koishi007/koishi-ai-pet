@@ -35,6 +35,7 @@
 | `LLM_THINKING_DISABLED` | bool | false |  | 关闭思考模式 |
 | `LLM_TOOLS_ENABLED` | bool | true |  | 是否可使用工具 |
 | `LLM_TOOL_MAX_ROUNDS` | int | 99 |  | 工具调用最大轮次（二十问等长流程游戏需要 ≥22 轮）（≥10, ≤99） |
+| `LLM_TOOL_PRESSURE_TOKENS` | int | 65536 |  | 工具循环的上下文压力上限（估算 token，含系统提示与历史）（≥16384, ≤262144） |
 | `LLM_FALLBACK_ENABLED` | bool | true |  | 调用报错或超时重试时自动切换到备选模型 |
 
 ### 行为
@@ -199,4 +200,4 @@
 - `hidden`：`true` 表示不在界面显示，只能直接编辑 `settings.json`
 - `enum` / `minimum` / `maximum`：取值约束，会写进 `settings-schema.json`
 
-共 136 项（其中 71 项未在界面列出）。
+共 137 项（其中 71 项未在界面列出）。

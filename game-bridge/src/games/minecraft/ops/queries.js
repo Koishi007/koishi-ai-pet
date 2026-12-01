@@ -91,12 +91,23 @@ class LookOp extends Op {
   }
 }
 
-/** 转头：smooth-look 插件装着就走平滑转，没装就原生瞬转。 */
-function facePoint(bot, point) {
-  if (bot.smoothLook && typeof bot.smoothLook.lookAt === 'function') {
-    return bot.smoothLook.lookAt(point, true);
+/** 转头：平滑转不可用时退回原生瞬转。 */
+async function facePoint(bot, point) {
+  const smooth = bot.smoothLook;
+  if (smooth && typeof smooth.lookAt === 'function') {
+    // 插件构造时记下的 bot.look 可能为空，补一次
+    if (typeof smooth._internalLook !== 'function') smooth._internalLook = bot.look;
+    if (typeof smooth._internalLook === 'function') {
+      try {
+        await smooth.lookAt(point, true);
+        return;
+      } catch (error) {
+        // 平滑这条不可用，弃用它
+        delete bot.smoothLook;
+      }
+    }
   }
-  return bot.lookAt(point, true);
+  await bot.lookAt(point, true);
 }
 
 /** 转头看向玩家或生物的头部，或某个坐标点；有人说话后看他就用它。 */
