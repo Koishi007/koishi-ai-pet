@@ -14,6 +14,13 @@ _NOTE_PREFIX = "（环境记录）"
 
 # 工具组配额占对话条数的比例
 _GROUP_RATIO = 0.4
+# 摘要席位占对话条数的比例
+_SUMMARY_RATIO = 0.2
+
+# system_note 的两种投影形态
+SYSTEM_NOTE_REMINDER = "reminder"   # 原位保留，包成 <system-reminder> 的 user 消息
+SYSTEM_NOTE_MERGE = "merge"         # 抽出来并进主 system 的 [上下文备注]
+SYSTEM_NOTE_MODES = (SYSTEM_NOTE_REMINDER, SYSTEM_NOTE_MERGE)
 
 
 @dataclass(frozen=True)
@@ -32,12 +39,13 @@ class Profile:
 class Budget:
     """条数与 token 预算；`now` 由调用方传入以保持纯函数。"""
     max_entries: int = 15
-    max_groups: int = -1   # -1 表示按 max_entries 比例派生
+    max_groups: int = -1      # -1 表示按 max_entries 比例派生
     max_tokens: int = 8192
-    max_summaries: int = 3
+    max_summaries: int = -1   # -1 表示按 max_entries 比例派生
     evict_before_ts: float = 0.0
     now: float = 0.0
     skip_last: int = 0
+    system_notes: str = SYSTEM_NOTE_REMINDER
 
 
 @dataclass
@@ -57,6 +65,20 @@ class _Group:
             if aside:
                 parts.extend(_speech_lines(aside))
         return "\n".join(parts)
+
+    @property
+    def cost_text(self) -> str:
+        """记账文本：调用参数与结果正文，与渲染出的消息同量级。
+
+        aside 由 `replay_args` 一并带出，不单独重复计入。
+        """
+        parts = []
+        for call in self.calls:
+            parts.append(replay_args(call))
+            result = self.result_for(call)
+            if result is not None:
+                parts.append(str(result.payload.get("brief") or ""))
+        return "\n".join(part for part in parts if part)
 
     def result_for(self, call: Event) -> Optional[Event]:
         return self.results.get(call.refs.get("tool_call_id", ""))
@@ -79,7 +101,7 @@ class _Item:
         if self.rendered:
             return self.rendered
         if self.kind == "group":
-            return self.group.aside_text
+            return self.group.cost_text
         return (self.event.payload.get("text") or "") if self.event else ""
 
 
@@ -302,6 +324,12 @@ def _hidden(seq: int, ranges: list[tuple[int, int]]) -> bool:
     return any(start <= seq <= end for start, end in ranges)
 
 
+def uncovered_events(events: list) -> list:
+    """未被摘要覆盖的事件；滚动摘要按它挑出还要压缩的一段。"""
+    ranges = _covered_ranges(events)
+    return [event for event in events if not _hidden(event.seq, ranges)]
+
+
 def _build_items(events: list, snapshot: Optional[Event],
                  ranges: list[tuple[int, int]], stats: dict) -> list[_Item]:
     # 第一遍先建组，第二遍按事件顺序插入组 item
@@ -407,8 +435,11 @@ def _trim(items: list[_Item], budget: Budget, stats: dict) -> list[_Item]:
     groups = [it for it in items if it.kind == "group"]
     dialogue = [it for it in items if it.kind not in ("summary", "group")]
 
-    if 0 <= budget.max_summaries < len(summaries):
-        summaries = summaries[-budget.max_summaries:] if budget.max_summaries else []
+    summary_limit = budget.max_summaries
+    if summary_limit < 0:
+        summary_limit = max(2, int(budget.max_entries * _SUMMARY_RATIO))
+    if 0 <= summary_limit < len(summaries):
+        summaries = summaries[-summary_limit:] if summary_limit else []
 
     group_limit = budget.max_groups
     if group_limit < 0:
@@ -437,6 +468,12 @@ def _trim(items: list[_Item], budget: Budget, stats: dict) -> list[_Item]:
     return sorted(summaries + groups + dialogue, key=lambda it: it.seq)
 
 
+def _reminder_text(text: str) -> str:
+    """把一条 system_note 包成环境提醒；正文里的结束标签转义，避免提前闭合。"""
+    safe = text.replace("</system-reminder>", "<\\/system-reminder>")
+    return f"<system-reminder>\n{safe}\n</system-reminder>"
+
+
 def _render(items: list[_Item], profile: Profile, budget: Budget) -> list[dict]:
     out: list[dict] = []
     for item in items:
@@ -454,8 +491,24 @@ def _render(items: list[_Item], profile: Profile, budget: Budget) -> list[dict]:
         if item.kind == "user":
             out.append({"role": "user", "content": content})
         elif item.kind in ("system", "summary"):
-            out.append({"role": "system", "content": content})
+            if budget.system_notes == SYSTEM_NOTE_REMINDER:
+                # 原位保留：user 消息在协议里可以出现在任意位置，时序不丢。
+                # 相邻的提醒并进同一条，避免连续多条 user 拉长请求。
+                _append_reminder(out, _reminder_text(content))
+            else:
+                out.append({"role": "system", "content": content})
     return out
+
+
+def _append_reminder(out: list, block: str) -> None:
+    """把一条提醒接到末尾；上一条也是提醒时合并，只留一个 user 消息。"""
+    previous = out[-1] if out else None
+    if previous is not None and previous.get("role") == "user" \
+            and isinstance(previous.get("content"), str) \
+            and previous["content"].lstrip().startswith("<system-reminder>"):
+        previous["content"] = f"{previous['content']}\n{block}"
+        return
+    out.append({"role": "user", "content": block})
 
 
 def _render_assistant_fields(payload: dict) -> str:

@@ -352,11 +352,12 @@ class ContextBuilder:
         return f"{history_note()}\n\n{prompt}"
 
     def _merge_system_history(self, system: str, history_msgs: list[dict]) -> list[dict]:
-        """把历史中的 system 类消息（历史摘要、离开提示等）并入主 system prompt。
+        """把历史中的 system 类消息（历史摘要等）并入主 system prompt。
 
         部分后端模板（如 ollama 的 qwen3 系列）强制要求 system 消息唯一且位于
         首位，历史中穿插的 system 消息会触发 500 (Jinja Exception)。
         合并后消息列表以单条 system 开头，其余对话按时间顺序保留。
+        `system_note` 是否走到这里取决于投影形态：合并档渲染成 system，提醒档渲染成 user。
         """
         notes = [m["content"] for m in history_msgs if m.get("role") == "system"]
         dialog = [m for m in history_msgs if m.get("role") != "system"]

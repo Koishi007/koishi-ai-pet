@@ -84,7 +84,8 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
     display_round = 0  # 仅用于日志展示
     used_recall = False  # 整次工具循环里是否用过回忆类工具
     recall_instruction_added = False
-    budget = LoopBudget(max_rounds=max_rounds)
+    budget = LoopBudget(max_rounds=max_rounds, output_reserve=max_tokens)
+    budget.set_schema_tokens(session.tools_param(enable_tools))
     budget.apply_floor(current_messages)
     repeat = RepeatGuard()
     hard_stopped = False
@@ -199,6 +200,7 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
         # 再次调用 LLM（每轮重建 tools_param，包含新激活的分组）
         _chunk_invoked[0] = False
         round_tools = session.tools_param(enable_tools)
+        budget.set_schema_tokens(round_tools)
         logger.info(f"[Behavior] tool_round_{display_round} tools={len(round_tools or [])}")
         content, new_tool_calls = session.stream(
             current_messages, tools=round_tools,

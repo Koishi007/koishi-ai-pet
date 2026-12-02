@@ -291,7 +291,8 @@ for group in groups(按首个 seq 升序):
 
 - 投影器是**唯一**的条数与 token 裁剪入口。组装阶段不再调用旧的 `get_multi_turn_messages` 裁剪，否则二次裁剪会按单条切组，产生孤立 `tool` 消息。
 - system 合并仍在 `_merge_system_history`（组装阶段），投影器只负责产出独立的 system 消息。
-- 组装顺序固定：主 prompt → `[上下文备注]`（含 system_note / summary / `system-note` 档的工具记录）→ 对话消息 → 本轮 user 消息。
+- 组装顺序固定：主 prompt → `[上下文备注]`（含 `merge` 档的 system_note / summary / `system-note` 档的工具记录）→ 对话消息 → 本轮 user 消息。
+- `system_note` 与 `summary` 的落点由 `CONTEXT_SYSTEM_NOTE_MODE` 决定，投影器据此二选一：`reminder` 原位发出包着 `<system-reminder>` 的 user 消息，`merge` 发出 system 消息交给组装阶段折叠。存储层只有 `system_note` 与 `summary` 两种类型，形态是投影策略。摘要也有时序需求：它替代的是一段被淘汰的旧对话，位置就是那段对话原来的位置。
 
 ### §4.7 assistant 文本不做改写
 

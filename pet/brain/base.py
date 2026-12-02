@@ -14,7 +14,7 @@ from pet.brain.events import (ARTIFACT_INLINE_LIMIT, ASSISTANT_TEXT_LIMIT,
                               ASSISTANT_TURN_VERSION, EventStore, truncate_bytes)
 from pet.brain.output import sanitize_assistant_fields
 from pet.playtogether.desktop_yield import session_active as _playtogether_active
-from pet.brain.projection import Budget, project
+from pet.brain.history import build_history, context_budget
 from pet.brain.tool_channel import default_state
 
 logger = logging.getLogger(__name__)
@@ -346,20 +346,6 @@ class BrainMixin:
             except Exception as e:
                 logger.warning(f"[BrainMixin] append tool_result failed: {e}")
 
-    def _hydrate_call_args(self, events: list) -> None:
-        """投影前把落在 artifacts 的完整参数读回 payload，回放才有内容。"""
-        if self._events is None:
-            return
-        for event in events:
-            if event.type != "tool_call" or "args" in event.payload:
-                continue
-            artifact_id = event.refs.get("args_artifact")
-            if not artifact_id:
-                continue
-            body = self._events.get_artifact(artifact_id)
-            if body:
-                event.payload["args"] = body
-
     def _store_call_args(self, args, payload: dict, refs: dict) -> None:
         """完整参数内联进事件；超过内联阈值时落 artifacts 并记 id。
 
@@ -423,22 +409,10 @@ class BrainMixin:
         now = time.time()
         stats: dict = {}
         started = time.perf_counter()
-        try:
-            budget = Budget(
-                max_entries=max_entries,
-                max_tokens=token_budget,
-                max_summaries=self._MAX_HISTORY_SUMMARIES,
-                evict_before_ts=now - config.CONTEXT_HALF_LIFE_S,
-                now=now,
-                skip_last=skip_last,
-            )
-            profile = self._tool_channel().profile()
-            events = self._events.load()
-            self._hydrate_call_args(events)
-            messages = project(events, profile, budget, stats)
-        except Exception as e:
-            logger.warning(f"[BrainMixin] projection failed: {e}")
-            return []
+        profile = self._tool_channel().profile()
+        budget = context_budget(max_entries, token_budget, now,
+                                config.CONTEXT_HALF_LIFE_S, skip_last)
+        messages = build_history(self._events, "", budget, profile, stats=stats)
         logger.debug(
             f"[BrainMixin] project session={self._events.current_session_id()[:8]} "
             f"profile={profile.name} messages={len(messages)} "

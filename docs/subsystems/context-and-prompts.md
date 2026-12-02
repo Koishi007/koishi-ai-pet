@@ -50,11 +50,17 @@
 - 历史多轮由 `BrainMixin.get_multi_turn_messages` 从事件日志投影，先按条数上限淘汰、再按 token 预算淘汰；
   历史里的 system 片段会被 `_merge_system_history` 并成一段 `[上下文备注]` 追加到 system 末尾，
   保持「一个 system + 若干 user/assistant」的干净结构。
+- `system_note` 与 `summary` 的投影形态由 `CONTEXT_SYSTEM_NOTE_MODE` 控制。两者都是被淘汰或
+  被压缩过的内容，都需要保住时序。`reminder`（默认）原位渲染成包着 `<system-reminder>` 的
+  user 消息；`merge` 渲染成 system，随后被 `_merge_system_history` 抽进主提示，形态与旧行为一致。
+  相邻的提醒并成一条 user 消息，正文里的 `</system-reminder>` 会被转义。
 - `CONTEXT_HISTORY_ENTRIES`（默认 15）是 `_context` 池子的容量，`_evict_context()` 超出批量淘汰；
   被淘汰的普通对话**必定**进 `_pending_summary_queue`，压成摘要事件后由 `covers` 隐藏原文；
   事件数达到阈值后 `compact` 把连续前缀折叠成 snapshot 并删除原始事件。
   每轮注入的条数上限取 `_MAX_POOL_ENTRIES = _MAX_ENTRIES + _EVICT_BATCH_SIZE`（默认 21），
   对事件日志做投影，不读 `_context` 快照。
+- token 记账以工具组为原子单位，成本取该组的调用参数与结果正文，与渲染出的消息同量级；
+  `CONTEXT_TOKEN_BUDGET`（默认 16384）只约束这段历史，不含系统提示与工具声明。
 - 交互任务（`interact`）只发 system + user 两条，不带历史。
 
 ## 3. 动态块的生命周期

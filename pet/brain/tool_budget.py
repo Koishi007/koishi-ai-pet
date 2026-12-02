@@ -68,17 +68,39 @@ def messages_tokens(messages: list) -> int:
     return total
 
 
+def tools_tokens(tools) -> int:
+    """工具声明的 token 成本：名称、描述与参数 schema 逐项累加。"""
+    total = 0
+    for tool in tools or []:
+        if not isinstance(tool, dict):
+            continue
+        total += estimate_tokens(str(tool.get("name") or ""))
+        total += estimate_tokens(str(tool.get("description") or ""))
+        try:
+            total += estimate_tokens(json.dumps(tool.get("parameters") or {},
+                                                ensure_ascii=False))
+        except (TypeError, ValueError):
+            total += estimate_tokens(str(tool.get("parameters") or ""))
+    return total
+
+
 @dataclass
 class LoopBudget:
-    """一次工具循环的预算判定：轮次与上下文压力谁先到谁生效。"""
+    """一次工具循环的预算判定：轮次与上下文压力谁先到谁生效。
+
+    压力线约束整条请求：messages、工具声明与输出预留三者之和。
+    """
 
     max_rounds: int
     pressure_tokens: int = -1
+    schema_tokens: int = 0
+    output_reserve: int = 0
     prune_threshold: int = PRUNE_THRESHOLD_CHARS
     rounds_done: int = 0
     pruned: int = 0
     hint_index: int = -1
     floor_applied: bool = False
+    ceiling_tokens: int = 0
 
     def __post_init__(self):
         # 未显式给定时读配置
@@ -88,9 +110,22 @@ class LoopBudget:
                     config.LLM_TOOL_PRESSURE_TOKENS or CONTEXT_PRESSURE_TOKENS)
             except (AttributeError, TypeError, ValueError):
                 self.pressure_tokens = CONTEXT_PRESSURE_TOKENS
+        # 构造时的取值即抬升硬上限：它代表调用方允许的整条请求规模
+        self.ceiling_tokens = self.pressure_tokens
+
+    def set_schema_tokens(self, tools) -> None:
+        """记录本轮工具声明的 token 成本；分组激活后每轮重算。"""
+        self.schema_tokens = tools_tokens(tools)
+
+    def total_tokens(self, messages: list) -> int:
+        """整条请求的占用：messages + 工具声明 + 输出预留。"""
+        return messages_tokens(messages) + self.schema_tokens + self.output_reserve
 
     def apply_floor(self, messages: list) -> None:
-        """按基础上下文抬升压力上限，只抬一次，余量取最少轮次折算的 token。"""
+        """按基础上下文抬升压力上限，只抬一次，余量取最少轮次折算的 token。
+
+        抬升上限是构造时的取值。
+        """
         if self.floor_applied:
             return
         self.floor_applied = True
@@ -98,9 +133,10 @@ class LoopBudget:
         rounds = min(self.max_rounds, MIN_HEADROOM_ROUNDS)
         floor = base + rounds * AVG_ROUND_TOKENS
         if self.pressure_tokens < floor:
-            logger.info(f"[ToolBudget] pressure raised {self.pressure_tokens} -> {floor} "
+            capped = min(floor, self.ceiling_tokens)
+            logger.info(f"[ToolBudget] pressure raised {self.pressure_tokens} -> {capped} "
                         f"(base context {base}, {rounds} rounds)")
-            self.pressure_tokens = floor
+            self.pressure_tokens = capped
 
     def prune_tool_text(self, text: str) -> str:
         """裁剪一条工具结果，记录发生次数。"""
@@ -122,8 +158,8 @@ class LoopBudget:
         return self.rounds_done >= self.max_rounds
 
     def pressure_hit(self, messages: list) -> bool:
-        """上下文是否已到压力上限。"""
-        return messages_tokens(messages) >= self.pressure_tokens
+        """整条请求是否已到压力上限。"""
+        return self.total_tokens(messages) >= self.pressure_tokens
 
     def note_round(self) -> None:
         self.rounds_done += 1
@@ -132,7 +168,7 @@ class LoopBudget:
         """给模型的额度提示：剩余轮次与上下文占用，接近上限时附收尾提示。"""
         remaining = max(0, self.max_rounds - real_round)
         low_threshold = max(1, -(-self.max_rounds // 10))
-        used = messages_tokens(messages)
+        used = self.total_tokens(messages)
         parts = [f"剩余工具轮次：{remaining}/{self.max_rounds}",
                  f"上下文约 {used}/{self.pressure_tokens} token"]
         tight = remaining <= low_threshold or used >= self.pressure_tokens * 3 // 4
