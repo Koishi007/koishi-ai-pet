@@ -22,7 +22,6 @@ SETTINGS = {
     "inbox_cap": 120,
     "context_entries": 150,
     "context_tokens": 16384,
-    "context_groups": 30,
     "wake_s": 2.0,
     "task_poll_s": 8.0,
     "idle_s": 20.0,
@@ -142,7 +141,9 @@ class TestRhythm:
         adapter = make_adapter()
         assert adapter.min_turn_gap_ms() == SETTINGS["min_turn_gap_ms"]
         assert adapter.inbox_cap() == SETTINGS["inbox_cap"]
-        assert adapter.context_quota()["groups"] == SETTINGS["context_groups"]
+        quota = adapter.context_quota()
+        assert quota["entries"] == SETTINGS["context_entries"]
+        assert quota["tokens"] == SETTINGS["context_tokens"]
 
     def test_urgent_window_only_covers_high_frequency_events(self):
         adapter = make_adapter()

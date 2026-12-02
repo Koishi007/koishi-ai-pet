@@ -1,9 +1,12 @@
 """单轮计算：拼上下文、带工具调模型、执行工具、解析输出。在工作线程执行，不修改会话状态。"""
 
+import json
 import logging
+import re
 import time
 
-from pet.brain.projection import Budget, Profile, project
+from pet.brain.history import build_history, context_budget
+from pet.brain.projection import Budget, Profile
 from pet.brain.tool_batch import execute_tool_batch
 from pet.brain.tool_budget import LoopBudget, RepeatGuard
 from pet.config import config
@@ -18,9 +21,6 @@ logger = logging.getLogger(__name__)
 def _max_rounds() -> int:
     """轮次预算。"""
     return config.LLM_TOOL_MAX_ROUNDS
-
-# 对话条数里留给工具组的比例，与桌面投影同一口径
-_GROUP_RATIO = 0.4
 
 _TURN_STEPS = prompts.TURN_STEPS
 
@@ -67,7 +67,7 @@ class PlaytogetherTurn:
     def __init__(self, complete, playtogether_name: str, guide=None, tools=None, observe=None,
                  history=None, record_tool_events=None, memory=None,
                  narrate=None, speak_aside=None, max_rounds: int | None = None,
-                 now=None, owns=None):
+                 now=None, owns=None, note=None):
         self._complete = complete
         self._playtogether_name = playtogether_name
         self._guide = guide or (lambda: "")
@@ -81,6 +81,7 @@ class PlaytogetherTurn:
         self._max_rounds = max_rounds
         self._now = now or time.monotonic
         self._owns = owns
+        self._note_hook = note
 
     @property
     def max_rounds(self) -> int:
@@ -215,14 +216,94 @@ class PlaytogetherTurn:
         batches = execute_tool_batch(calls, ToolExecutor(), recorder,
                                      speak_aside=self._speak_aside)
         for call, batch in zip(calls, batches):
+            self._note_tool(call, batch)
             text = budget.prune_tool_text(batch.text) if budget is not None else batch.text
             out.append({"role": "tool", "tool_call_id": call["id"], "content": text})
         return out
 
+    def _note_tool(self, call: dict, batch) -> None:
+        """把这次工具调用翻成一行给人看的记录。"""
+        hook = self._note_hook
+        if hook is None:
+            return
+        try:
+            hook(describe_tool_call(call, batch))
+        except Exception as e:
+            logger.warning(f"[PlaytogetherTurn] note tool failed: {e}")
+
+
+def describe_tool_call(call: dict, batch) -> str:
+    """把一次工具调用翻成一行给人看的记录。
+
+    游戏工具的 op 在 `script` 的 code 里，这里按出现顺序列出 op 名与成败。
+    """
+    name = _short_name(call.get("name", ""))
+    ok = bool(getattr(getattr(batch, "result", None), "ok", False))
+    mark = "成功" if ok else "失败"
+    detail = _tool_detail(call)
+    head = f"{name} {mark}"
+    if detail:
+        head = f"{head}：{detail}"
+    if not ok:
+        reason = _tool_failure(batch)
+        if reason:
+            head = f"{head}（{reason}）"
+    return head
+
+
+# 工具名里的分组前缀去掉，面板只显示方法名
+def _short_name(name: str) -> str:
+    return name.split("__", 1)[-1] if "__" in name else name
+
+
+def _tool_detail(call: dict) -> str:
+    """调用的关键参数摘要；脚本类给出 op 清单。
+
+    玩家原话与自由文本不记：日志保持客观，也避免把人称带进来。
+    """
+    try:
+        args = json.loads(call.get("arguments") or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return ""
+    if not isinstance(args, dict):
+        return ""
+    code = args.get("code")
+    if isinstance(code, str):
+        return _script_ops(code)
+    parts = []
+    for key in ("action", "block", "target", "name", "command"):
+        value = args.get(key)
+        if isinstance(value, str) and value.strip():
+            parts.append(f"{key}={value.strip()[:40]}")
+    return "、".join(parts)
+
+
+# 脚本里调 op 的写法：await bot.<name>(
+_OP_CALL = re.compile(r"bot\.([A-Za-z_][\w]*)\s*\(")
+
+
+def _script_ops(code: str) -> str:
+    """从脚本正文里抽出 op 名，按出现顺序去重。"""
+    names = list(dict.fromkeys(_OP_CALL.findall(code or "")))
+    if not names:
+        return "脚本（无 op 调用）"
+    shown = "、".join(names[:6])
+    more = f" 等 {len(names)} 个" if len(names) > 6 else ""
+    return f"脚本 {shown}{more}"
+
+
+def _tool_failure(batch) -> str:
+    """失败原因的一句话摘要。"""
+    result = getattr(batch, "result", None)
+    message = str(getattr(result, "error_message", "") or "").strip()
+    if not message:
+        return ""
+    first = message.splitlines()[0]
+    return first[:80]
+
 
 class _Recorder:
     """`execute_tool_batch` 需要的最小会话协议：记账，不参与工具发现与旁白。"""
-
     meta_tool_names = frozenset()
     meta_tool_max_rounds = 0
     recall_tool_names = frozenset()
@@ -259,35 +340,15 @@ class _Recorder:
 def history_messages(store, session_id: str, adapter, now: float,
                      skip: tuple = ()) -> list:
     """从事件日志投影本会话历史；`skip` 里的序号不进历史。"""
-    if store is None or not getattr(store, "available", False) or not session_id:
-        return []
-    try:
-        events = store.load(session_id=session_id)
-    except Exception as e:
-        logger.warning(f"[PlaytogetherTurn] load events failed: {e}")
-        return []
-    if skip:
-        dropped = set(skip)
-        events = [event for event in events if event.seq not in dropped]
     profile = Profile(name="native", tool_channel="native",
                       replay_args_mode=config.NATIVE_REPLAY_ARGS)
-    try:
-        return project(events, profile, playtogether_budget(adapter, now))
-    except Exception as e:
-        logger.warning(f"[PlaytogetherTurn] projection failed: {e}")
-        return []
+    return build_history(store, session_id, playtogether_budget(adapter, now),
+                         profile, skip)
 
 
 def playtogether_budget(adapter=None, now: float = 0.0) -> Budget:
-    """游戏会话的投影配额。"""
+    """游戏会话的投影配额；条数与 token 来自该游戏私有配置，其余按桌面同一口径派生。"""
     quota = adapter.context_quota() if adapter is not None else {
-        "entries": 200, "tokens": 32768, "groups": 40}
-    max_entries = quota["entries"]
-    return Budget(
-        max_entries=max_entries,
-        # 显式传值：`_Item.text()` 对工具组只返回 aside 文本，按比例派生会低估 token
-        max_groups=quota["groups"],
-        max_tokens=quota["tokens"],
-        max_summaries=max(1, int(max_entries * _GROUP_RATIO)),
-        now=now,
-    )
+        "entries": 50, "tokens": 32768}
+    return context_budget(quota["entries"], quota["tokens"], now,
+                          config.CONTEXT_HALF_LIFE_S)

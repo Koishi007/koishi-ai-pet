@@ -120,9 +120,8 @@ class PlaytogetherAdapter:
         return int(self.option("inbox_cap", 200))
 
     def context_quota(self) -> dict:
-        """会话投影配额。"""
+        """会话投影配额；工具组与摘要席位由投影按条数派生，不在这里给。"""
         return {
-            "entries": int(self.option("context_entries", 200)),
+            "entries": int(self.option("context_entries", 50)),
             "tokens": int(self.option("context_tokens", 32768)),
-            "groups": int(self.option("context_groups", 40)),
         }

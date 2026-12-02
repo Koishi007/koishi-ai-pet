@@ -1115,16 +1115,36 @@ user 段分两部分：通用段只放不受事件类型影响的事实（在哪
 |---|---|
 | 进入时记录 | `PlaytogetherSession` 启动前记下当时的 `current_session_id()` 作为桌面会话 id，写 `meta_set("playtogether_parent", 桌面会话 id)` |
 | 切换 | 调 `new_session()` 建立游戏会话，同时写 `meta_set("playtogether_active", 游戏会话 id)` |
+| 起止通知 | 切会话前后各写一条 `system_note` 到两个会话：开局与收场。收场那条带时长，不足一分钟不带 |
 | 结束触发 | `end` 控制条目执行完第 2 步后，在后台线程 |
-| 跳过条件 | 会话时长低于 2 分钟不写：太短的会话摘要价值低于一次调用的成本 |
+| 跳过条件 | 会话时长低于 2 分钟不写摘要：太短的会话摘要价值低于一次调用的成本 |
 | 摘要来源 | 游戏会话事件按文本摊平（`[User]` / `[Assistant]` / `[Tool result]` 逐行，工具结果截 2000 字），交一次模型调用 |
 | 写回 | `append("summary", {...}, session_id=桌面会话 id)`，并 `meta_set("current_session", 桌面会话 id)` |
 | 清理 | 删 `playtogether_active`，保留 `playtogether_parent` 供下次用 |
 | 失败处理 | 摘要调用失败或为空则不写；不阻塞收场 |
 
+起止通知与收场摘要分开：通知是无条件写的短句，摘要要模型生成且有跳过条件。通知让两边都能从自己的历史里看出这一局从哪里开始、在哪里结束；摘要承担跨会话的连续性。没有游戏会话时 `leave_session` 不写通知。
+
 摘要只写 `EventStore`，不写 `MemoryStore`。理由：`MemoryStore` 是长期记忆，条目带重要性评分与去重，适合"用户喜欢喝什么"这类稳定事实；一次游戏流程的过程记录不是那个性质。若将来需要她长期记得"一起玩过什么"，应该由模型在会话内主动输出 `Memory` 行走桌面路径写入，而不是每次结束自动灌一条。
 
 写回位置是桌面会话而不是游戏会话：摘要是给桌面场景读的，写进游戏会话等于留在没人读的地方。
+
+### 9.5.1 会话内滚动摘要
+
+会话进行中另外维护一份滚动摘要，让长局不必靠 `context_entries` 撑住全部历史。
+
+| 项 | 取值 |
+|---|---|
+| 触发 | 每轮结算后检查未被摘要覆盖的事件，达到 `ROLLUP_TRIGGER_EVENTS = 40` 条即压一次 |
+| 压缩范围 | 最旧的 30 条，留最近 `ROLLUP_KEEP_TAIL = 10` 条原文 |
+| 边界 | 末尾未闭合的工具组不压，避免切断一次调用的记录 |
+| 写回 | `append("summary", {...}, refs={"covers": [起, 止]}, session_id=游戏会话 id)` |
+| 投影 | 覆盖区间内的原文由 `_covered_ranges` 隐藏，摘要作为 system 消息参与 `max_summaries` 配额 |
+| 线程 | 模型调用在后台线程，不阻塞轮次结算 |
+
+与收场摘要的分工：滚动摘要写进游戏会话，解决"局内记不住"；收场摘要写进桌面会话，解决"局后全忘"。两者共用 `flatten_events` 的摊平口径与同一份提示词。
+
+事件总数不会无限增长：每次触发压掉 30 条，稳态在 `context_entries` 与触发阈值之间震荡。
 
 会话中途崩溃时不写摘要：崩溃现场没有可信的结束状态。此时 `current_session` 停在游戏会话上，若不管，下次启动会从游戏会话重建上下文，表现为仍处于游戏会话，与桌面的启动预期不符。
 
@@ -1132,20 +1152,19 @@ user 段分两部分：通用段只放不受事件类型影响的事实（在哪
 
 ### 9.6 窗口容量
 
-`Budget` 的两个配额在游戏会话下独立取值。它们是该游戏私有配置的 `context_*` 三项，配置入口在游戏面板的运行参数区。
+`Budget` 的配额在游戏会话下只有两项独立取值，它们是该游戏私有配置的 `context_*` 两项，配置入口在游戏面板的运行参数区。
 
 | 参数 | 桌面 | 游戏 | 理由 |
 |---|---|---|---|
-| `max_entries` | `CONTEXT_HISTORY_ENTRIES`（默认 15） | `context_entries`（默认 200） | 200 条约等于 100 轮决策，按每轮 2 分钟算覆盖 3 小时以上连续游玩 |
-| `max_tokens` | `CONTEXT_TOKEN_BUDGET`（默认 8192） | `context_tokens`（默认 32768） | 需要模型窗口至少 64K；余量给长工具结果 |
-| `max_groups` | 按 `max_entries * 0.4` 派生 | `context_groups`（默认 40） | 不派生，见下方估算缺陷 |
-| `max_summaries` | 按桌面值派生 | 同桌面 | 游戏会话不做会话内摘要，结束才写一条 |
+| `max_entries` | `CONTEXT_HISTORY_ENTRIES`（默认 15） | `context_entries`（默认 50） | 50 条约等于 25 轮决策；更长的连续性由会话内滚动摘要承担 |
+| `max_tokens` | `CONTEXT_TOKEN_BUDGET`（默认 16384） | `context_tokens`（默认 32768） | 需要模型窗口至少 64K；余量给长工具结果 |
+| `max_groups` | 按 `max_entries * 0.4` 派生 | 同桌面 | 与条数联动，见下 |
+| `max_summaries` | 按 `max_entries * 0.2` 派生 | 同桌面 | 会话内滚动摘要的席位，见 §9.5 |
+| `evict_before_ts` | `now - CONTEXT_HALF_LIFE_S` | 同桌面 | 早于边界的工具组在投影前滤掉 |
 
-`_trim` 的实际行为与配额的分工需要说清：`max_entries` 只裁 dialogue，工具组按 `_GROUP_RATIO = 0.4` 独立派生（`projection.py:397`），token 超限时优先丢工具组、对话次之（`projection.py:410-417`）。因此两个配额不是"先条数后 token"的串联，而是各管一摊。
+`_trim` 的实际行为与配额的分工需要说清：`max_entries` 只裁 dialogue，工具组按 `_GROUP_RATIO = 0.4` 独立派生（`projection.py:435`），token 超限时优先丢工具组、对话次之（`projection.py:447-455`）。因此配额的几项不是"先条数后 token"的串联，而是各管一摊。
 
-**工具组 token 被低估**：`_Item.text()` 对 `kind == "group"` 只返回 `group.aside_text`（`projection.py:78-83`），不计算 `tool_call` 的 `arguments` 与 `tool_result` 的 `brief`。`max_entries=200` 派生出的 `group_limit=80`，若连续几十组 `state` / `find_block`，实际 token 远超估算，可能直接触发供应商 400。
-
-应对：游戏会话显式传更小的 `max_groups`，不依赖 `0.4` 派生。`Budget` 有 `max_groups` 字段（`projection.py:35`），游戏会话传该游戏配置的 `context_groups`，默认 40，与 `max_entries` 解耦。这是对上游估算缺陷的规避，不是修正它：修 `_Item.text()` 会影响桌面场景的既有行为，超出本设计范围。
+**工具组配额与条数联动**：工具组上限从 `max_entries` 派生，不再单独配置。曾用固定 `context_groups = 40` 规避工具组 token 被低估的问题，但固定值在条数调小时比例倒挂（对话 10 条、工具组仍 40 组），且低估本身已在 `_Item.cost_text` 修正。派生后默认 50 条得 20 组。
 
 配额依据实测：
 
@@ -1204,9 +1223,8 @@ user 段分两部分：通用段只放不受事件类型影响的事实（在哪
     "event_urgent_ms": 1000,
     "min_turn_gap_ms": 3000,
     "inbox_cap": 200,
-    "context_entries": 200,
+    "context_entries": 50,
     "context_tokens": 32768,
-    "context_groups": 40,
     "allow_commands": false,
     "wake_s": 2.0,
     "task_poll_s": 8.0,
@@ -1232,9 +1250,8 @@ user 段分两部分：通用段只放不受事件类型影响的事实（在哪
 | `event_urgent_ms` | 1000 | 桥 | 急件档的合并窗口 |
 | `min_turn_gap_ms` | 3000 | Python | 两次模型调用的最短间隔 |
 | `inbox_cap` | 200 | Python | 会话输入队列上限条数 |
-| `context_entries` | 200 | Python | 会话投影的对话条目上限 |
+| `context_entries` | 50 | Python | 会话投影的对话条目上限 |
 | `context_tokens` | 32768 | Python | 会话投影的 token 预算 |
-| `context_groups` | 40 | Python | 会话投影的工具组配额，见 §9.6 |
 | `allow_commands` | false | 桥 | 是否允许 `command` 执行服务器指令；白名单与选择器禁令见下 |
 | `wake_s` | 2.0 | Python | 桥事件到达后到下一轮的最短延迟 |
 | `task_poll_s` | 8.0 | Python | 动作在跑时的复查间隔 |
@@ -1325,7 +1342,7 @@ user 段分两部分：通用段只放不受事件类型影响的事实（在哪
 | `_stop_loading()` 与状态机转 `IDLE` | 服务于 `_async_brain` 的线程模型，游戏会话不进入 `INTERACTING` / `AUTONOMOUS` |
 | `add_assistant_turn` | 写的是桌面 `session_id` 的事件，游戏会话写自己的 |
 | `reset_active_tool_groups` | 会话期间工具组按会话管理，不按轮 |
-| `flush_summaries` | 桌面摘要队列，游戏会话不做会话内摘要 |
+| `flush_summaries` | 桌面摘要队列走内存池淘汰；游戏会话的滚动摘要按事件日志触发，见 §9.5.1 |
 | mood / vitals / memory 更新 | 游戏会话不产出这些字段 |
 | `action_batch_started` 与 `_emit_action` | 游戏会话没有桌面动作 |
 
@@ -1396,7 +1413,7 @@ execute_tool_batch(calls, executor, session, ...) -> list[RenderedResult]
 | 大范围方块扫描 | 48 格全量扫描 114ms，范围再放大会到秒级 | 靠采样与缓存压住成本：`surveyOf` 按步长采样、20 秒缓存，`state` 命中缓存 1ms；不靠换语言，见 §14 技术选型 |
 | 协议约束 | 不能往 `tool_calls` 与结果之间插 user 消息 | 抢占只在工具批结算后；切断是唯一的立即中断 |
 | 队列上限丢弃 | 长时间无人取件会丢最老的捎带条目 | 记账并在取件时如实补一句 |
-| 工具组 token 低估 | `_Item.text()` 不计参数与结果，估算偏小 | 游戏会话显式传 `context_groups=40`，不依赖比例派生（§9.6） |
+| 工具组 token 低估 | 记账只看台词时估算偏小 | 已修：`_Item.cost_text` 计入参数与结果正文，工具组按条数派生（§9.6） |
 | 指令越权 | 一条指令能波及全服或改服 | 默认关闭；白名单不含 `fill`/`kill`/`gamerule`/`op`/`ban`；拒绝 `@` 选择器；失败回执原文进对话 |
 | 游戏窗口裁剪 | 超过 `context_entries` 时丢最旧条目 | 不作特殊保留：早期步骤价值随时间下降，跨会话连续性由结束时的摘要承担 |
 | 会话中途崩溃 | `current_session` 停在游戏会话 | 两个 meta 键配对写入，启动时据 `playtogether_active` 切回（§9.5） |
@@ -1415,7 +1432,7 @@ execute_tool_batch(calls, executor, session, ...) -> list[RenderedResult]
 | 2 | `session.py`：run、hold、`pump`、单步异步边界、调用间隔的定时器闭环；`qt_host.py` 的 `dispatch` / `schedule` 注入 | 单测覆盖急件开轮、非急件不开轮、两道间隔未到不开、停摆时 `pump` 无输出、run 内不重入、失败重试一次 |
 | 3 | 输出规范：`playtogether_output.py` 的 `PlaytogetherSessionOutput`、标签解析、身份段与输出规范段 | 能解析出合法 `PlaytogetherSessionOutput`；未知标签被忽略而非报错 |
 | 4 | 输出落地：台词与表情的应用方法提取、`_on_brain_result` 改为调用它；台词走注入的 `speak()` 而非 `TOOL_CTX` | 既有测试全绿；提取前后状态机与线程状态无差异 |
-| 5 | 上下文隔离：`context.py` 的 `new_session()` 切换、两个 meta 键、投影独立配额含 `context_groups`、启动恢复 | 游戏事件不进桌面投影；配额生效；模拟崩溃后能切回 |
+| 5 | 上下文隔离：`context.py` 的 `new_session()` 切换、两个 meta 键、投影独立配额、启动恢复 | 游戏事件不进桌面投影；配额生效；模拟崩溃后能切回 |
 | 6 | 会话结束：先释放在主线程（关桥、切回、注销），摘要后台生成后写回 | 结束后桌面会话多一条 `summary` 事件；结束调用不阻塞主线程；摘要失败不影响收场 |
 | 7 | `game-bridge/`：WS 服务端、握手与错误码、四类消息、就绪行（不混安装输出）、分档节流；Python 侧 `bridge.py` 的 `PlaytogetherBridgeProcess` / `PlaytogetherBridgeClient` | 桩桥完成 `call` 往返与 `event` 接收；三种握手失败各有错误码；急件合并生效 |
 | 8 | 能力发现转工具注册；抽出 `pet/brain/tool_batch.py` 的 `execute_tool_batch()`，`run_tool_loop` 改为调用它；`serial` 标记与查找路径；`:minecraft` 命令的 `start` / `stop` 方法与会话后禁用 | 桩桥上报的 op 自动成为工具；`run_tool_loop` 对外行为不变（既有测试全绿）；全名拆分查 `serial` 正确；会话结束后游戏工具不出现在桌面工具表 |
@@ -1439,7 +1456,7 @@ execute_tool_batch(calls, executor, session, ...) -> list[RenderedResult]
 | 开轮条件 | 只认急件；同类型重入窗口由游戏适配器给（Minecraft：`hurt` 5 秒、`targeted` 10 秒） | 攒批档位在恒急类型占满的类型表上没有消费者，删掉；重入窗口按实测挨打频率调 |
 | 事件节流窗口 | 合并档 2000ms、急件档 1000ms | 按刷屏程度调整 |
 | 调用间隔 | `min_turn_gap_ms` 取 3000 | 按模型实际延迟调整 |
-| 游戏窗口容量 | `context_entries` 取 200、`context_tokens` 取 32768、`context_groups` 取 40 | 按实测任务长度与模型窗口调整 |
+| 游戏窗口容量 | `context_entries` 取 50、`context_tokens` 取 32768 | 按实测任务长度与模型窗口调整 |
 | 面板细节 | 四区域划分已定，控件与布局已落地 | 按实际使用调整 |
 | 自驱成本曲线 | 自驱轮与事件轮同配额、同工具轮次上限 | 实测后再给自驱轮单独的小配额与更少的工具轮次 |
 | `request_interact` | 仍推 `AMBIENT` 的 `tick`，不唤醒模型 | 用途已被自驱覆盖，可删掉或改走自驱 |

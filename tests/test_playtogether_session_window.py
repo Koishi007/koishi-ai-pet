@@ -2,6 +2,7 @@
 
 from pet.brain.events import EventStore
 from pet.brain.projection import Profile, project
+from pet.config import config
 from pet.playtogether.session_window import (
     ACTIVE_KEY, PARENT_KEY, enter_session, leave_session, recover_on_startup,
 )
@@ -56,29 +57,33 @@ class TestBudget:
         from pet.playtogether.minecraft.core import MinecraftAdapter
 
         adapter = MinecraftAdapter()
-        adapter.connect({"context_entries": 150, "context_tokens": 16384,
-                         "context_groups": 30}, None)
+        adapter.connect({"context_entries": 150, "context_tokens": 16384}, None)
         budget = playtogether_budget(adapter)
         assert budget.max_entries == 150
         assert budget.max_tokens == 16384
-        assert budget.max_groups == 30
 
-    def test_max_groups_not_derived(self):
+    def test_group_quota_derived_from_entries(self):
         from pet.playtogether.minecraft.core import MinecraftAdapter
 
         adapter = MinecraftAdapter()
-        adapter.connect({"context_entries": 200, "context_tokens": 32768,
-                         "context_groups": 40}, None)
+        adapter.connect({"context_entries": 200, "context_tokens": 32768}, None)
         budget = playtogether_budget(adapter)
-        assert budget.max_groups != int(budget.max_entries * 0.4)
-        assert budget.max_groups == 40
+        assert budget.max_groups == -1
+        assert budget.max_summaries == -1
+
+    def test_groups_expire_after_half_life(self):
+        from pet.playtogether.minecraft.core import MinecraftAdapter
+
+        adapter = MinecraftAdapter()
+        adapter.connect({"context_entries": 200, "context_tokens": 32768}, None)
+        budget = playtogether_budget(adapter, now=100000.0)
+        assert budget.evict_before_ts == 100000.0 - config.CONTEXT_HALF_LIFE_S
 
     def test_entries_capped_at_configured_limit(self, tmp_path):
         from pet.playtogether.minecraft.core import MinecraftAdapter
 
         adapter = MinecraftAdapter()
-        adapter.connect({"context_entries": 200, "context_tokens": 32768,
-                         "context_groups": 40}, None)
+        adapter.connect({"context_entries": 200, "context_tokens": 32768}, None)
         budget = playtogether_budget(adapter)
         s = store(tmp_path)
         enter_session(s)

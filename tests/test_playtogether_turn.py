@@ -201,17 +201,16 @@ class TestMessages:
 class TestBudget:
     def test_playtogether_budget_reads_adapter_quota(self):
         adapter = MinecraftAdapter()
-        adapter.connect({"context_entries": 150, "context_tokens": 16384,
-                         "context_groups": 30}, None)
+        adapter.connect({"context_entries": 150, "context_tokens": 16384}, None)
         budget = playtogether_budget(adapter)
         assert budget.max_entries == 150
         assert budget.max_tokens == 16384
-        assert budget.max_groups == 30
+        assert budget.max_groups == -1
+        assert budget.max_summaries == -1
 
     def test_entries_capped_at_configured_limit(self, tmp_path):
         adapter = MinecraftAdapter()
-        adapter.connect({"context_entries": 20, "context_tokens": 32768,
-                         "context_groups": 40}, None)
+        adapter.connect({"context_entries": 20, "context_tokens": 32768}, None)
         store = EventStore(str(tmp_path / "pet.db"))
         session_id = store.current_session_id()
         for index in range(60):
