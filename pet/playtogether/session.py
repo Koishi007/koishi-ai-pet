@@ -4,11 +4,10 @@ import inspect
 import logging
 import threading
 import time
-from enum import Enum
 
 from pet.playtogether.input_queue import InputQueue
 from pet.playtogether.activity import (
-    KIND_CONNECT, KIND_ERROR, KIND_EVENT, KIND_MODEL, ActivityLog)
+    KIND_CONNECT, KIND_EVENT, KIND_MODEL, ActivityLog)
 from pet.playtogether.playtogether_output import PlaytogetherSessionOutput
 from pet.playtogether.input_types import (
     PRIORITY_EVENT, PRIORITY_SELF, interrupt_types, lookup)
@@ -30,21 +29,8 @@ def _accepts_token(turn) -> bool:
     return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
-# 停牌档的中文说法，面板直接显示
-_HOLD_TEXT = {
-    "dead": "人没了，等重生",
-    "disconnected": "断线重连中",
-    "blocked": "端点不可用，等恢复",
-}
-
 # 活动流水里单条正文的字符上限
 _ACTIVITY_CLIP = 120
-
-
-def _hold_text(hold, reason: str) -> str:
-    """停牌档 + 原因，拼成一句能读的话。"""
-    label = _HOLD_TEXT.get(getattr(hold, "value", ""), getattr(hold, "value", ""))
-    return f"{label}（{reason}）" if reason else label
 
 
 def _clip(text: str, limit: int = _ACTIVITY_CLIP) -> str:
@@ -53,24 +39,17 @@ def _clip(text: str, limit: int = _ACTIVITY_CLIP) -> str:
     return body if len(body) <= limit else body[: limit - 1] + "…"
 
 
-class Hold(Enum):
-    """停牌原因；`None` 即没有停牌。"""
-    DEAD = "dead"                     # 桥报告角色死亡，等重生
-    DISCONNECTED = "disconnected"     # 桥断线且仍在重连
-    BLOCKED = "blocked"               # 模型端点不可用
+# 挂起只有能动与不能动：谁报的就给一句话，会话不解释这句话
+_MODEL_HOLD = "端点不可用，等恢复"
 
-
-# 身体不在时，别的停牌无意义
-_MOBILITY = (Hold.DEAD, Hold.DISCONNECTED)
-
-# 用户说话与急件能解除的停牌
-_USER_RELEASABLE = (Hold.BLOCKED,)
-
-# 桥上报即收场的事件：控制面消失或重连用尽
+# 收场事件来自桥自己的控制面，不是游戏包上报的状态
 _BRIDGE_FATAL = ("bridge_give_up", "bridge_gone")
 
-# 可解除的停牌每隔几个推进周期重试一次，端点恢复后会话自己接上
+# 端点挂起每隔几个推进周期放行一次，端点恢复后会话自己接上
 _PROBE_TICKS = 3
+
+# 挂起期间的推进秒数：什么时候能动没人通知，只能多问几次
+_HOLD_POLL_S = 2.0
 
 
 class PlaytogetherSession:
@@ -79,7 +58,8 @@ class PlaytogetherSession:
     def __init__(self, dispatch=None, schedule=None, inbox=None,
                  min_turn_gap_ms=None, now=None, speak=None, show_emotion=None,
                  finish=None, adapter=None, turn=None, record_turn=None,
-                 record_entry=None, record_completion=None, run_in_background=None):
+                 record_entry=None, record_completion=None, run_in_background=None,
+                 busy=None):
         self._dispatch = dispatch or (lambda fn: fn())
         self._schedule = schedule or (lambda delay, fn: None)
         self._run_in_background = run_in_background
@@ -92,6 +72,7 @@ class PlaytogetherSession:
         self._record_turn = record_turn or (lambda output: None)
         self._record_entry = record_entry or (lambda type_id, text: None)
         self._record_completion = record_completion or (lambda call_id, text, ok=True: None)
+        self._on_busy = busy or (lambda busy: None)
         self._memory_sink = None
         self.sync_ticker = lambda: None
         self._adapter = adapter
@@ -102,8 +83,8 @@ class PlaytogetherSession:
         self._min_turn_gap_ms = min_turn_gap_ms
 
         self._busy = False
-        self._hold: Hold | None = None
-        self._hold_reason = ""
+        self._game_hold = ""
+        self._model_hold = ""
         self._pumping = False
         self._again = False
         self._run_id = 0
@@ -134,13 +115,23 @@ class PlaytogetherSession:
         self._self_run = False
         self.activity = ActivityLog()
 
-    def note(self, kind: str, text: str) -> None:
-        """记一条给人看的活动流水；同时保持原始日志可查。"""
+    def note(self, kind: str, text: str, token: object | None = None) -> None:
+        """记一条活动流水；"""
+        self._dispatch(lambda: self._note_now(kind, text, token))
+
+    def _note_now(self, kind: str, text: str, token: object | None) -> None:
+        if token is not None and not self.token_current(token):
+            return
         self.activity.add(kind, text)
 
+    def clear_activity(self) -> None:
+        """清空活动流水；开始新会话时调用，不留上一局的记录。"""
+        self._dispatch(self.activity.clear)
+
     @property
-    def hold(self) -> Hold | None:
-        return self._hold
+    def hold(self) -> str:
+        """动不了的原因；空串即能动。游戏那边的说法优先。"""
+        return self._game_hold or self._model_hold
 
     @property
     def busy(self) -> bool:
@@ -158,8 +149,8 @@ class PlaytogetherSession:
     def start(self) -> None:
         """建立会话：此后队列可推进。"""
         self._active = True
-        self._hold = None
-        self._hold_reason = ""
+        self._game_hold = ""
+        self._model_hold = ""
         self._probe_ticks = 0
         self._urgent_at.clear()
         self._urgent_pending = False
@@ -195,7 +186,7 @@ class PlaytogetherSession:
 
     def bind(self, speak=None, show_emotion=None, finish=None, turn=None,
              record_turn=None, record_entry=None, record_completion=None, adapter=None,
-             run_in_background=None, memory_sink=None) -> None:
+             run_in_background=None, memory_sink=None, busy=None) -> None:
         """注入外部依赖；未传的项保持原值。装配入口调用一次。"""
         if adapter is not None:
             self.use_adapter(adapter)
@@ -219,6 +210,18 @@ class PlaytogetherSession:
             self._run_in_background = run_in_background
         if memory_sink is not None:
             self._memory_sink = memory_sink
+        if busy is not None:
+            self._on_busy = busy
+
+    def _set_busy(self, busy: bool) -> None:
+        """切换在途调用状态；只有变化才告知宿主，宿主失败不影响推进。"""
+        if self._busy == busy:
+            return
+        self._busy = busy
+        try:
+            self._on_busy(busy)
+        except Exception as e:
+            logger.warning(f"[PlaytogetherSession] busy hook failed: {e}")
 
     def use_adapter(self, adapter) -> None:
         """换成该游戏的适配器；配额与节奏随之重取。"""
@@ -226,20 +229,32 @@ class PlaytogetherSession:
         self._min_turn_gap_ms = adapter.min_turn_gap_ms()
         self._inbox = InputQueue(cap=adapter.inbox_cap())
 
-    def set_hold(self, hold: Hold | None, reason: str = "") -> None:
-        """置停牌；`DEAD` 与 `DISCONNECTED` 不会被可解除档覆盖。"""
-        if hold is not None and self._hold in _MOBILITY and hold not in _MOBILITY:
+    def set_game_hold(self, reason: str) -> None:
+        """记下适配器的判断：它说动不了就挂起，空串即解除。"""
+        before = self.hold
+        self._game_hold = reason or ""
+        self._refresh_hold(before)
+
+    def set_model_hold(self, down: bool) -> None:
+        """端点不通就挂起；用户说话与定期放行能解除。"""
+        before = self.hold
+        self._model_hold = _MODEL_HOLD if down else ""
+        self._refresh_hold(before)
+
+    def _refresh_hold(self, before: str) -> None:
+        """挂起说法一变就落一行；置挂起顺手作废在途的那一轮。"""
+        after = self.hold
+        if after == before:
             return
-        previous, self._hold = self._hold, hold
-        self._hold_reason = reason if hold is not None else ""
-        if hold is not None:
-            logger.debug(f"[PlaytogetherSession] hold={hold.value} {reason}")
-            if hold is not previous:
-                self.note(KIND_CONNECT, f"暂停行动：{_hold_text(hold, reason)}")
-            self._busy = False
-            self._clear_call()
-        elif previous is not None:
+        if not after:
+            self._interrupt_blocked = False
+            logger.debug("[PlaytogetherSession] hold cleared")
             self.note(KIND_CONNECT, "恢复行动")
+            return
+        logger.debug(f"[PlaytogetherSession] hold={after}")
+        self.note(KIND_CONNECT, f"暂停行动：{after}")
+        self._set_busy(False)
+        self._clear_call()
 
     def push(self, type: str, text: str, urgent: bool = False,
              tool_call_id: str = "", ok: bool = True):
@@ -256,8 +271,8 @@ class PlaytogetherSession:
             self._drive_level = 0
             self._last_drive_at = self._now()
             self._inbox.clear_types("self_start")
-        if entry.urgent and self._hold in _USER_RELEASABLE:
-            self.set_hold(None)
+        if entry.urgent and self._model_hold:
+            self.set_model_hold(False)
         return entry
 
     def _persist(self, entry, tool_call_id: str = "", ok: bool = True) -> None:
@@ -296,7 +311,7 @@ class PlaytogetherSession:
             return True
         if self._busy:
             return False
-        if self._hold is None and self._can_start_run():
+        if not self.hold and self._can_start_run():
             self._start_run()
             return True
         return False
@@ -377,7 +392,7 @@ class PlaytogetherSession:
     def _start_run(self) -> None:
         """开一轮：记下时间供间隔闭环，主线程取件后再把计算交出去。"""
         self._last_turn_at = self._now()
-        self._busy = True
+        self._set_busy(True)
         self._retried = False
         self._run_id = self._next_run_id
         self._next_run_id += 1
@@ -455,7 +470,7 @@ class PlaytogetherSession:
         if not self._busy:
             return False
         self._run_token = None
-        self._busy = False
+        self._set_busy(False)
         self._clear_call()
         self._cancel_bridge_script()
         logger.debug(f"[PlaytogetherSession] run {self._run_id} aborted {reason}")
@@ -481,7 +496,7 @@ class PlaytogetherSession:
             return
         self.apply_output(output)
         self._record(output)
-        self._busy = False
+        self._set_busy(False)
         self._clear_call()
         # 期间到达的急件要当场接上，不必等下一次定时推进
         if self._inbox.wants_answer():
@@ -515,8 +530,8 @@ class PlaytogetherSession:
             self.note(KIND_MODEL, "调用失败，重试一次")
             self._launch(run_id)
             return
-        self._busy = False
-        self.set_hold(Hold.BLOCKED, "模型端点不可用")
+        self._set_busy(False)
+        self.set_model_hold(True)
 
     def _run_controls(self) -> bool:
         """执行墙上的控制条目；没有执行任何一条返回 False。"""
@@ -579,9 +594,9 @@ class PlaytogetherSession:
         # 先作废在途轮次：工作线程在下次轮次边界退出，桥上脚本一并取消
         self._run_token = None
         self._cancel_bridge_script()
-        self._busy = False
-        self._hold = None
-        self._hold_reason = ""
+        self._set_busy(False)
+        self._game_hold = ""
+        self._model_hold = ""
         self._active = False
         self._gap_pending = False
         self._probe_ticks = 0
@@ -631,23 +646,12 @@ class PlaytogetherSession:
     def _accept_bridge_event(self, name: str, payload: dict) -> None:
         if not self._active:
             return
+        # ready 与收场事件是桥自己的控制面，其余事件的含义交给适配器判断
         if name == "ready":
-            return
-        if name == "disconnected":
-            self.set_hold(Hold.DISCONNECTED, "断线重连中")
-            return
-        if name == "spawn":
-            self._interrupt_blocked = False
-            if self._hold is Hold.DISCONNECTED:
-                self.set_hold(None)
             return
         if name in _BRIDGE_FATAL:
             self.end(reason=name)
             return
-        if name == "death":
-            self.set_hold(Hold.DEAD, "角色死亡")
-        elif name == "respawn" and self._hold is Hold.DEAD:
-            self.set_hold(None)
         if self._adapter is not None:
             kind = self._adapter.hear_filter(name, payload)
             if kind is None:
@@ -686,22 +690,22 @@ class PlaytogetherSession:
         threading.Thread(target=work, daemon=True).start()
 
     def _probe_hold(self) -> None:
-        """可解除的停牌定期放行一次：端点恢复后不靠用户说话也能继续。"""
-        if self._hold not in _USER_RELEASABLE:
+        """端点挂起定期放行一次：端点恢复后不靠用户说话也能继续。"""
+        if not self._model_hold:
             self._probe_ticks = 0
             return
         self._probe_ticks += 1
         if self._probe_ticks < _PROBE_TICKS:
             return
         self._probe_ticks = 0
-        logger.debug(f"[PlaytogetherSession] hold={self._hold.value} probe")
-        self.set_hold(None)
+        logger.debug("[PlaytogetherSession] model hold probe")
+        self.set_model_hold(False)
 
     def tick(self) -> float:
         """定时推进一次，返回距下次推进的秒数；收场条件命中则先结束会话。"""
         if not self._active:
             return 0.0
-        if self._hold is not None:
+        if self._model_hold:
             self._probe_hold()
         if self._adapter is None:
             self.pump()
@@ -710,21 +714,28 @@ class PlaytogetherSession:
             rhythm = self._adapter.rhythm()
         except Exception as e:
             logger.warning(f"[PlaytogetherSession] rhythm failed: {e}")
-            rhythm = {}
-        reason = self._adapter.terminal(rhythm)
+            rhythm = None
+        look = rhythm or {}
+        # 能不能动手每轮重问一次：事件漏报或迟到，下一次推进就会纠正回来
+        self.set_game_hold(self._adapter.hold_note(rhythm))
+        reason = self._adapter.terminal(look)
         if reason:
             self.end(reason=reason)
             return 0.0
-        self._maybe_self_start(rhythm)
+        self._maybe_self_start(look)
         self.pump()
-        return self._adapter.next_delay(rhythm)
+        delay = self._adapter.next_delay(look)
+        if self._game_hold:
+            # 挂着的时候多问几次，别等满空闲间隔才知道能动
+            delay = min(delay, _HOLD_POLL_S)
+        return delay
 
     def _maybe_self_start(self, rhythm: dict) -> None:
         """到点自己找事做；事件高峰期间退避且不补跑，连续自驱让间隔翻倍。"""
         adapter = self._adapter
         if adapter is None:
             return
-        if self._hold is not None or self._busy:
+        if self.hold or self._busy:
             self._drive_deferred = self._busy
             return
         self._drive_deferred = False
@@ -776,8 +787,7 @@ class PlaytogetherSession:
         return {
             "active": self._active,
             "busy": self._busy,
-            "hold": self._hold.value if self._hold else "",
-            "hold_reason": self._hold_reason,
+            "hold": self.hold,
             "inbox": self._inbox.snapshot(),
             "drive": {
                 "level": self._drive_level,

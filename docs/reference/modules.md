@@ -88,7 +88,7 @@
 | `pet/game/tic_tac_toe.py` | 井字棋游戏 — 3x3 棋盘，开局随机决定先后手（X 先手）。 | `TicTacToeGame` |
 | `pet/game/twenty_questions.py` | 二十问游戏 — 用户心想一个东西，桌宠通过最多 20 个是/否问题猜出它。 | `TwentyQuestionsGame` |
 | `pet/playtogether/__init__.py` | 一起玩运行时；带 Qt 的 `qt_host` 与 `<game>/panel.py` 由 `pet/app.py` 按需导入。 | `get_playtogether_session()` `init_playtogether_session()` `get_playtogether_host()` `set_playtogether_host()` `reset_playtogether_session()` |
-| `pet/playtogether/activity.py` | 会话的活动记录：给人看的调试流水，不是原始日志。 | `ActivityLog` `format_rows()` |
+| `pet/playtogether/activity.py` | 会话的活动记录 | `ActivityLog` `format_rows()` |
 | `pet/playtogether/adapter.py` | 游戏适配契约：一款游戏的观察、节奏、收场与配额都在这里，通用运行时不认识具体游戏。 | `PlaytogetherAdapter` |
 | `pet/playtogether/bridge.py` | WS 控制桥客户端：子进程拉起、握手、能力发现与事件分发。 | `BridgeError` `tool_timeout_for()` `bridge_dir()` `reap_stale_bridges()` `parse_ready_line()` `PlaytogetherBridgeProcess` |
 | `pet/playtogether/bridge_install.py` | 桥依赖安装：后台跑 setup_game_bridge.py，把进度逐行交给界面。 | `setup_script()` `InstallProcess` |
@@ -107,7 +107,7 @@
 | `pet/playtogether/playtogether_output.py` | 游戏会话的输出规范：`PlaytogetherSessionOutput` 与行标签解析。字段集不含 `Action`/`Mood`/`Vitals`。 | `PlaytogetherSessionOutput` `parse()` |
 | `pet/playtogether/playtogether_prompts.py` | 游戏会话的系统提示：固定段、条件段与任务段分层组装，静态块逐轮不变。 | `section()` `block()` `system_hint()` `build_system_prompt()` |
 | `pet/playtogether/qt_host.py` | Qt 边界：定时器、线程派发与会话持有。`QTimer` 由 `pet/app.py` 注入，顶层不导入 Qt。 | `PlaytogetherSessionHost` |
-| `pet/playtogether/session.py` | 会话内核：单推进点 `pump()`。内核不含 Qt，也不做 I/O，线程约束由宿主保证。 | `Hold` `PlaytogetherSession` |
+| `pet/playtogether/session.py` | 会话内核：单推进点 `pump()`。内核不含 Qt，也不做 I/O，线程约束由宿主保证。 | `PlaytogetherSession` |
 | `pet/playtogether/session_window.py` | 会话窗口：进入与离开游戏会话、启动恢复、会话内滚动摘要与结束摘要写回。事件按 `session_id` 隔离，切会话即切窗口。 | `start_text()` `end_text()` `enter_session()` `leave_session()` `recover_on_startup()` `flatten_events()` |
 | `pet/playtogether/turn.py` | 单轮计算：拼上下文、带工具调模型、执行工具、解析输出。在工作线程执行，不修改会话状态。 | `PlaytogetherTurn` `describe_tool_call()` `_Recorder` `history_messages()` `playtogether_budget()` |
 | `pet/playtogether/wiring.py` | 装配：把会话内核接到桌宠的说话通道、事件日志与 LLM 网关；接线只在 `install()` 一处。 | `_StreamSink` `PlaytogetherWiring` `install()` |

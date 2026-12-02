@@ -68,6 +68,10 @@ class PlaytogetherAdapter:
             return {}
         return self.client.call("state", {}) or {}
 
+    def hold_note(self, rhythm: dict | None) -> str:
+        """现在能不能动手：返回一句话即挂起，返回空串表示能动；None 表示这一轮没读到状态。"""
+        return ""
+
     def next_delay(self, rhythm: dict) -> float:
         """距下次推进的秒数。"""
         return float(self.option("idle_s", 20.0))

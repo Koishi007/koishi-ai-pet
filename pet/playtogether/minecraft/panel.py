@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLin
 
 from pet import theme
 from pet.config import config
-from pet.playtogether import get_playtogether_session
 from pet.playtogether.activity import ACTIVITY_LIMIT, format_rows
 from pet.playtogether.launcher import start_playtogether, stop_playtogether
 from pet.playtogether.minecraft import login, style
@@ -64,8 +63,10 @@ class MinecraftPanel(QWidget):
     WIDTH = 806
     REFRESH_MS = 1000
 
-    def __init__(self, parent=None):
+    def __init__(self, session, parent=None):
+        """`session` 是运行中的会话单例：状态从这里读，流水往这里写。"""
         super().__init__(parent)
+        self._session = session
         self._connection_inputs: dict = {}
         self._game_config = load_game_config()
         self._starting = False
@@ -191,22 +192,22 @@ class MinecraftPanel(QWidget):
         row.addWidget(clear_btn)
         layout.addLayout(row)
 
-        self._activity_count = 0
+        self._activity_version = 0
         return box
 
     def _clear_activity(self) -> None:
         """清空显示并同步清缓冲，避免下一轮又刷回来。"""
+        self._session.clear_activity()
         self._activity_view.clear()
-        get_playtogether_session().activity.clear()
-        self._activity_count = 0
+        self._activity_version = self._session.activity.version
 
     def _refresh_activity(self) -> None:
-        """有新条目才重绘；整段重画比逐行追加简单，条数有上限。"""
-        activity = get_playtogether_session().activity
-        rows = activity.rows()
-        if len(rows) == self._activity_count:
+        """缓冲版本号变了才重绘；整段重画比逐行追加简单，条数有上限。"""
+        activity = self._session.activity
+        if activity.version == self._activity_version:
             return
-        self._activity_count = len(rows)
+        self._activity_version = activity.version
+        rows = activity.rows()
         bar = self._activity_view.verticalScrollBar()
         at_bottom = bar.value() >= bar.maximum() - 4
         self._activity_view.setPlainText("\n".join(format_rows(rows)))
@@ -635,7 +636,7 @@ class MinecraftPanel(QWidget):
     def refresh(self) -> None:
         """刷新状态区、活动记录，并切换设置区的可用性。"""
         self._refresh_activity()
-        snapshot = get_playtogether_session().snapshot()
+        snapshot = self._session.snapshot()
         running = bool(snapshot.get("active"))
         for widget in self._settings_widgets():
             widget.setEnabled(not running)
@@ -646,5 +647,5 @@ class MinecraftPanel(QWidget):
         if not running:
             self._status_chip.setText("连接中" if busy else "未开始")
             return
-        hold = snapshot.get("hold_reason") or snapshot.get("hold") or ""
+        hold = snapshot.get("hold") or ""
         self._status_chip.setText(f"进行中{'·' + hold if hold else ''}")

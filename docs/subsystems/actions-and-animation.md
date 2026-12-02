@@ -104,6 +104,9 @@
     `sleep` → `zzz`、`bathing` → `bubbles`、`dejected` → `spiral`），间隔单位是 **fast tick**（默认 1 秒）；
   - **状态驱动**：理智 < `SANITY_CRITICAL_THRESHOLD` 时每 2 个 fast tick 发 `dark_hearts`，并切 `grim` 动画；
   - **事件驱动**：好感提升 → `hearts`；落地 → `dust`；钓鱼命中 → `fish`（由产出结算给出）。
+- **加载点点**：`ParticleWidget.start_loading` / `stop_loading` 由 `app.py` 接 `agent.llm_loading`，
+  翻转点是 `PetAgent.set_llm_loading`：桌面在 `_async_brain` 派发时置真、结果或错误落地时置假；
+  一起玩会话在开轮与结算/中断时由 `wiring._report_busy` 经宿主 `dispatch` 回主线程翻转。
 - 调试面板：「粒子特效测试」按钮由 `ParticleWidget.effect_names()` 自动生成（新增特效无需改面板）；
   「动画测试」列出 `available_actions()` 并可选 FPS 与循环。
 

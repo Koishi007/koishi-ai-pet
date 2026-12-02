@@ -23,6 +23,7 @@ from pet.action.registry import EDGE_ACTION_NAMES
 from pet.brain.prompts import (INTERACT_GRABBED, INTERACT_RELEASED,
                                INTERACT_WINDOW_DISAPPEARED, interact_file_reject_prompt)
 from pet.tools.registry import TOOL_REGISTRY
+from pet.playtogether import get_playtogether_session
 from pet.playtogether.playtogether_catalog import find_playtogether, registered_playtogethers
 from pet.playtogether.launcher import can_auto_install, check_dependencies, missing_report
 from pet.playtogether.bridge_install import InstallProcess
@@ -928,7 +929,7 @@ class PetWindow(TransparentWindow):
         if panel is None:
             if entry.panel_factory is None:
                 return
-            panel = entry.panel_factory()
+            panel = entry.panel_factory(get_playtogether_session())
             self._playtogether_panels[playtogether_id] = panel
         panel.show()
         panel.activateWindow()

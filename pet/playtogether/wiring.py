@@ -47,6 +47,7 @@ class PlaytogetherWiring:
         self._playtogether_session_id = ""
         self._finisher = None
         self._adapter = None
+        self._to_main = None
 
     def use_adapter(self, adapter) -> None:
         """会话开始前确定当前游戏的适配器；会话与单轮计算都经它取游戏语义。"""
@@ -57,6 +58,7 @@ class PlaytogetherWiring:
         load_playtogethers()
         # 宿主自己造的会话必须登记为单例，`get_playtogether_session()` 取到的才是接好依赖的这个
         init_playtogether_session(host.session)
+        self._to_main = host.dispatch
         host.session.bind(
             speak=self._speak,
             show_emotion=self._show_emotion,
@@ -66,10 +68,16 @@ class PlaytogetherWiring:
             record_entry=self._record_entry,
             record_completion=TOOL_CTX.complete_async,
             run_in_background=self._run_in_background,
+            busy=self._report_busy,
             memory_sink=lambda line: self._run_in_background(
                 lambda: self._save_memory(line)),
         )
         set_playtogether_host(host)
+
+    def _report_busy(self, busy: bool) -> None:
+        """会话在途状态交给桌宠的加载粒子；发信号要在主线程，`pump` 可能来自工具线程。"""
+        dispatch = self._to_main or (lambda fn: fn())
+        dispatch(lambda: self._agent.set_llm_loading(busy))
 
     def begin(self) -> dict:
         """起会话前切到游戏会话窗口，并记下摘要起点。"""
@@ -82,6 +90,7 @@ class PlaytogetherWiring:
                     "data": {"code": "already_active"}}
         self._playtogether_session_id = enter_session(store, self._label())
         playtogether_session_id = self._playtogether_session_id
+        self._clear_activity()
         self._note(KIND_CONNECT, f"开始会话，游戏是{self._label() or '未知游戏'}")
         return {"headline": "", "data": {"session_id": playtogether_session_id}}
 
@@ -90,6 +99,12 @@ class PlaytogetherWiring:
         host = get_playtogether_host()
         if host is not None:
             host.session.note(kind, text)
+
+    def _clear_activity(self) -> None:
+        """清掉上一局的流水；缓冲归内核持有，面板按版本号跟上。"""
+        host = get_playtogether_host()
+        if host is not None:
+            host.session.clear_activity()
 
     def _label(self) -> str:
         """当前游戏名，写进会话起止的通知正文。"""
@@ -109,9 +124,16 @@ class PlaytogetherWiring:
         self._finisher.mark_started(self._playtogether_session_id)
 
     def finish_now(self, reason: str) -> None:
-        """启动失败：切回桌面会话，不写摘要。"""
+        """启动失败收场：记一行结束，切回桌面会话，不写摘要。"""
         self._finisher = None
+        started = bool(self._playtogether_session_id)
         self._playtogether_session_id = ""
+        if started:
+            self._note(KIND_CONNECT, "结束会话（启动失败）")
+        self._leave_desktop(reason)
+
+    def _leave_desktop(self, reason: str) -> None:
+        """切回桌面会话窗口；失败只记录，不阻断收场。"""
         store = self._agent.behavior.events
         if store is None or not store.available:
             return
@@ -142,11 +164,11 @@ class PlaytogetherWiring:
             note=self._note_activity,
         )
 
-    def _note_activity(self, text: str) -> None:
-        """把一次工具执行记进面板的活动流水；工具在线程里跑，写侧加锁。"""
+    def _note_activity(self, text: str, token: object | None = None) -> None:
+        """把一次工具执行记进面板的活动流水；写入经会话落回主线程，令牌失效的行不落笔。"""
         host = get_playtogether_host()
         if host is not None:
-            host.session.note(KIND_TOOL, text)
+            host.session.note(KIND_TOOL, text, token)
 
     def _narrate(self, output) -> None:
         """工具轮次的中间台词，经会话回主线程播报。"""

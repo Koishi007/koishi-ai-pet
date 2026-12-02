@@ -172,10 +172,9 @@ def pump(self):
 def _step(self) -> bool:
     if self._run is not None:
         return False                     # run 的边界自己取队列
-    hold = self._hold()
-    if hold in (Hold.DEAD, Hold.DISCONNECTED):
-        return False
-    if hold is None and self._inbox.urgent_pending():
+    if self.hold:
+        return False                     # 挂起是一句话，见 §5.3
+    if self._inbox.urgent_pending():
         if not self._turn_gap_elapsed():
             return False                 # 间隔未到，见下
         self._start_run()
@@ -403,18 +402,14 @@ class Run:
 
 ### 5.3 hold
 
-一个值，每个的原因与解除条件写死在表里：
+落地后收敛成一句话：`hold` 为空即能动，非空就是动不了的原因，内核不认识游戏事件的名字。
 
-| Hold | 进入 | 解除 |
+| 谁报 | 进入 | 解除 |
 |---|---|---|
-| `DEAD` | 桥报告角色死亡 | 重生事件 |
-| `DISCONNECTED` | 桥断线，正在重连 | 重连成功 |
-| `BLOCKED` | 模型端点不可用 | 端点恢复或用户说话 |
-| `FAILED` | 调用失败且不再重试 | 用户说话，或来了急件 |
+| 适配器 `hold_note()` | 每轮推进按 `rhythm()` 的读数判 | 下一轮读数允许行动 |
+| 会话自己 | 模型端点连续失败 | 用户说话，或每 3 个推进周期自动重试一次 |
 
-`DEAD` 与 `DISCONNECTED` 优先于其余：身体不在时，别的停牌无意义。
-
-`DISCONNECTED` 的进入条件是**断线且仍在重连**，不是重连失败。重连次数用尽才触发异常收场（§8.2）；若进入条件写成"重连失败"，这个 Hold 永远等不到解除状态，因为失败即销毁。
+设计稿里的 `DEAD`、`DISCONNECTED`、`FAILED` 三档取消：死亡与重生只是输入事件，进上下文交给模型；断线与没进世界由读数判，桥的控制面丢失仍走异常收场（§8.2）。挂起期间推进间隔压到 2 秒。
 
 没有"暂停"这一档：会话只有运行与结束两种状态，结束即销毁。中途想停就结束，下次重新发起。
 
@@ -920,7 +915,7 @@ class PlaytogetherAdapter:
 | 位置 | 内容 |
 |---|---|
 | `<game>/__init__.py` | `register()`：`start` / `stop` 命令方法、`:<game>` 终端命令 |
-| `<game>/core.py` | 适配器：`observe` / `scene_text` / `feeling_text` / `rhythm` / `next_delay` / `terminal`、`prompt_guide`、自驱四项与心愿两项（§8.4、§8.5）与配额取值 |
+| `<game>/core.py` | 适配器：`observe` / `scene_text` / `feeling_text` / `rhythm` / `hold_note` / `next_delay` / `terminal`、`prompt_guide`、自驱四项与心愿两项（§8.4、§8.5）与配额取值 |
 | `<game>/prompt_guide.py` | 该游戏的提示文本：规则段、脚本编写规范与示例、op 清单渲染、各输入类型的分块标题和应对方向、心愿文案 |
 | `<game>/panel.py` | 该游戏的设置与操作面板 |
 | `<game>/config.example.json` | 该游戏的私有配置模板 |
@@ -966,7 +961,7 @@ def next_delay(self, rhythm: dict) -> float:
 
 | 闸 | 条件 | 行为 |
 |---|---|---|
-| 退避 | 停牌，或正在跑一轮 | 不开；这次到点只记 `drive_deferred`，事件轮结束后不补跑 |
+| 退避 | 挂起，或正在跑一轮 | 不开；这次到点只记 `drive_deferred`，事件轮结束后不补跑 |
 | 让位 | 队列里有事件急件 | 不开，也不把自驱排进队列；高峰过去不该补跑一串自驱 |
 | 到点 | 距上次活动满 `self_start_interval`，且 `self_start_ready` 为真 | 推一条 `self_start` 开轮 |
 

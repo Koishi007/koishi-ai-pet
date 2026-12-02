@@ -174,7 +174,7 @@ class PlaytogetherTurn:
                 return parse(content)
             # 工具调用那一轮的正文先播出去：动作一旦下发就会在游戏里发生
             self._narrate(parse(content))
-            messages = self._with_tool_round(messages, content, calls, budget)
+            messages = self._with_tool_round(messages, content, calls, budget, token)
             budget.note_round()
             for call in calls:
                 note = repeat.observe(call.get("name", ""), call.get("arguments"))
@@ -204,7 +204,8 @@ class PlaytogetherTurn:
         except Exception as e:
             logger.warning(f"[PlaytogetherTurn] narrate failed: {e}")
 
-    def _with_tool_round(self, messages: list, content: str, calls: list, budget=None) -> list:
+    def _with_tool_round(self, messages: list, content: str, calls: list, budget=None,
+                         token: object | None = None) -> list:
         """执行一批工具，把调用与结果按协议追加成消息；超长结果按预算裁剪。"""
         assistant = {"role": "assistant", "tool_calls": [
             {"id": call["id"], "name": call["name"], "arguments": call["arguments"]}
@@ -216,18 +217,18 @@ class PlaytogetherTurn:
         batches = execute_tool_batch(calls, ToolExecutor(), recorder,
                                      speak_aside=self._speak_aside)
         for call, batch in zip(calls, batches):
-            self._note_tool(call, batch)
+            self._note_tool(call, batch, token)
             text = budget.prune_tool_text(batch.text) if budget is not None else batch.text
             out.append({"role": "tool", "tool_call_id": call["id"], "content": text})
         return out
 
-    def _note_tool(self, call: dict, batch) -> None:
-        """把这次工具调用翻成一行给人看的记录。"""
+    def _note_tool(self, call: dict, batch, token: object | None = None) -> None:
+        """把这次工具调用翻成一行记录；令牌随记录交下去，落笔时才判这一轮是否还作数。"""
         hook = self._note_hook
         if hook is None:
             return
         try:
-            hook(describe_tool_call(call, batch))
+            hook(describe_tool_call(call, batch), token)
         except Exception as e:
             logger.warning(f"[PlaytogetherTurn] note tool failed: {e}")
 

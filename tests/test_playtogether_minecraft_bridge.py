@@ -154,7 +154,7 @@ class TestTaskQueue:
 @needs_node
 class TestReconnectPolicy:
     def test_unreachable_server_reports_error_then_disconnect(self):
-        """连不上时先报错再报断开，让会话能据此进 DISCONNECTED 停牌。"""
+        """连不上时先报错再报断开，让会话能据此进 DISCONNECTED 挂起。"""
         out = run_node("""
             const m = require('./src/games/minecraft');
             const events = [];

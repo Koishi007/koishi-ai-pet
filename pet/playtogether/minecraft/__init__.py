@@ -78,11 +78,11 @@ def register(registry=None) -> None:
     _register_tool(registry)
 
 
-def _make_panel():
-    """面板延迟创建：本模块零 Qt，面板在用到时才导入。"""
+def _make_panel(session):
+    """面板延迟创建：本模块零 Qt，面板在用到时才导入；会话由创建处注入。"""
     from pet.playtogether.minecraft.panel import MinecraftPanel
 
-    return MinecraftPanel()
+    return MinecraftPanel(session)
 
 
 def _register_types() -> None:

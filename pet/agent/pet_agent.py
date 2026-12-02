@@ -645,7 +645,7 @@ class PetAgent(QObject):
         ts = datetime.now().strftime("%H:%M:%S")
         self._cancel_running_thread(ts)
         self.state_machine.force(PetState.IDLE)
-        self._set_llm_loading(False)
+        self.set_llm_loading(False)
         self.behavior.reset_active_tool_groups()
         self.notify_requested.emit("状态恢复", "LLM调用疑似挂死，已强制恢复", 5000)
 
@@ -669,7 +669,7 @@ class PetAgent(QObject):
         self._thread = None
         self._worker = None
         self.state_machine.force(PetState.IDLE)
-        self._set_llm_loading(False)
+        self.set_llm_loading(False)
         self.behavior.reset_active_tool_groups()
         logger.info(f"[{ts}] [PetAgent] current call interrupted by {reason}")
         return True
@@ -796,7 +796,7 @@ class PetAgent(QObject):
         self.reject_pending_confirms("superseded")
         token = object()
         self._call_token = token  # 令牌在派发时固定，管线与回调都以它判定是否仍属当前调用
-        self._set_llm_loading(True)  # 开始 LLM 加载粒子
+        self.set_llm_loading(True)  # 开始 LLM 加载粒子
         self._worker = BrainWorker(fn, token, *args)
         self._worker.call_token = token
         self._worker.result_handler = on_result or self._on_brain_result
@@ -828,19 +828,19 @@ class PetAgent(QObject):
         if self.is_current_call(worker.call_token):
             worker.error_handler(msg)
 
-    def _set_llm_loading(self, loading: bool):
-        """更新 LLM 交互状态，同时广播给 UI。"""
+    def set_llm_loading(self, loading: bool):
+        """更新 LLM 交互状态，同时广播给 UI。一起玩会话的在途调用也走这里。"""
         self._llm_loading = loading
         self.llm_loading.emit(loading)
 
     @property
     def is_llm_loading(self) -> bool:
-        """LLM 交互（脑线程）是否进行中。"""
+        """脑线程与一起玩会话的 LLM 调用是否进行中。"""
         return self._llm_loading
 
     def _stop_loading(self):
         """停止 LLM 加载粒子（流式开始或调用结束时调用）。"""
-        self._set_llm_loading(False)
+        self.set_llm_loading(False)
 
     def _cleanup_thread(self):
         sender = self.sender()

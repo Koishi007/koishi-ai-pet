@@ -451,6 +451,9 @@ class MinecraftAdapter(PlaytogetherAdapter):
 
     def hear_filter(self, kind: str, payload: dict) -> str | None:
         """发言、靠近与受伤的去留：名单为空时全放行，非空时只认主人。"""
+        if kind in ("spawn", "disconnected"):
+            # 进出世界与掉线是状态上报，能不能动由 hold_note 读状态判
+            return None
         if kind not in ("chat", "whisper", "player_near", "owner_hurt"):
             return kind
         owners = self.option("owner_names", []) or []
@@ -463,6 +466,17 @@ class MinecraftAdapter(PlaytogetherAdapter):
                 return kind
             return "chat overheard"
         return kind if speaker in names else None
+
+    def hold_note(self, rhythm: dict | None) -> str:
+        """按上报状态说现在为什么动不了；空串即能动。"""
+        if rhythm is None:
+            return "读不到游戏状态，等重连"
+        if not rhythm.get("position"):
+            return "还没进世界"
+        health = rhythm.get("health")
+        if health is not None and health <= 0:
+            return "倒地不起，等重生"
+        return ""
 
     def terminal(self, rhythm: dict) -> str | None:
         """返回非空即收场，字符串是原因。"""

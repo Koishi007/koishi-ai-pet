@@ -1,11 +1,11 @@
-"""会话内核：急件开轮、急件重入间隔、间隔闭环、停牌无输出、回调按 id 丢弃。"""
+"""会话内核：急件开轮、急件重入间隔、间隔闭环、挂起无输出、回调按 id 丢弃。"""
 
 import logging
 
 import pytest
 
 from pet.playtogether.playtogether_output import PlaytogetherSessionOutput
-from pet.playtogether.session import PlaytogetherSession, Hold
+from pet.playtogether.session import PlaytogetherSession
 from pet.playtogether.input_types import Delivery, register
 
 
@@ -30,6 +30,35 @@ class FakeAdapter:
 
     def urgent_gap_ms(self, type_id):
         return self.gaps.get(type_id, 0)
+
+
+class StateAdapter:
+    """够 tick 用的最小适配器：读数与挂起说法都由测试给。"""
+
+    def __init__(self, rhythm: dict, note: str = ""):
+        self.rhythm_value = rhythm
+        self.note = note
+
+    def inbox_cap(self):
+        return 200
+
+    def urgent_gap_ms(self, type_id):
+        return 0
+
+    def rhythm(self):
+        return self.rhythm_value
+
+    def hold_note(self, rhythm):
+        return self.note
+
+    def terminal(self, rhythm):
+        return None
+
+    def next_delay(self, rhythm):
+        return 20.0
+
+    def self_start_interval(self, rhythm):
+        return 0.0
 
 
 class FakeClock:
@@ -203,45 +232,61 @@ class TestTurnGap:
 
 
 class TestHold:
-    def test_immobile_hold_blocks_run(self):
+    def test_game_hold_blocks_run(self):
         h = harness()
-        h.session.set_hold(Hold.DEAD, "角色死亡")
+        h.session.set_game_hold("倒地不起")
         h.session.push("query", "过来")
         h.session.pump()
         assert h.turns == []
 
-    def test_blocked_hold_released_by_urgent_entry(self):
+    def test_model_hold_released_by_urgent_entry(self):
         h = harness()
-        h.session.set_hold(Hold.BLOCKED, "模型端点不可用")
+        h.session.set_model_hold(True)
         h.session.push("query", "过来")
-        assert h.session.hold is None
+        assert not h.session.hold
         h.session.pump()
         assert len(h.turns) == 1
 
-    def test_blocked_hold_not_released_by_ambient(self):
+    def test_model_hold_not_released_by_ambient(self):
         h = harness()
-        h.session.set_hold(Hold.BLOCKED, "模型端点不可用")
+        h.session.set_model_hold(True)
         h.session.push("tick", "到点了")
-        assert h.session.hold is Hold.BLOCKED
+        assert h.session.hold
 
-    def test_mobility_hold_not_overridden_by_blocked(self):
+    def test_game_hold_not_released_by_urgent_entry(self):
         h = harness()
-        h.session.set_hold(Hold.DEAD, "角色死亡")
-        h.session.set_hold(Hold.BLOCKED, "模型端点不可用")
-        assert h.session.hold is Hold.DEAD
+        h.session.set_game_hold("倒地不起")
+        h.session.push("query", "过来")
+        assert h.session.hold == "倒地不起"
 
-    def test_blocked_hold_released_by_probe(self):
+    def test_game_hold_owns_the_sentence(self):
         h = harness()
-        h.session.set_hold(Hold.BLOCKED, "模型端点不可用")
+        h.session.set_game_hold("倒地不起")
+        h.session.set_model_hold(True)
+        assert h.session.hold == "倒地不起"
+
+    def test_model_hold_released_by_probe(self):
+        h = harness()
+        h.session.set_model_hold(True)
         for _ in range(2):
             h.session.tick()
-            assert h.session.hold is Hold.BLOCKED
+            assert h.session.hold
         h.session.tick()
-        assert h.session.hold is None
+        assert not h.session.hold
+
+    def test_game_hold_follows_observation(self):
+        adapter = StateAdapter({"position": [0, 64, 0]}, "倒地不起")
+        h = harness(adapter=adapter)
+        h.session.push("query", "过来")
+        h.session.tick()
+        assert h.turns == []
+        adapter.note = ""
+        h.session.tick()
+        assert len(h.turns) == 1
 
     def test_paused_pump_writes_no_log(self, caplog):
         h = harness()
-        h.session.set_hold(Hold.DEAD, "角色死亡")
+        h.session.set_game_hold("倒地不起")
         with caplog.at_level(logging.DEBUG):
             caplog.clear()
             for _ in range(5):
@@ -258,8 +303,8 @@ class TestPumpReentry:
             seen.append(h.session._pumping)
             h.session.pump()
 
-        h.session._dispatch = lambda fn: (reenter(), fn())
         h.session.push("query", "过来")
+        h.session._dispatch = lambda fn: (reenter(), fn())
         h.session.pump()
         assert seen and all(flag is True for flag in seen)
 
@@ -287,10 +332,10 @@ class TestFailureAndStaleCallbacks:
         h.session._run_episode = lambda entries, note: None
         h.session._finish_turn(run_id, None)
         assert h.session.busy is True
-        assert h.session.hold is None
+        assert not h.session.hold
         h.session._finish_turn(run_id, None)
         assert h.session.busy is False
-        assert h.session.hold is Hold.BLOCKED
+        assert h.session.hold
 
     def test_stale_run_id_is_dropped(self):
         h = harness()
@@ -304,7 +349,7 @@ class TestFailureAndStaleCallbacks:
     def test_failed_callback_for_stale_run_ignored(self):
         h = harness()
         h.session.on_call_failed(12345)
-        assert h.session.hold is None
+        assert not h.session.hold
         assert h.session.busy is False
 
 

@@ -74,7 +74,7 @@ class _AgentStub:
     def _retire(self, thread, worker):
         self.retired.append((thread, worker))
 
-    def _set_llm_loading(self, loading: bool):
+    def set_llm_loading(self, loading: bool):
         self.loading_calls.append(loading)
 
 

@@ -48,9 +48,7 @@ class TestApplyOutput:
         assert rec.said == []
 
     def test_speech_survives_hold(self):
-        from pet.playtogether.session import Hold
-
         session, rec = make()
-        session.set_hold(Hold.DEAD, "角色死亡")
+        session.set_game_hold("倒地不起")
         session.apply_output(parse("Summary: 复活中\nSpeech: 我死了\n"))
         assert rec.said == ["我死了"]

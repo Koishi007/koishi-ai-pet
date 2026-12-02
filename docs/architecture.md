@@ -209,7 +209,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 | 输入入队 | `input_queue.py` | 用户对话、游戏事件、桥推送进同一个队列；按第一条控制条目划「墙」 |
 | 开轮 | `input_queue.py` / `session.py` | 墙之前有急件即开轮；同类型急件的重入窗口由游戏适配器给 |
 | 推进 | `session.py` 的 `pump()` | 唯一推进点，只在 GUI 主线程；`run` 在跑时不重入，`run.id` 对不上的回调丢弃 |
-| 停牌 | `session.py` 的 `Hold` | `DEAD`、`DISCONNECTED` 优先；`BLOCKED`、`FAILED` 可被用户说话或急件解除 |
+| 挂起 | `session.py` 的 `hold` | 空串即能动；那句话由游戏适配器 `hold_note()` 按状态读数报，模型端点连续失败时由会话自己置 |
 | 输出 | `output.py` | 独立规范：`Summary` 必填，`Speech`/`Emotion`/`Goal` 可选，不定义 `Action`/`Mood`/`Vitals`/`Memory` |
 | 上下文 | `session_window.py` | 切 `session_id` 得独立窗口；结束时摘要写回桌面会话 |
 | 控制桥 | `bridge.py` + `game-bridge/` | 四类消息（`hello`/`call`/`reply`/`event`），`ready` 带 op 清单；桥内分协议层、运行时层与游戏子包，见 [游戏桥分层](specs/2026-11-29-game-bridge-layering-design.md) |
@@ -253,7 +253,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 | `pet/ui/` | 界面层：宠物窗口、各类气泡、表情、粒子、拖拽惯性钟摆、贴边几何、设置/调试/记忆面板、托盘、终端窗口与命令确认卡片 | `pet_window.py`、`particle.py`、`swing.py`、`edge_dock.py`、`settings_window.py`、`terminal_window.py`、`confirm_card.py` |
 | `pet/food/` | 觅食：需求驱动的地面食物生成与食用 | `food.py` |
 | `pet/game/` | 小游戏：猜数字、猜拳、井字棋、二十问、猜高低 | `gamebase.py` 与各游戏 |
-| `pet/playtogether/` | 一起玩：输入队列与投递档、急件判定、停牌与推进、会话窗口切换与摘要写回、单轮计算与工具轮次、自驱心愿表、WS 控制桥客户端与依赖安装通道；每款游戏一个子包，游戏语义（含系统提示块与登录前置检查）在子包里，业务零 Qt，Qt 只在 `qt_host.py` 与 `<game>/panel.py` | `session.py`、`input_queue.py`、`input_types.py`、`wishes.py`、`turn.py`、`bridge.py`、`bridge_install.py`、`qt_host.py`、`playtogether_catalog.py`、`launcher.py`、`minecraft/core.py`、`minecraft/prompt_guide.py`、`minecraft/panel.py` |
+| `pet/playtogether/` | 一起玩：输入队列与投递档、急件判定、挂起与推进、会话窗口切换与摘要写回、单轮计算与工具轮次、自驱心愿表、WS 控制桥客户端与依赖安装通道；每款游戏一个子包，游戏语义（含系统提示块与登录前置检查）在子包里，业务零 Qt，Qt 只在 `qt_host.py` 与 `<game>/panel.py` | `session.py`、`input_queue.py`、`input_types.py`、`wishes.py`、`turn.py`、`bridge.py`、`bridge_install.py`、`qt_host.py`、`playtogether_catalog.py`、`launcher.py`、`minecraft/core.py`、`minecraft/prompt_guide.py`、`minecraft/panel.py` |
 | `pet/voice/` | 语音输入：热键、麦克风采集、讯飞听写 | `voice_session.py` |
 | `assets/` | 素材：每个动作一个目录（`<name>.json` + 帧 webp） | `assets/actions/` |
 | `tests/` | pytest 用例（CI 在 ubuntu + windows 上跑） | 见 `CONTRIBUTING.md`；结构红线见 [test_architecture_contracts.py](../tests/test_architecture_contracts.py) |
