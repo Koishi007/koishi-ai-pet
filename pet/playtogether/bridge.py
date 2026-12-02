@@ -6,6 +6,7 @@ import logging
 import os
 import psutil
 import queue
+import re
 import secrets
 import subprocess
 import threading
@@ -30,6 +31,14 @@ CONNECT_TIMEOUT_S = 90.0
 
 # 启动失败时并入原因的 stderr 尾部行数
 _STDERR_TAIL_LINES = 5
+
+# 桥的 stderr 里算真错误的关键字；其余按流水记 debug
+_STDERR_ERROR = re.compile(r"\berror\b|\s失败\b|unhandled|rejection|TimeoutError", re.I)
+
+
+def _looks_like_error(text: str) -> bool:
+    """这一行 stderr 是否值得提到 warning。"""
+    return bool(_STDERR_ERROR.search(text))
 
 
 class BridgeError(Exception):
@@ -173,7 +182,11 @@ class PlaytogetherBridgeProcess:
                 text = line.strip()
                 if not text:
                     continue
-                logger.info(f"[PlaytogetherBridge] {text}")
+                # 桥的 stderr 是第三方库的流水，逐行进 debug；异常行才升到 warning
+                if _looks_like_error(text):
+                    logger.warning(f"[PlaytogetherBridge] {text}")
+                else:
+                    logger.debug(f"[PlaytogetherBridge] {text}")
                 self._stderr_tail.append(text)
                 if len(self._stderr_tail) > _STDERR_TAIL_LINES:
                     del self._stderr_tail[0]

@@ -124,3 +124,16 @@ QLabel#statusChip {{
     color: {theme.PRIMARY_DEEP};
 }}
 """
+
+# 右侧活动记录：等宽字体便于对齐时间戳，浅底与左列表单区分开
+ACTIVITY_QSS = f"""
+QPlainTextEdit#activityView {{
+    background: {theme.SURFACE};
+    border: {theme.BORDER}px solid {theme.INK_SOFT};
+    border-radius: {theme.RADIUS_SM}px;
+    color: {theme.INK};
+    font-family: "Consolas", "Courier New", monospace;
+    font-size: 11px;
+    padding: 4px;
+}}
+"""

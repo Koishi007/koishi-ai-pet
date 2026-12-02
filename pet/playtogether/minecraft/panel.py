@@ -8,15 +8,19 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QPushButton, QVBoxLayout, QWidget)
+                               QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
 from pet import theme
 from pet.config import config
 from pet.playtogether import get_playtogether_session
+from pet.playtogether.activity import ACTIVITY_LIMIT, format_rows
 from pet.playtogether.launcher import start_playtogether, stop_playtogether
 from pet.playtogether.minecraft import login, style
 
 logger = logging.getLogger(__name__)
+
+# 右列活动记录的宽度；面板总宽 = 左列 + 该宽度 + 间距与外边距
+ACTIVITY_WIDTH = 340
 
 PLAYTOGETHER_ID = "minecraft"
 
@@ -57,7 +61,7 @@ class MinecraftPanel(QWidget):
 
     playtogether_id = PLAYTOGETHER_ID
     TITLE = "Minecraft"
-    WIDTH = 330
+    WIDTH = 806
     REFRESH_MS = 1000
 
     def __init__(self, parent=None):
@@ -85,7 +89,6 @@ class MinecraftPanel(QWidget):
 
         self._build()
         self.setStyleSheet(style.BASE_QSS + style.FIELD_QSS + style.CHIP_QSS)
-
         self._timer = QTimer(self)
         self._timer.setInterval(self.REFRESH_MS)
         self._timer.timeout.connect(self.refresh)
@@ -109,13 +112,27 @@ class MinecraftPanel(QWidget):
         bg = QWidget()
         bg.setObjectName("playtogetherBg")
         bg.setStyleSheet(style.PANEL_QSS)
-        self._bg_layout = QVBoxLayout(bg)
-        self._bg_layout.setContentsMargins(14, 4, 14, 12)
-        self._bg_layout.setSpacing(8)
+        outer = QVBoxLayout(bg)
+        outer.setContentsMargins(14, 4, 14, 12)
+        outer.setSpacing(8)
         root.addWidget(bg)
 
-        self._bg_layout.addWidget(self._build_title_bar())
-        self._bg_layout.addLayout(self._build_rule())
+        outer.addWidget(self._build_title_bar())
+        outer.addLayout(self._build_rule())
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        row.addLayout(self._build_settings_column(), 0)
+        row.addWidget(self._build_activity_column(), 1)
+        outer.addLayout(row, 1)
+
+    def _build_settings_column(self) -> QVBoxLayout:
+        """左列：连接、运行参数、状态与起止按钮。"""
+        column = QVBoxLayout()
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(8)
+        self._bg_layout = column
 
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
@@ -123,17 +140,17 @@ class MinecraftPanel(QWidget):
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self._form = form
-        self._bg_layout.addLayout(form)
+        column.addLayout(form)
 
         self._add_section("连接")
         self._build_connection(form)
         self._add_section("运行参数")
         self._build_runtime(form)
 
-        self._bg_layout.addWidget(self._section("状态"))
-        self._bg_layout.addWidget(self._build_status())
-        self._bg_layout.addStretch(1)
-        self._bg_layout.addLayout(self._build_actions())
+        column.addWidget(self._section("状态"))
+        column.addWidget(self._build_status())
+        column.addStretch(1)
+        column.addLayout(self._build_actions())
 
         for field in self._settings_widgets():
             if isinstance(field, QCheckBox):
@@ -142,6 +159,59 @@ class MinecraftPanel(QWidget):
                 field.editingFinished.connect(self._autosave)
         self._connection_inputs["auth_account"].editingFinished.connect(
             self._refresh_login_state)
+        return column
+
+    def _build_activity_column(self) -> QWidget:
+        """右列：给人看的活动流水，不是原始日志。"""
+        box = QWidget()
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        layout.addWidget(self._section("运行记录"))
+
+        self._activity_view = QPlainTextEdit()
+        self._activity_view.setObjectName("activityView")
+        self._activity_view.setReadOnly(True)
+        self._activity_view.setMaximumBlockCount(ACTIVITY_LIMIT)
+        self._activity_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self._activity_view.setStyleSheet(style.ACTIVITY_QSS)
+        self._activity_view.setMinimumWidth(ACTIVITY_WIDTH)
+        layout.addWidget(self._activity_view, 1)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        hint = QLabel("最近的事件、脚本与模型动作")
+        hint.setObjectName("hint")
+        clear_btn = QPushButton("清空")
+        clear_btn.setStyleSheet(style.BUTTON_QSS)
+        clear_btn.clicked.connect(self._clear_activity)
+        row.addWidget(hint)
+        row.addStretch()
+        row.addWidget(clear_btn)
+        layout.addLayout(row)
+
+        self._activity_count = 0
+        return box
+
+    def _clear_activity(self) -> None:
+        """清空显示并同步清缓冲，避免下一轮又刷回来。"""
+        self._activity_view.clear()
+        get_playtogether_session().activity.clear()
+        self._activity_count = 0
+
+    def _refresh_activity(self) -> None:
+        """有新条目才重绘；整段重画比逐行追加简单，条数有上限。"""
+        activity = get_playtogether_session().activity
+        rows = activity.rows()
+        if len(rows) == self._activity_count:
+            return
+        self._activity_count = len(rows)
+        bar = self._activity_view.verticalScrollBar()
+        at_bottom = bar.value() >= bar.maximum() - 4
+        self._activity_view.setPlainText("\n".join(format_rows(rows)))
+        if at_bottom:
+            bar.setValue(bar.maximum())
 
     def _build_title_bar(self) -> QWidget:
         bar = QWidget()
@@ -259,7 +329,7 @@ class MinecraftPanel(QWidget):
         form.addRow("登录账号", account_box)
 
     def _build_runtime(self, form: QFormLayout) -> None:
-        self._entries = self._int_field(10, 2000, "context_entries", 200)
+        self._entries = self._int_field(10, 2000, "context_entries", 50)
         self._tokens = self._int_field(1024, 200000, "context_tokens", 32768)
         self._commands = QCheckBox("允许执行服务器指令")
         self._commands.setChecked(bool(self._game_config.get("allow_commands", False)))
@@ -286,15 +356,12 @@ class MinecraftPanel(QWidget):
         layout.setSpacing(4)
         self._status_chip = QLabel("未开始")
         self._status_chip.setObjectName("statusChip")
-        self._queue_label = QLabel("")
-        self._queue_label.setObjectName("hint")
         self._message = QLabel("")
         self._message.setObjectName("hint")
         self._message.setWordWrap(True)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self._status_chip)
-        row.addWidget(self._queue_label)
         row.addStretch()
         layout.addLayout(row)
         layout.addWidget(self._message)
@@ -485,7 +552,7 @@ class MinecraftPanel(QWidget):
         raw = self._connection_inputs["owner_names"].text()
         values["owner_names"] = [
             part.strip() for part in raw.replace(",", "，").split("，") if part.strip()]
-        values["context_entries"] = self._read_int(self._entries, 200)
+        values["context_entries"] = self._read_int(self._entries, 50)
         values["context_tokens"] = self._read_int(self._tokens, 32768)
         values["allow_commands"] = self._commands.isChecked()
         try:
@@ -566,7 +633,8 @@ class MinecraftPanel(QWidget):
         return [*self._connection_inputs.values(), self._entries, self._tokens, self._commands]
 
     def refresh(self) -> None:
-        """刷新状态区并切换设置区的可用性。"""
+        """刷新状态区、活动记录，并切换设置区的可用性。"""
+        self._refresh_activity()
         snapshot = get_playtogether_session().snapshot()
         running = bool(snapshot.get("active"))
         for widget in self._settings_widgets():
@@ -577,17 +645,6 @@ class MinecraftPanel(QWidget):
 
         if not running:
             self._status_chip.setText("连接中" if busy else "未开始")
-            self._queue_label.setText("")
             return
         hold = snapshot.get("hold_reason") or snapshot.get("hold") or ""
-        inbox = snapshot.get("inbox") or {}
-        drive = snapshot.get("drive") or {}
         self._status_chip.setText(f"进行中{'·' + hold if hold else ''}")
-        parts = [f"队列 {inbox.get('size', 0)} 条，待唤醒 {inbox.get('waking', 0)} 条"]
-        if drive.get("since_last") is not None:
-            parts.append(f"自驱 {int(drive.get('level') or 0)} 次，"
-                         f"{int(drive['since_last'])} 秒前")
-        wish = drive.get("wish") or ""
-        if wish:
-            parts.append(f"想做：{wish}")
-        self._queue_label.setText("；".join(parts))

@@ -35,7 +35,7 @@
 | `LLM_THINKING_DISABLED` | bool | false |  | 关闭思考模式 |
 | `LLM_TOOLS_ENABLED` | bool | true |  | 是否可使用工具 |
 | `LLM_TOOL_MAX_ROUNDS` | int | 99 |  | 工具调用最大轮次（二十问等长流程游戏需要 ≥22 轮）（≥10, ≤99） |
-| `LLM_TOOL_PRESSURE_TOKENS` | int | 65536 |  | 工具循环的上下文压力上限（估算 token，含系统提示与历史）（≥16384, ≤262144） |
+| `LLM_TOOL_PRESSURE_TOKENS` | int | 65536 |  | 工具循环的上下文压力上限（估算 token，含系统提示、历史、工具声明与输出预留）（≥16384, ≤262144） |
 | `LLM_FALLBACK_ENABLED` | bool | true |  | 调用报错或超时重试时自动切换到备选模型 |
 
 ### 行为
@@ -45,6 +45,7 @@
 | `SCHEDULER_MID_MS` | int | 300000 |  | 自主决策间隔(毫秒) |
 | `SCHEDULER_AUTO_START_MID` | bool | true |  | 自动启动 mid_tick(自主决策) |
 | `CONTEXT_HISTORY_ENTRIES` | int | 15 |  | 每轮注入上下文数量上限(同时也是候选池容量) |
+| `CONTEXT_SYSTEM_NOTE_MODE` | str | `"reminder"` |  | 环境记录与历史摘要进历史的方式：reminder 原位保留为 <system-reminder> 的 user 消息，保住时序；merge 抽出并进主 system 的上下文备注，兼容要求 system 唯一的后端（可选：reminder / merge） |
 | `VISION_ENABLED` | bool | false |  | 启用视觉理解(需多模态模型支持) |
 | `VISION_SCALE` | float | 0.7 |  | 截图缩放比例(0.1~1.0) |
 | `SCREENSHOT_FORMAT` | str | `"jpeg"` |  | 截图编码格式（可选：jpeg / png） |
@@ -118,7 +119,7 @@
 | `ATTENTION_THRESHOLDS` | str_list | ["10", "20", "30"] | 是 |  | 连续未互动轮次阈值，达到后向桌宠注入求关注提示（如10/20/30轮） |
 | `BRAIN_STUCK_TIMEOUT` | int | 300 | 是 |  | 脑线程无进展超时(秒)：autonomous/interacting 状态下持续无输出、无工具进展超过该时长才判定挂死（进行中的游戏对局不计时） |
 | `CONTEXT_HALF_LIFE_S` | int | 1800 | 是 |  | 上下文评分半衰期(秒) |
-| `CONTEXT_TOKEN_BUDGET` | int | 8192 | 是 |  | 上下文token预算上限 |
+| `CONTEXT_TOKEN_BUDGET` | int | 16384 | 是 |  | 上下文token预算上限；桌面单次请求的固定成本约 13.5K（系统提示 4.3K、工具声明 9K），本值为历史留出同量级空间 |
 | `EDGE_DOCK_SNAP_PX` | int | 24 | 是 |  | 拖拽松手判定贴边的距离阈值(px) |
 | `FALL_DOWN_SECONDS` | float | 1.5 | 是 |  | 下落超过该秒数，落地先播放 fall_down 动作再恢复队列 |
 | `FILE_DROP_BUBBLE_TIMEOUT_S` | int | 12 | 是 |  | 文件气泡无操作收起秒数 |
@@ -200,4 +201,4 @@
 - `hidden`：`true` 表示不在界面显示，只能直接编辑 `settings.json`
 - `enum` / `minimum` / `maximum`：取值约束，会写进 `settings-schema.json`
 
-共 137 项（其中 71 项未在界面列出）。
+共 138 项（其中 71 项未在界面列出）。

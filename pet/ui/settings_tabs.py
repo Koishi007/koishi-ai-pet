@@ -477,6 +477,10 @@ class SettingsTabs:
         sched_form.addRow("", f.check("SCHEDULER_AUTO_START_MID", "默认开启自动行动"))
         sched_form.addRow("每轮注入上下文数量上限:",
                          f.line("CONTEXT_HISTORY_ENTRIES", "15", QIntValidator(1, 50)))
+        note_mode = f.combo("CONTEXT_SYSTEM_NOTE_MODE", ["reminder", "merge"])
+        note_mode.setItemText(0, "环境记录与摘要原位保留")
+        note_mode.setItemText(1, "环境记录与摘要并入系统提示")
+        sched_form.addRow("历史中的系统内容:", note_mode)
         inner.addWidget(sched_group)
 
         vision_group = QGroupBox("视觉")

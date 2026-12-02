@@ -7,6 +7,8 @@ import time
 from enum import Enum
 
 from pet.playtogether.input_queue import InputQueue
+from pet.playtogether.activity import (
+    KIND_CONNECT, KIND_ERROR, KIND_EVENT, KIND_MODEL, ActivityLog)
 from pet.playtogether.playtogether_output import PlaytogetherSessionOutput
 from pet.playtogether.input_types import (
     PRIORITY_EVENT, PRIORITY_SELF, interrupt_types, lookup)
@@ -26,6 +28,29 @@ def _accepts_token(turn) -> bool:
     if "token" in params:
         return True
     return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+# 停牌档的中文说法，面板直接显示
+_HOLD_TEXT = {
+    "dead": "人没了，等重生",
+    "disconnected": "断线重连中",
+    "blocked": "端点不可用，等恢复",
+}
+
+# 活动流水里单条正文的字符上限
+_ACTIVITY_CLIP = 120
+
+
+def _hold_text(hold, reason: str) -> str:
+    """停牌档 + 原因，拼成一句能读的话。"""
+    label = _HOLD_TEXT.get(getattr(hold, "value", ""), getattr(hold, "value", ""))
+    return f"{label}（{reason}）" if reason else label
+
+
+def _clip(text: str, limit: int = _ACTIVITY_CLIP) -> str:
+    """压成一行并截断；活动流水不换行。"""
+    body = " ".join((text or "").split())
+    return body if len(body) <= limit else body[: limit - 1] + "…"
 
 
 class Hold(Enum):
@@ -107,6 +132,11 @@ class PlaytogetherSession:
         self._wishes = WishBoard()
         self._wish = None
         self._self_run = False
+        self.activity = ActivityLog()
+
+    def note(self, kind: str, text: str) -> None:
+        """记一条给人看的活动流水；同时保持原始日志可查。"""
+        self.activity.add(kind, text)
 
     @property
     def hold(self) -> Hold | None:
@@ -200,12 +230,16 @@ class PlaytogetherSession:
         """置停牌；`DEAD` 与 `DISCONNECTED` 不会被可解除档覆盖。"""
         if hold is not None and self._hold in _MOBILITY and hold not in _MOBILITY:
             return
-        self._hold = hold
+        previous, self._hold = self._hold, hold
         self._hold_reason = reason if hold is not None else ""
         if hold is not None:
-            logger.info(f"[PlaytogetherSession] hold={hold.value} {reason}")
+            logger.debug(f"[PlaytogetherSession] hold={hold.value} {reason}")
+            if hold is not previous:
+                self.note(KIND_CONNECT, f"暂停行动：{_hold_text(hold, reason)}")
             self._busy = False
             self._clear_call()
+        elif previous is not None:
+            self.note(KIND_CONNECT, "恢复行动")
 
     def push(self, type: str, text: str, urgent: bool = False,
              tool_call_id: str = "", ok: bool = True):
@@ -215,6 +249,9 @@ class PlaytogetherSession:
         """
         entry = self._inbox.push(type, text, urgent=urgent)
         self._persist(entry, tool_call_id, ok)
+        spec = lookup(type)
+        if spec.log_name:
+            self.note(KIND_EVENT, f"{spec.log_name}：{_clip(text)}")
         if type != "self_start":
             self._drive_level = 0
             self._last_drive_at = self._now()
@@ -351,8 +388,19 @@ class PlaytogetherSession:
         self._self_run = any(entry.type == "self_start" for entry in self._entries)
         self._note = self._inbox.take_dropped_note()
         self._record_urgent()
-        logger.info(f"[PlaytogetherSession] run {self._run_id} start")
+        logger.debug(f"[PlaytogetherSession] run {self._run_id} start")
+        self.note(KIND_MODEL, self._run_open_text())
         self._launch(self._run_id)
+
+    def _run_open_text(self) -> str:
+        """开轮的一句话：谁触发的、带了哪些条目。"""
+        reasons = [lookup(entry.type).log_name for entry in self._entries
+                   if lookup(entry.type).log_name]
+        head = "自驱开轮" if self._self_run else "开始一轮"
+        if not reasons:
+            return head
+        unique = list(dict.fromkeys(reasons))
+        return f"{head}：{'、'.join(unique[:4])}"
 
     def _launch(self, run_id: int) -> None:
         """把计算交给工作线程，结果经 `dispatch` 回到主线程结算。"""
@@ -410,7 +458,8 @@ class PlaytogetherSession:
         self._busy = False
         self._clear_call()
         self._cancel_bridge_script()
-        logger.info(f"[PlaytogetherSession] run {self._run_id} aborted {reason}")
+        logger.debug(f"[PlaytogetherSession] run {self._run_id} aborted {reason}")
+        self.note(KIND_MODEL, f"这一轮被打断（{reason}）")
         return True
 
     def _cancel_bridge_script(self) -> None:
@@ -462,7 +511,8 @@ class PlaytogetherSession:
             return
         if not self._retried:
             self._retried = True
-            logger.info(f"[PlaytogetherSession] run {run_id} retry")
+            logger.debug(f"[PlaytogetherSession] run {run_id} retry")
+            self.note(KIND_MODEL, "调用失败，重试一次")
             self._launch(run_id)
             return
         self._busy = False
@@ -478,7 +528,7 @@ class PlaytogetherSession:
             if handler is None:
                 logger.warning(f"[PlaytogetherSession] 控制条目没有执行函数，已丢弃：{entry.type}")
                 continue
-            logger.info(f"[PlaytogetherSession] control {entry.type}")
+            logger.debug(f"[PlaytogetherSession] control {entry.type}")
             handler(self)
         return True
 
@@ -644,7 +694,7 @@ class PlaytogetherSession:
         if self._probe_ticks < _PROBE_TICKS:
             return
         self._probe_ticks = 0
-        logger.info(f"[PlaytogetherSession] hold={self._hold.value} probe")
+        logger.debug(f"[PlaytogetherSession] hold={self._hold.value} probe")
         self.set_hold(None)
 
     def tick(self) -> float:

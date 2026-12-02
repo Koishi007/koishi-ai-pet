@@ -8,8 +8,11 @@ from pet.brain.budget import output_budget
 from pet.brain.parsing import ordered_tool_calls, parse_stream_chunks
 from pet.config import config
 from pet.playtogether import get_playtogether_host, init_playtogether_session, set_playtogether_host
+from pet.playtogether.activity import KIND_CONNECT, KIND_MODEL, KIND_TOOL
 from pet.playtogether.playtogether_catalog import find_playtogether, load_playtogethers
-from pet.playtogether.session_window import SessionFinisher, enter_session, leave_session
+from pet.playtogether.session_window import (
+    SessionFinisher, enter_session, leave_session, rollup_items, write_rollup,
+)
 from pet.playtogether.turn import PlaytogetherTurn, history_messages
 from pet.tools.context import TOOL_CTX
 from pet.tools.registry import TOOL_REGISTRY
@@ -77,9 +80,23 @@ class PlaytogetherWiring:
         if self._playtogether_session_id:
             return {"headline": "已经在一起玩，先结束当前会话",
                     "data": {"code": "already_active"}}
-        self._playtogether_session_id = enter_session(store)
+        self._playtogether_session_id = enter_session(store, self._label())
         playtogether_session_id = self._playtogether_session_id
+        self._note(KIND_CONNECT, f"开始会话，游戏是{self._label() or '未知游戏'}")
         return {"headline": "", "data": {"session_id": playtogether_session_id}}
+
+    def _note(self, kind: str, text: str) -> None:
+        """记一条活动流水；宿主未装配时静默跳过。"""
+        host = get_playtogether_host()
+        if host is not None:
+            host.session.note(kind, text)
+
+    def _label(self) -> str:
+        """当前游戏名，写进会话起止的通知正文。"""
+        if self._adapter is None:
+            return ""
+        entry = find_playtogether(self._adapter.playtogether_id)
+        return entry.label if entry is not None else self._adapter.playtogether_id
 
     def mark_started(self) -> None:
         """桥就绪后记下摘要起点。"""
@@ -88,6 +105,7 @@ class PlaytogetherWiring:
         self._finisher = SessionFinisher(
             store=self._agent.behavior.events, gateway=self._gateway(),
             run_in_background=self._run_in_background)
+        self._finisher.set_label(self._label())
         self._finisher.mark_started(self._playtogether_session_id)
 
     def finish_now(self, reason: str) -> None:
@@ -98,7 +116,7 @@ class PlaytogetherWiring:
         if store is None or not store.available:
             return
         try:
-            leave_session(store)
+            leave_session(store, self._label())
         except Exception as e:
             logger.warning(f"[playtogether] leave session failed ({reason}): {e}")
 
@@ -109,10 +127,9 @@ class PlaytogetherWiring:
     def _turn(self) -> PlaytogetherTurn:
         """一轮的完整计算；工具声明与游戏名按当前游戏的适配器取。"""
         adapter = self._adapter
-        entry = find_playtogether(adapter.playtogether_id)
         return PlaytogetherTurn(
             complete=self._call_llm,
-            playtogether_name=entry.label if entry is not None else adapter.playtogether_id,
+            playtogether_name=self._label(),
             guide=adapter.prompt_guide,
             tools=self._tools,
             observe=self._observe_scene,
@@ -122,7 +139,14 @@ class PlaytogetherWiring:
             narrate=self._narrate,
             speak_aside=self._apply_speech,
             owns=lambda token: get_playtogether_session().token_current(token),
+            note=self._note_activity,
         )
+
+    def _note_activity(self, text: str) -> None:
+        """把一次工具执行记进面板的活动流水；工具在线程里跑，写侧加锁。"""
+        host = get_playtogether_host()
+        if host is not None:
+            host.session.note(KIND_TOOL, text)
 
     def _narrate(self, output) -> None:
         """工具轮次的中间台词，经会话回主线程播报。"""
@@ -196,6 +220,7 @@ class PlaytogetherWiring:
         """会话结束：切回桌面会话并在后台补摘要。"""
         finisher, self._finisher = self._finisher, None
         playtogether_session_id, self._playtogether_session_id = self._playtogether_session_id, ""
+        self._note(KIND_CONNECT, f"结束会话（{reason or '正常收场'}）")
         if finisher is None:
             # 没有摘要器时也要切回桌面会话
             if playtogether_session_id:
@@ -208,8 +233,31 @@ class PlaytogetherWiring:
             self.finish_now(reason)
 
     def _record_turn(self, output) -> None:
-        """把本轮输出写进当前会话的事件日志。"""
+        """把本轮输出写进当前会话的事件日志，并视条目数触发一次滚动摘要。"""
+        summary_line = " ".join(str(getattr(output, "summary", "") or "").split())
+        if summary_line:
+            self._note(KIND_MODEL, f"决策：{summary_line[:80]}")
+        speech_line = " ".join(str(getattr(output, "speech", "") or "").split())
+        if speech_line:
+            self._note(KIND_MODEL, f"台词：{speech_line[:80]}")
         self._append("assistant_turn", output.assistant_fields())
+        self._rollup_if_due()
+
+    def _rollup_if_due(self) -> None:
+        """未覆盖事件攒够一段就压成摘要；压掉的原文由 covers 在投影时隐藏。"""
+        session_id = self._playtogether_session_id
+        if not session_id:
+            return
+        try:
+            pending = rollup_items(self._agent.behavior.events, session_id)
+        except Exception as e:
+            logger.warning(f"[playtogether] rollup check failed: {e}")
+            return
+        if pending is None:
+            return
+        events, covers = pending
+        write_rollup(self._agent.behavior.events, session_id, events, covers,
+                     self._gateway(), self._run_in_background)
 
     def _record_entry(self, event_type: str, text: str):
         """把入队条目写进事件日志，摘要与投影都从这里读；返回落库的事件。"""
