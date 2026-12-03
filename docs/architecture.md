@@ -272,7 +272,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 | `repair.py` | 空响应修复重试：无动作无台词时追加格式修复提示、改写 messages 再跑一次 |
 | `tool_loop.py` | 工具轮次：执行、分组激活、轮次预算与最终行为解析 |
 | `local_fallback.py` | 本地兜底：LLM 不可用或抢锁失败时的降级产出 |
-| `summary.py` | 摘要执行端：待摘要队列 → LLM 压缩或拼接 → 写回上下文 |
+| `summary.py` | 摘要执行端：取事件日志里未压缩的旧对话 → LLM 压缩或拼接 → 写回上下文 |
 | `output.py` | 输出契约：`BehaviorOutput` / `ActionStep` / `CancelledError` |
 | `events.py` | 会话事件日志：只追加写入、会话切换与旧会话回收 |
 | `projection.py` | 投影：把事件还原成模型可见的 messages（纯函数） |

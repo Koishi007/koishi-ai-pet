@@ -84,7 +84,6 @@ const PLUGINS = [
   // 导出是工厂，必须先调用才能拿到注入函数
   { name: 'mineflayer-bloodhound', pick: (mod) => mod(require('mineflayer')) },
   { name: 'mineflayer-totem-auto', pick: (mod) => mod },
-  { name: '@nxg-org/mineflayer-smooth-look', pick: (mod) => mod.loader },
   // 喝完药把原来的手持物换回来，免得下一个动作拿着药瓶
   { name: '@nxg-org/mineflayer-auto-buff', pick: (mod) => mod.default,
     setup: (bot) => { bot.autoBuff.returnToLastItem = true; } },

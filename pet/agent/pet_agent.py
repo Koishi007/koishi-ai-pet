@@ -271,13 +271,13 @@ class PetAgent(QObject):
         # 进程退出不等摘要：只作废在飞调用与停用会话
         try:
             get_playtogether_session().shutdown()
-        except Exception:
-            logger.warning("[PetAgent] playtogether shutdown failed")
+        except Exception as e:
+            logger.warning(f"[PetAgent] playtogether shutdown failed: {e}")
         # 唤醒等待中的游戏会话，避免脑线程卡在等待用户落子导致退出挂起
         try:
             GAME.cancel_all()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[PetAgent] game cancel failed: {e}")
         try:
             if self._thread and self._thread.isRunning():
                 self._call_token = None  # 令牌失效，令管线在下一个轮询点退出

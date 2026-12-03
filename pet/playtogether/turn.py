@@ -6,7 +6,7 @@ import re
 import time
 
 from pet.brain.history import build_history, context_budget
-from pet.brain.projection import Budget, Profile
+from pet.brain.projection import Budget, Profile, elastic_cap
 from pet.brain.tool_batch import execute_tool_batch
 from pet.brain.tool_budget import LoopBudget, RepeatGuard
 from pet.config import config
@@ -23,6 +23,8 @@ def _max_rounds() -> int:
     return config.LLM_TOOL_MAX_ROUNDS
 
 _TURN_STEPS = prompts.TURN_STEPS
+
+_STEER_LEAD = "刚刚又出现了这些情况："
 
 
 def _age_text(ts: float, now: float) -> str:
@@ -61,13 +63,23 @@ def _block_of(entries: list, now: float = 0.0) -> list[tuple[str, str, list]]:
     return list(blocks.values())
 
 
+def _image_parts(images: list) -> list:
+    """工具返回的图片排成一条 user 消息；tool 角色只承载文本。"""
+    parts = [{"type": "text", "text": "附图：本轮工具读取到的画面。"}]
+    for image, source in images:
+        parts.append({"type": "text", "text": f"来源：{source}"})
+        parts.append({"type": "image", "mime": image.get("mime", "image/png"),
+                      "data": image.get("base64", "")})
+    return parts
+
+
 class PlaytogetherTurn:
     """游戏会话的一次调用。`complete` 返回带 `content` 与 `tool_calls` 的结果。"""
 
     def __init__(self, complete, playtogether_name: str, guide=None, tools=None, observe=None,
                  history=None, record_tool_events=None, memory=None,
                  narrate=None, speak_aside=None, max_rounds: int | None = None,
-                 now=None, owns=None, note=None):
+                 now=None, owns=None, note=None, vision=None, steer=None):
         self._complete = complete
         self._playtogether_name = playtogether_name
         self._guide = guide or (lambda: "")
@@ -82,6 +94,8 @@ class PlaytogetherTurn:
         self._now = now or time.monotonic
         self._owns = owns
         self._note_hook = note
+        self._vision = vision or (lambda: False)
+        self._steer = steer
 
     @property
     def max_rounds(self) -> int:
@@ -150,6 +164,7 @@ class PlaytogetherTurn:
         rounds = self.max_rounds
         budget = LoopBudget(max_rounds=rounds)
         budget.apply_floor(messages)
+        budget.set_schema_tokens(tools)
         repeat = RepeatGuard()
         # 请求次数是工具轮次加一：最后一轮只取结论，不再执行工具
         for _ in range(rounds + 1):
@@ -161,6 +176,7 @@ class PlaytogetherTurn:
                 logger.warning(
                     f"[PlaytogetherTurn] stop by pressure after {budget.rounds_done} rounds")
                 return parse(content)
+            messages = self._with_steering(messages, token)
             content, calls = self._complete(messages, tools=tools or None)
             if not calls:
                 return parse(content)
@@ -185,6 +201,30 @@ class PlaytogetherTurn:
             f"(pruned={budget.pruned})")
         return parse(content)
 
+    def _with_steering(self, messages: list, token: object | None = None) -> list:
+        """把在途到达的急件插进当前对话；没有插话钩子时原样返回。"""
+        if self._steer is None:
+            return messages
+        try:
+            entries = self._steer(token)
+        except Exception as e:
+            logger.warning(f"[PlaytogetherTurn] steering failed: {e}")
+            return messages
+        text = self._steer_text(entries) if entries else ""
+        if not text:
+            return messages
+        return [*messages, {"role": "user", "content": text}]
+
+    def _steer_text(self, entries: list) -> str:
+        """插话正文：沿用触发段的标签与提示。"""
+        parts = []
+        for label, hint, texts in _block_of(entries, self._now()):
+            part = prompts.block(label) + "\n" + "\n".join(texts)
+            parts.append(part + ("\n" + hint if hint else ""))
+        if not parts:
+            return ""
+        return _STEER_LEAD + "\n\n" + "\n\n".join(parts)
+
     def _is_current(self, token: object) -> bool:
         """令牌是否仍属当前调用；会话没给判据时一律视为当前。"""
         if self._owns is None:
@@ -206,7 +246,10 @@ class PlaytogetherTurn:
 
     def _with_tool_round(self, messages: list, content: str, calls: list, budget=None,
                          token: object | None = None) -> list:
-        """执行一批工具，把调用与结果按协议追加成消息；超长结果按预算裁剪。"""
+        """执行一批工具，把调用与结果按协议追加成消息；超长结果按预算裁剪。
+
+        工具读到的画面另起一条 user 消息附在图后，通道不可读图时丢掉。
+        """
         assistant = {"role": "assistant", "tool_calls": [
             {"id": call["id"], "name": call["name"], "arguments": call["arguments"]}
             for call in calls]}
@@ -216,10 +259,15 @@ class PlaytogetherTurn:
         recorder = _Recorder(self._record_tool_events)
         batches = execute_tool_batch(calls, ToolExecutor(), recorder,
                                      speak_aside=self._speak_aside)
+        images = []
         for call, batch in zip(calls, batches):
             self._note_tool(call, batch, token)
             text = budget.prune_tool_text(batch.text) if budget is not None else batch.text
             out.append({"role": "tool", "tool_call_id": call["id"], "content": text})
+            for image in batch.result.meta.get("images") or []:
+                images.append((image, image.get("caption") or call["name"]))
+        if images and self._vision():
+            out.append({"role": "user", "content": _image_parts(images)})
         return out
 
     def _note_tool(self, call: dict, batch, token: object | None = None) -> None:
@@ -348,8 +396,9 @@ def history_messages(store, session_id: str, adapter, now: float,
 
 
 def playtogether_budget(adapter=None, now: float = 0.0) -> Budget:
-    """游戏会话的投影配额；条数与 token 来自该游戏私有配置，其余按桌面同一口径派生。"""
+    """游戏会话的投影配额；条数与 token 来自该游戏私有配置，注入上限按桌面同一口径取弹性上界。"""
     quota = adapter.context_quota() if adapter is not None else {
-        "entries": 50, "tokens": 32768}
-    return context_budget(quota["entries"], quota["tokens"], now,
+        "entries": config.PLAYTOGETHER_CONTEXT_ENTRIES,
+        "tokens": config.PLAYTOGETHER_CONTEXT_TOKENS}
+    return context_budget(elastic_cap(int(quota["entries"])), quota["tokens"], now,
                           config.CONTEXT_HALF_LIFE_S)

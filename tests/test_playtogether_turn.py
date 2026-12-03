@@ -1,7 +1,10 @@
 """单轮计算：工具轮次、历史合并与投影配额。"""
 
+from types import SimpleNamespace
+
 from pet.brain.events import EventStore
 from pet.brain.llm_types import Completion, ToolCall
+from pet.brain.projection import elastic_cap
 from pet.playtogether.minecraft.core import MinecraftAdapter
 from pet.playtogether.turn import PlaytogetherTurn, history_messages, playtogether_budget
 
@@ -51,6 +54,27 @@ class TestToolRounds:
         second_messages = gateway.calls[1][0]
         assert any(message.get("role") == "tool" for message in second_messages)
         assert records, "工具调用应写成同组事件"
+
+    def test_urgent_input_is_injected_between_rounds(self):
+        """在途急件在工具批次后插进当前对话，模型不必等停轮。"""
+        steered = []
+
+        def steer(_token=None):
+            if steered:
+                return []
+            steered.append(1)
+            return [SimpleNamespace(type="query", text="别挖了", ts=0.0)]
+
+        replies = [
+            Completion(tool_calls=(ToolCall(id="c1", name="missing__op", arguments="{}"),)),
+            Completion(content="Summary: 停手\n"),
+        ]
+        game, gateway = turn(replies, steer=steer)
+
+        assert game([], None).summary == "停手"
+        second_messages = gateway.calls[1][0]
+        assert any(message.get("role") == "user" and "别挖了" in str(message.get("content"))
+                   for message in second_messages)
 
     def test_tool_rounds_are_bounded(self):
         call = ToolCall(id="c1", name="missing__op", arguments="{}")
@@ -203,7 +227,7 @@ class TestBudget:
         adapter = MinecraftAdapter()
         adapter.connect({"context_entries": 150, "context_tokens": 16384}, None)
         budget = playtogether_budget(adapter)
-        assert budget.max_entries == 150
+        assert budget.max_entries == elastic_cap(150)
         assert budget.max_tokens == 16384
         assert budget.max_groups == -1
         assert budget.max_summaries == -1

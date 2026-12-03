@@ -35,35 +35,59 @@ class TaskOp extends Op {
   }
 }
 
-class ScriptStatusOp extends Op {
+const sleep = (ms) => new Promise((resolve) => {
+  const timer = setTimeout(resolve, ms);
+  if (timer.unref) timer.unref();
+});
+
+// 查结果时最多陪脚本等这么久，超时就返回当前进度
+const RESULT_WAIT_MS = 30000;
+
+class ScriptResultOp extends Op {
   async execute() {
-  
-    const snap = this.ctx.tasks.snapshot();
     const script = this.ctx.script || null;
-    const queued = snap.queued;
     if (!script) {
-      return { ok: true, data: { headline: '还没跑过脚本', script: null, steps: [] } };
+      return { ok: true, data: { headline: '还没有提交过脚本', script: null, steps: [] } };
+    }
+    if (script.status === 'running' || script.status === 'queued') {
+      await Promise.race([script.done, sleep(RESULT_WAIT_MS)]);
+    }
+    const queued = this.ctx.tasks.snapshot().queued;
+    if (script.status === 'queued') {
+      return { ok: true, data: {
+        headline: '脚本还在排队，尚未开始',
+        script: { state: 'queued', elapsed_ms: 0, steps: 0, calls: 0 },
+        steps: [], queued,
+      } };
     }
     const steps = script.steps.map((step) => step.describe());
     const calls = script.calls || steps.length;
-    const seconds = Math.round(script.elapsedMs / 100) / 10;
-    const state = script.status === 'running'
-      ? `运行中，已跑 ${seconds} 秒`
-      : script.status === 'done'
-        ? `已完成，用时 ${seconds} 秒`
-        : script.status === 'cancelled'
-          ? `已取消，用时 ${seconds} 秒`
-          : `失败：${script.error}`;
+    const seconds = Math.round((script.elapsedMs || 0) / 100) / 10;
+    const total = calls > steps.length ? `共调用 ${calls} 次、${steps.length} 类` : `已调用 ${calls} 个 op`;
     const last = steps.length ? `；最近一步 ${steps[steps.length - 1]}` : '';
     const rest = queued ? `，另有 ${queued} 个排队` : '';
-    const total = calls > steps.length ? `共调用 ${calls} 次、${steps.length} 类` : `已调用 ${calls} 个 op`;
-    return { ok: true, data: {
+    const done = script.status === 'done';
+    let state;
+    if (script.status === 'running') {
+      state = `仍在执行，已跑 ${seconds} 秒`;
+    } else if (done) {
+      state = `已完成，用时 ${seconds} 秒：${script.headline || '没有返回值'}`;
+    } else if (script.status === 'cancelled') {
+      state = `已取消，用时 ${seconds} 秒`;
+    } else {
+      state = `失败，用时 ${seconds} 秒`;
+    }
+    const data = {
       headline: `脚本${state}，${total}${last}${rest}`,
-      script: { state: script.status, elapsed_ms: script.elapsedMs,
-                steps: steps.length, calls },
+      script: { state: script.status, elapsed_ms: script.elapsedMs, steps: steps.length, calls },
       steps,
       queued,
-    } };
+    };
+    if (done) {
+      data.result = (script.data || {}).result;
+      data.logs = (script.data || {}).logs || [];
+    }
+    return { ok: true, data, body: done ? script.body : (script.failureText || '') };
   }
 }
 
@@ -91,25 +115,6 @@ class LookOp extends Op {
   }
 }
 
-/** 转头：平滑转不可用时退回原生瞬转。 */
-async function facePoint(bot, point) {
-  const smooth = bot.smoothLook;
-  if (smooth && typeof smooth.lookAt === 'function') {
-    // 插件构造时记下的 bot.look 可能为空，补一次
-    if (typeof smooth._internalLook !== 'function') smooth._internalLook = bot.look;
-    if (typeof smooth._internalLook === 'function') {
-      try {
-        await smooth.lookAt(point, true);
-        return;
-      } catch (error) {
-        // 平滑这条不可用，弃用它
-        delete bot.smoothLook;
-      }
-    }
-  }
-  await bot.lookAt(point, true);
-}
-
 /** 转头看向玩家或生物的头部，或某个坐标点；有人说话后看他就用它。 */
 class LookAtOp extends Op {
   async execute() {
@@ -127,11 +132,11 @@ class LookAtOp extends Op {
       if (!target || !target.position) {
         return { ok: false, code: 'no_target', reason: `附近找不到 ${wanted}` };
       }
-      await facePoint(bot, target.position.offset(0, target.height || 1.6, 0));
+      await bot.lookAt(target.position.offset(0, target.height || 1.6, 0), true);
       return { ok: true, data: { headline: `转头看向 ${wanted}` } };
     }
     const point = pointOf(this.args);
-    await facePoint(bot, point);
+    await bot.lookAt(point, true);
     return { ok: true, data: { headline: '转头看向指定坐标' } };
   }
 }
@@ -288,4 +293,4 @@ class CancelOp extends Op {
   }
 }
 
-module.exports = { StateOp, TaskOp, ScriptStatusOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp, FindBlockOp, SurveyOp, ChatOp, CommandOp, CancelOp };
+module.exports = { StateOp, TaskOp, ScriptResultOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp, FindBlockOp, SurveyOp, ChatOp, CommandOp, CancelOp };

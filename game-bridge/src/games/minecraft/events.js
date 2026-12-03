@@ -72,6 +72,9 @@ function attachHandlers(ctx, hooks) {
   let lastRaining = false;
   let lastThunder = false;
   let duskWarned = false;
+  // 物理 tick 只挂一次：spawn 每次重生都会触发，重复挂会叠加监听
+  let ticks = 0;
+  let ticksWatched = false;
   const proximity = new Map();
   const durabilityWarned = new Set();
 
@@ -194,13 +197,17 @@ function attachHandlers(ctx, hooks) {
       + `${bot.physicsEnabled === false ? '关闭' : '开启'}，着地 ${bot.entity.onGround}`);
     // 诊断：pathfinder 与反应层都挂在 physicsTick 上，停了这个一并不动
     ctx.lastPhysicsAt = Date.now();
-    let ticks = 0;
-    bot.on('physicsTick', () => {
-      ticks += 1;
-      ctx.lastPhysicsAt = Date.now();
-    });
+    if (!ticksWatched) {
+      ticksWatched = true;
+      bot.on('physicsTick', () => {
+        ticks += 1;
+        ctx.lastPhysicsAt = Date.now();
+      });
+    }
+    const ticksBefore = ticks;
     setTimeout(() => {
-      log('minecraft', `物理 tick 3 秒 ${ticks} 次${ticks ? '' : '（没在跑）'}`);
+      const seen = ticks - ticksBefore;
+      log('minecraft', `物理 tick 3 秒 ${seen} 次${seen ? '' : '（没在跑）'}`);
     }, 3000);
     spawnedAt = Date.now();
     lastPos = bot.entity.position.clone();
@@ -258,6 +265,12 @@ function attachHandlers(ctx, hooks) {
     hooks.onError(`被服务器踢出：${reason}`);
   });
 
+  function isOwnerName(name) {
+    const owners = (ctx.settings && ctx.settings.owner_names) || [];
+    const wanted = String(name || '').toLowerCase();
+    return !owners.length || owners.some((owner) => String(owner).toLowerCase() === wanted);
+  }
+
   bot.on('chat', (username, message) => {
     // 服务器的系统回话会被解析成「Seed: xxx」这样的玩家发言；
     // 真玩家一定在 tab 列表里，不在的一律不是玩家，别当成主人说话去打断动作
@@ -265,7 +278,7 @@ function attachHandlers(ctx, hooks) {
     if (!(bot.players && username in bot.players)) return;
     perception.pushChat(ctx.state, username, message);
     // 主人说话就地停下手上动作：等 Python 侧下发 cancel 会让长动作继续跑几秒
-    ctx.tasks.abort('主人说话');
+    if (isOwnerName(username)) ctx.tasks.abort('主人说话');
     const addressed = typeof message === 'string'
       && message.toLowerCase().includes(String(bot.username || '').toLowerCase());
     // 档位由 Python 侧按主人名单判定，桥只报事实
@@ -283,7 +296,7 @@ function attachHandlers(ctx, hooks) {
   bot.on('whisper', (username, message) => {
     if (!username || username === bot.username) return;
     perception.pushChat(ctx.state, username, message);
-    ctx.tasks.abort('主人私聊');
+    if (isOwnerName(username)) ctx.tasks.abort('主人私聊');
     ctx.emit('whisper', {
       headline: `${username} 私聊：${message}`,
       from: username,

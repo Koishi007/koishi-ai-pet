@@ -7,9 +7,12 @@ import time
 from pet.brain.budget import output_budget
 from pet.brain.parsing import ordered_tool_calls, parse_stream_chunks
 from pet.config import config
-from pet.playtogether import get_playtogether_host, init_playtogether_session, set_playtogether_host
+from pet.playtogether import (get_playtogether_host, get_playtogether_session,
+                              init_playtogether_session, set_playtogether_host)
 from pet.playtogether.activity import KIND_CONNECT, KIND_MODEL, KIND_TOOL
 from pet.playtogether.playtogether_catalog import find_playtogether, load_playtogethers
+from pet.brain.projection import elastic_cap
+from pet.brain.summary import claim, release
 from pet.playtogether.session_window import (
     SessionFinisher, enter_session, leave_session, rollup_items, write_rollup,
 )
@@ -142,9 +145,9 @@ class PlaytogetherWiring:
         except Exception as e:
             logger.warning(f"[playtogether] leave session failed ({reason}): {e}")
 
-    def _turn_for_call(self, entries, note, skip=()):
-        """按当前适配器现做一轮计算；适配器在会话开始时才确定。"""
-        return self._turn()(entries, note, skip)
+    def _turn_for_call(self, entries, note, skip=(), token=None):
+        """按当前适配器现做一轮计算；适配器在会话开始时才确定。token 一并交给回合，供其响应会话取消。"""
+        return self._turn()(entries, note, skip, token=token)
 
     def _turn(self) -> PlaytogetherTurn:
         """一轮的完整计算；工具声明与游戏名按当前游戏的适配器取。"""
@@ -162,6 +165,8 @@ class PlaytogetherWiring:
             speak_aside=self._apply_speech,
             owns=lambda token: get_playtogether_session().token_current(token),
             note=self._note_activity,
+            vision=lambda: self._agent.behavior.has_vision,
+            steer=lambda token: get_playtogether_session().take_steering(token),
         )
 
     def _note_activity(self, text: str, token: object | None = None) -> None:
@@ -266,20 +271,37 @@ class PlaytogetherWiring:
         self._rollup_if_due()
 
     def _rollup_if_due(self) -> None:
-        """未覆盖事件攒够一段就压成摘要；压掉的原文由 covers 在投影时隐藏。"""
+        """未覆盖对话攒够一段就压成摘要；压掉的原文由 covers 在投影时隐藏。同一段只让一路压。"""
         session_id = self._playtogether_session_id
         if not session_id:
             return
         try:
-            pending = rollup_items(self._agent.behavior.events, session_id)
+            quota = self._adapter.context_quota() if self._adapter is not None else {
+                "entries": config.PLAYTOGETHER_CONTEXT_ENTRIES}
+            keep = int(quota["entries"])
+            pending = rollup_items(self._agent.behavior.events, session_id,
+                                   keep=keep, trigger=elastic_cap(keep))
         except Exception as e:
             logger.warning(f"[playtogether] rollup check failed: {e}")
             return
         if pending is None:
             return
-        events, covers = pending
-        write_rollup(self._agent.behavior.events, session_id, events, covers,
-                     self._gateway(), self._run_in_background)
+        lines, covers = pending
+        key = f"{session_id}:{covers[0]}"
+        if not claim(key):
+            return
+
+        def done():
+            release(key)
+
+        try:
+            queued = write_rollup(self._agent.behavior.events, session_id, lines, covers,
+                                  self._gateway(), self._run_in_background, on_done=done)
+        except Exception as e:
+            logger.warning(f"[playtogether] rollup failed: {e}")
+            queued = False
+        if not queued:
+            done()
 
     def _record_entry(self, event_type: str, text: str):
         """把入队条目写进事件日志，摘要与投影都从这里读；返回落库的事件。"""

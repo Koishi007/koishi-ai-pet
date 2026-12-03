@@ -80,8 +80,13 @@ class SmeltOp extends Op {
       if (!input) throw new Error(`背包里没有 ${name}`);
       await furnace.putInput(input.type, null, Math.min(input.count, count));
       await waitFor(bot, 'update', 5000).catch(() => {});
-      await new Promise((resolve) => setTimeout(resolve, 3000));
-      await furnace.takeOutput();
+      // 熔一格要几秒，等到产出槽有东西再取，最多等 30 秒
+      const smeltDeadline = Date.now() + 30000;
+      while (Date.now() < smeltDeadline && !furnace.outputItem()) {
+        if (this.cancelled) throw new Error('已取消');
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      if (furnace.outputItem()) await furnace.takeOutput();
       const output = perception.snapshotInventory(bot);
       if (this.ctx.state) this.ctx.state.inventory = output;
       return { ok: true, data: {

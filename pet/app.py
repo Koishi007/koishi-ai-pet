@@ -243,6 +243,8 @@ def main():
 
     # 按用户配置开关崩溃信息收集
     get_guard().set_enabled(config.CRASH_REPORT_ENABLED)
+    # 单实例锁与配置就绪后才登记启动标记
+    get_guard().claim()
 
     # 启动时加载工具插件
     load_tools(config.TOOLS_ENABLED)

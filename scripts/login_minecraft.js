@@ -15,7 +15,21 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { Authflow, Titles } = require('../game-bridge/node_modules/prismarine-auth');
+// 优先用桥自带的依赖；从别处调用时退回常规解析
+function loadPrismarineAuth() {
+  const candidates = ['../game-bridge/node_modules/prismarine-auth', 'prismarine-auth'];
+  let lastError = null;
+  for (const id of candidates) {
+    try {
+      return require(id);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw new Error(`找不到 prismarine-auth，先在 game-bridge 里执行 npm install（${lastError && lastError.message}）`);
+}
+
+const { Authflow, Titles } = loadPrismarineAuth();
 
 const USAGE = `用法：node scripts/login_minecraft.js --account <邮箱> [--cache-dir <目录>] [--machine] [--check] [--logout]
 

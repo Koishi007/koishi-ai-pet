@@ -52,21 +52,30 @@ def run_node(snippet: str, timeout=60):
 @needs_node
 class TestOpList:
     def test_session_methods_exist_in_bridge_ops(self):
-        """Python 适配器登记的方法在桥 op 表里必须有对应条目。"""
+        """Python 适配器登记的方法在桥 op 表里必须有对应条目；view 对应 voxel_snapshot。"""
         from pet.playtogether.minecraft.tools import SESSION_METHODS
 
         out = run_node(
             "const { OPS } = require('./src/games/minecraft/ops');"
             "return Object.keys(OPS);")
-        assert set(SESSION_METHODS) <= set(out)
+        expected = {"voxel_snapshot" if m == "view" else m for m in SESSION_METHODS}
+        assert expected <= set(out)
 
     def test_script_is_the_only_async_session_entry(self):
-        """四个会话入口里只有 script 需要等执行，其余即问即答。"""
+        """五个会话入口里只有 script 立即受理，其余同步返回。"""
         out = run_node(
             "const { OPS } = require('./src/games/minecraft/ops');"
-            "return ['script', 'script_status', 'state', 'cancel']"
+            "return ['script', 'script_result', 'state', 'cancel']"
             ".filter(n => OPS[n].async);")
         assert out == ["script"]
+
+    def test_four_ops_are_not_scriptable(self):
+        """不对脚本开放的只有这四条：脚本自身、结果查询、取消与体素数据源。"""
+        out = run_node(
+            "const m = require('./src/games/minecraft/ops');"
+            "return m.catalog().filter(op => !op.scriptable)"
+            ".map(op => op.name).sort();")
+        assert out == ["cancel", "script", "script_result", "voxel_snapshot"]
 
     def test_catalog_covers_the_whole_op_table(self):
         """ready 把全量 op 表交给 Python，桥侧不做删减。"""

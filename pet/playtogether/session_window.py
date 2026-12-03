@@ -2,7 +2,8 @@
 import logging
 import time
 
-from pet.brain.projection import superseded_results, uncovered_events
+from pet.brain.projection import summary_candidates
+from pet.brain.summary import append_summary, next_batch
 
 logger = logging.getLogger(__name__)
 
@@ -73,17 +74,16 @@ def recover_on_startup(store) -> str | None:
     active = store.meta_get(ACTIVE_KEY)
     if not active:
         return None
-    parent = store.meta_get(PARENT_KEY)
-    if parent:
-        store.meta_set("current_session", parent)
+    # 桌面会话 id 丢了就新开一个，不能让当前会话停在游戏会话上
+    parent = store.meta_get(PARENT_KEY) or store.new_session()
+    store.meta_set("current_session", parent)
     store.meta_set(ACTIVE_KEY, "")
     logger.warning(f"[playtogether] recovered stale session {active} -> {parent}")
     return parent
 
 
-# 摘要：会话短于该时长不写，工具结果逐条截断到该字符数
+# 摘要：会话短于该时长不写
 SKIP_UNDER_S = 120
-_TOOL_RESULT_LIMIT = 2000
 
 _SUMMARY_PROMPT = """你在把一段一起玩游戏的记录压缩成一条摘要，供之后聊天时回忆。
 
@@ -95,27 +95,12 @@ _SUMMARY_PROMPT = """你在把一段一起玩游戏的记录压缩成一条摘�
 只输出摘要正文，不要任何标题或标签。"""
 
 
-def flatten_events(events: list) -> str:
-    """把游戏会话事件摊平成文本，供摘要调用。"""
-    stale = superseded_results(events)
-    lines = []
-    for event in events:
-        kind = event.type
-        payload = event.payload or {}
-        if event.seq in stale:
-            continue
-        text = (payload.get("text") or payload.get("summary")
-                or payload.get("brief") or "").strip()
-        if not text:
-            continue
-        if kind == "user_msg":
-            lines.append(f"[User] {text}")
-        elif kind == "assistant_turn":
-            lines.append(f"[Assistant] {text}")
-        elif kind == "tool_result":
-            lines.append(f"[Tool result] {text[:_TOOL_RESULT_LIMIT]}")
-        else:
-            lines.append(f"[{kind}] {text}")
+def session_transcript(events: list) -> str:
+    """整场会话的摘要用文本：已压过的摘要正文 + 还没压的对话。"""
+    lines = [event.payload["text"] for event in events
+             if event.type == "summary" and event.payload.get("text")]
+    lines.extend(f"[{role}] {text}"
+                 for role, text, _ in summary_candidates(events, include_tools=True))
     return "\n".join(lines)
 
 
@@ -123,7 +108,7 @@ def write_summary(store, playtogether_session_id: str, desktop_session_id: str,
                   gateway, build_messages) -> bool:
     """摊平游戏会话事件，交一次模型调用，把摘要写回桌面会话；失败不写，返回 False。"""
     events = store.load(session_id=playtogether_session_id)
-    transcript = flatten_events(events)
+    transcript = session_transcript(events)
     if not transcript.strip():
         return False
     try:
@@ -134,7 +119,7 @@ def write_summary(store, playtogether_session_id: str, desktop_session_id: str,
     text = (getattr(reply, "content", "") or "").strip()
     if not text:
         return False
-    store.append("summary", {"text": text}, session_id=desktop_session_id)
+    append_summary(store, desktop_session_id, text)
     logger.info(f"[playtogether] summary written to {desktop_session_id}")
     return True
 
@@ -147,79 +132,50 @@ def summary_messages(transcript: str) -> list:
     ]
 
 
-# 滚动摘要：未覆盖事件攒到该条数时压一次；每次压掉最旧的一段，留最近若干条不压
-ROLLUP_TRIGGER_EVENTS = 40
-ROLLUP_KEEP_TAIL = 10
+def rollup_items(store, session_id: str, *, keep: int,
+                 trigger: int) -> tuple[list, tuple] | None:
+    """取一段待压缩的对话；不足 trigger 返回 None。返回 (行列表, 覆盖区间)。"""
+    return next_batch(store, session_id, trigger=trigger, keep=keep,
+                      include_tools=True)
 
 
-def rollup_items(store, session_id: str,
-                 trigger: int = ROLLUP_TRIGGER_EVENTS,
-                 keep_tail: int = ROLLUP_KEEP_TAIL) -> tuple[list, tuple] | None:
-    """取一段待压缩的事件；不足 trigger 返回 None。
-
-    返回 (事件列表, 覆盖区间)。留最近 `keep_tail` 条不压，正在进行的工具组不拆。
-    """
-    if store is None or not getattr(store, "available", False) or not session_id:
-        return None
-    events = store.load(session_id=session_id)
-    pending = uncovered_events(events)
-    if len(pending) < trigger:
-        return None
-    head = pending[:-keep_tail] if keep_tail else pending
-    head = _drop_tail_groups(head)
-    if not head:
-        return None
-    return head, (head[0].seq, head[-1].seq)
-
-
-def _drop_tail_groups(events: list) -> list:
-    """去掉末尾未闭合的工具组，避免摘要切断一次调用的记录。"""
-    if not events:
-        return events
-    calls: dict[str, int] = {}
-    for event in events:
-        if event.type == "tool_call" and event.group_id:
-            calls[event.group_id] = calls.get(event.group_id, 0) + 1
-        elif event.type == "tool_result" and event.group_id:
-            calls[event.group_id] = calls.get(event.group_id, 0) - 1
-    incomplete = {gid for gid, count in calls.items() if count > 0}
-    if not incomplete:
-        return events
-    kept = []
-    for event in events:
-        if event.group_id in incomplete:
-            break
-        kept.append(event)
-    return kept
-
-
-def write_rollup(store, session_id: str, events: list, covers: tuple,
-                 gateway, run_in_background=None) -> bool:
-    """把一段事件压成摘要写回本会话；原文由 `covers` 在投影时隐藏。"""
-    transcript = flatten_events(events)
+def write_rollup(store, session_id: str, lines: list, covers: tuple,
+                 gateway, run_in_background=None, on_done=None) -> bool:
+    """把一段对话压成摘要写回本会话；原文由 `covers` 在投影时隐藏。返回 True 时 `on_done` 必被调用一次。"""
+    transcript = "\n".join(lines)
     if not transcript.strip():
         return False
 
     def work():
         try:
-            reply = gateway.complete(summary_messages(transcript), max_tokens=512)
-        except Exception as e:
-            logger.warning(f"[playtogether] rollup call failed: {e}")
-            return
-        text = (getattr(reply, "content", "") or "").strip()
-        if not text:
-            return
-        try:
-            store.append("summary", {"text": text}, session_id=session_id,
-                         refs={"covers": [int(covers[0]), int(covers[1])]})
-            logger.info(f"[playtogether] rollup written, covers {covers}")
-        except Exception as e:
-            logger.warning(f"[playtogether] rollup write failed: {e}")
+            _compress(store, session_id, transcript, covers, gateway)
+        finally:
+            if on_done is not None:
+                on_done()
 
     if run_in_background is not None:
         run_in_background(work)
     else:
         work()
+    return True
+
+
+def _compress(store, session_id: str, transcript: str, covers: tuple, gateway) -> bool:
+    """调一次模型并写回摘要；调用或写回失败只记日志。"""
+    try:
+        reply = gateway.complete(summary_messages(transcript), max_tokens=512)
+    except Exception as e:
+        logger.warning(f"[playtogether] rollup call failed: {e}")
+        return False
+    text = (getattr(reply, "content", "") or "").strip()
+    if not text:
+        return False
+    try:
+        append_summary(store, session_id, text, covers)
+    except Exception as e:
+        logger.warning(f"[playtogether] rollup write failed: {e}")
+        return False
+    logger.info(f"[playtogether] rollup written, covers {covers}")
     return True
 
 

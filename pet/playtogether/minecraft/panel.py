@@ -74,7 +74,7 @@ class MinecraftPanel(QWidget):
         self._drag_pos: QPoint | None = None
         self._pet_window = None
         self._login = None
-
+        self._login_account = ""
         self.setObjectName("playtogetherPanel")
         self.setWindowTitle(self.TITLE)
         self.setFixedWidth(self.WIDTH)
@@ -330,8 +330,10 @@ class MinecraftPanel(QWidget):
         form.addRow("登录账号", account_box)
 
     def _build_runtime(self, form: QFormLayout) -> None:
-        self._entries = self._int_field(10, 2000, "context_entries", 50)
-        self._tokens = self._int_field(1024, 200000, "context_tokens", 32768)
+        self._entries = self._int_field(10, 2000, "context_entries",
+                                        config.PLAYTOGETHER_CONTEXT_ENTRIES)
+        self._tokens = self._int_field(1024, 200000, "context_tokens",
+                                       config.PLAYTOGETHER_CONTEXT_TOKENS)
         self._commands = QCheckBox("允许执行服务器指令")
         self._commands.setChecked(bool(self._game_config.get("allow_commands", False)))
 
@@ -444,17 +446,28 @@ class MinecraftPanel(QWidget):
 
         self._login = login.LoginProcess(
             account, login.auth_directory(), node=config.PLAY_BRIDGE_NODE)
+        self._login_account = account
         self._login_btn.setEnabled(False)
         self._show_login_hint("正在申请设备码…")
-        self._login.start(
-            on_code=lambda url, code: self.login_code.emit(url, code),
-            on_done=lambda profile, error: self.login_done.emit(profile, error))
+        try:
+            self._login.start(
+                on_code=lambda url, code: self.login_code.emit(url, code),
+                on_done=lambda profile, error: self.login_done.emit(profile, error))
+        except Exception as e:
+            self._login = None
+            self._login_account = ""
+            self._login_btn.setEnabled(True)
+            self._show_login_hint(f"拉起登录进程失败：{e}")
+            return
         self._login_timer.start()
 
     def _logged_in(self) -> bool:
-        """已登录 = 填了账号且存在缓存；账号清空即视为未登录。"""
+        """已登录 = 填了账号、存在缓存，且缓存就是该账号的。"""
         account = self._connection_inputs["auth_account"].text().strip()
-        return bool(account) and login.has_cache(login.auth_directory())
+        if not account or not login.has_cache(login.auth_directory()):
+            return False
+        cached = login.cached_account(login.auth_directory())
+        return not cached or cached == account
 
     def _on_login_btn(self) -> None:
         """登录态下按钮是「退出登录」，否则是「登录」。"""
@@ -529,6 +542,9 @@ class MinecraftPanel(QWidget):
         if error:
             self._show_login_hint(f"登录失败：{error}")
             return
+        if self._login_account:
+            login.remember_account(login.auth_directory(), self._login_account)
+        self._login_account = ""
         self._refresh_login_state()
         self._message.setText("")
 
@@ -553,8 +569,10 @@ class MinecraftPanel(QWidget):
         raw = self._connection_inputs["owner_names"].text()
         values["owner_names"] = [
             part.strip() for part in raw.replace(",", "，").split("，") if part.strip()]
-        values["context_entries"] = self._read_int(self._entries, 50)
-        values["context_tokens"] = self._read_int(self._tokens, 32768)
+        values["context_entries"] = self._read_int(
+            self._entries, config.PLAYTOGETHER_CONTEXT_ENTRIES)
+        values["context_tokens"] = self._read_int(
+            self._tokens, config.PLAYTOGETHER_CONTEXT_TOKENS)
         values["allow_commands"] = self._commands.isChecked()
         try:
             save_game_config(values)

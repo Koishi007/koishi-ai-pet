@@ -6,6 +6,7 @@ import pytest
 
 from pet.brain.base import BrainMixin, ContextEntry
 from pet.brain.context_builder import ContextBuilder
+from pet.brain.projection import elastic_cap
 from pet.config import config
 
 
@@ -65,9 +66,9 @@ class TestPoolCapUnified:
         brain = _brain([])
         for i in range(20):
             brain.add_context(role="user", content=f"消息{i}")
-        # 池子上界 = 配置值 + 批量淘汰软上限（见 spec §3）；
+        # 池子上界 = 配置值按 ELASTIC_RATIO 放大后的弹性上限；
         # 断言直接对照配置值而非 brain._MAX_ENTRIES，避免用被测实现自证其行为。
-        assert brain.context_count() <= config.CONTEXT_HISTORY_ENTRIES + BrainMixin._EVICT_BATCH_SIZE
+        assert brain.context_count() <= elastic_cap(config.CONTEXT_HISTORY_ENTRIES)
 
     def test_orphan_config_keys_removed(self):
         with pytest.raises(AttributeError):
@@ -80,10 +81,10 @@ class TestPoolCapUnified:
 
 
 class TestEvictContextNegativeBaseLimit:
-    """摘要与工具调用的预留席位超过上限时，普通对话要全部被淘汰进摘要队列，
+    """摘要与工具调用的预留席位超过上限时，普通对话要全部被淘汰，
     不能因为 base_limit 变负而被负数切片误保留。"""
 
-    def test_normal_chats_all_queued_when_reserved_slots_exceed_cap(self, monkeypatch):
+    def test_normal_chats_all_evicted_when_reserved_slots_exceed_cap(self, monkeypatch):
         monkeypatch.setattr(config, "CONTEXT_HISTORY_ENTRIES", 1)
         entries = (
             [_entry(f"摘要{i}", summary=True, age_s=100 + i) for i in range(2)]
@@ -94,7 +95,6 @@ class TestEvictContextNegativeBaseLimit:
 
         remaining_normal = [e for e in brain._context if not e.is_summary]
         assert remaining_normal == []
-        assert len(brain._pending_summary_queue) == 8
 
 
 class TestInjectionCoversWholePool:
@@ -104,7 +104,7 @@ class TestInjectionCoversWholePool:
     def test_pool_ceiling_is_eviction_soft_limit(self, monkeypatch):
         monkeypatch.setattr(config, "CONTEXT_HISTORY_ENTRIES", 5)
         brain = _brain([])
-        assert brain._MAX_POOL_ENTRIES == 5 + BrainMixin._EVICT_BATCH_SIZE
+        assert brain._MAX_POOL_ENTRIES == elastic_cap(5)
 
     def test_builders_request_whole_pool(self, monkeypatch):
         """两个多轮构建入口传的必须是池子上界 _MAX_POOL_ENTRIES。"""
@@ -123,4 +123,4 @@ class TestInjectionCoversWholePool:
         builder._build_multi_turn_autonomous("系统提示", "", False, None)
         builder._build_multi_turn_chat("系统提示", "你好", "", False, None)
 
-        assert seen == [5 + BrainMixin._EVICT_BATCH_SIZE] * 2
+        assert seen == [elastic_cap(5)] * 2

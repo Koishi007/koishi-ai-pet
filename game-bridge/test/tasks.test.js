@@ -90,9 +90,26 @@ test('打断时发回执并清空排队', async () => {
   assert.strictEqual(stopped.dropped, 1);
   assert.deepStrictEqual(aborted, ['挨打']);
 
+  const receipts = doneEvents(events);
+  const current = receipts.find((payload) => payload.kind === 'dig');
+  const queued = receipts.find((payload) => payload.kind === 'place');
+  assert.strictEqual(current.headline, 'dig 被打断（挨打）');
+  assert.strictEqual(current.ok, false);
+  // 排队中的那条也已受理，不能静默丢弃
+  assert.strictEqual(queued.headline, 'place 还没开始就被打断（挨打）');
+  assert.strictEqual(queued.ok, false);
+});
+
+test('打断回执带上 op 给的进度', async () => {
+  const { runner, events } = makeRunner();
+  const op = new StubOp('script', () => new Promise(() => {}));
+  op.progress = () => '已执行 2 步，最后一步 dig';
+  runner.enqueue(op);
+  await tick();
+
+  runner.abort('主人说话');
   const [payload] = doneEvents(events);
-  assert.strictEqual(payload.headline, 'dig 被打断（挨打）');
-  assert.strictEqual(payload.ok, false);
+  assert.strictEqual(payload.headline, 'script 被打断（主人说话），已执行 2 步，最后一步 dig');
 });
 
 test('快照报告当前任务与排队数', async () => {

@@ -69,8 +69,8 @@ SYSTEM_HINTS = {
     "query": ("主人在说", "先接话回应主人，再继续当前行动"),
     "tick": ("提醒", "记着这件事，有话顺口带一句即可"),
     "self_start": _SELF_DRIVE,
-    # 脚本结果本体投影成 role:tool；接力轮与自驱同属一个自主循环，复用同一块
-    "task_done": _SELF_DRIVE,
+    # 脚本结果本体投影成 role:tool；这里只提示回执本身，被打断时先看主人说了什么
+    "task_done": ("动作回执", "完成后接着做或收尾；被打断先看主人的话，脚本细节用 script_result 查"),
 }
 
 

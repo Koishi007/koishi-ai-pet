@@ -477,6 +477,9 @@ class SettingsTabs:
         sched_form.addRow("", f.check("SCHEDULER_AUTO_START_MID", "默认开启自动行动"))
         sched_form.addRow("每轮注入上下文数量上限:",
                          f.line("CONTEXT_HISTORY_ENTRIES", "15", QIntValidator(1, 50)))
+        entries = f.line("PLAYTOGETHER_CONTEXT_ENTRIES", "50", QIntValidator(1, 2000))
+        sched_form.addRow("一起玩上下文基础条数:", entries)
+        sched_form.addRow("", _hint("注入上限与摘要触发按 1.4 倍放大；游戏面板里的同名设置优先"))
         note_mode = f.combo("CONTEXT_SYSTEM_NOTE_MODE", ["reminder", "merge"])
         note_mode.setItemText(0, "环境记录与摘要原位保留")
         note_mode.setItemText(1, "环境记录与摘要并入系统提示")

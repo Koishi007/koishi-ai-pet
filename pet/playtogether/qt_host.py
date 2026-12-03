@@ -102,6 +102,12 @@ class PlaytogetherSessionHost:
             session.end(reason="bridge_gone")
             self.sync_ticker()
             return
+        client = getattr(session, "client", None)
+        if session.has_active_session() and client is not None and getattr(client, "closed", False):
+            # 进程还在但 WebSocket 已断：同样当作桥没了
+            session.end(reason="bridge_gone")
+            self.sync_ticker()
+            return
         delay = session.tick()
         if not session.has_active_session():
             self.sync_ticker()

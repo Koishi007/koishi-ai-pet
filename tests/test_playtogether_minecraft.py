@@ -102,11 +102,15 @@ class TestPromptGuide:
         adapter.client.catalog = [
             {"name": "goto", "args": {"x": "number", "range": "number?"},
              "returns": "{position:{x,y,z}}", "desc": "寻路到坐标"},
-            {"name": "script", "args": {"code": "string"}, "desc": "脚本自身不列"},
+            {"name": "script", "args": {"code": "string"}, "desc": "脚本自身不列",
+             "scriptable": False},
+            {"name": "voxel_snapshot", "args": {}, "desc": "体素数据不列",
+             "scriptable": False},
         ]
         text = adapter.prompt_guide()
         assert "- goto(x:number, range:number?) → {position:{x,y,z}} 寻路到坐标" in text
         assert "\n- script(" not in text
+        assert "\n- voxel_snapshot(" not in text
 
     def test_guide_has_a_script_section_with_runnable_examples(self):
         """示例是模型照抄的模板，必须覆盖入口、循环与返回值三种用法。"""
@@ -210,7 +214,7 @@ class TestSelfStartWishes:
 
 
 class TestTools:
-    """会话工具：四个入口随会话出现与消失，start 与 stop 常驻。"""
+    """会话工具随会话出现与消失，start 与 stop 常驻。"""
 
     @staticmethod
     def tool():
@@ -231,7 +235,8 @@ class TestTools:
         adapter = make_adapter()
         adapter.attach_tools(FakeClient())
         try:
-            assert {"script", "script_status", "state", "cancel"} <= set(tool.methods)
+            assert {"script", "script_result", "cancel", "view"} <= set(tool.methods)
+            assert "state" not in tool.methods
         finally:
             adapter.detach_tools()
 
@@ -241,7 +246,7 @@ class TestTools:
         adapter.attach_tools(FakeClient())
         adapter.detach_tools()
         assert {"start", "stop"} <= set(tool.methods)
-        assert not {"script", "script_status", "state", "cancel"} & set(tool.methods)
+        assert not {"script", "script_result", "cancel", "view"} & set(tool.methods)
 
     def test_script_declares_code_and_timeout(self):
         tool = self.tool()
@@ -255,15 +260,15 @@ class TestTools:
         finally:
             adapter.detach_tools()
 
-    def test_state_handler_returns_bridge_fields(self):
+    def test_cancel_handler_returns_bridge_fields(self):
         tool = self.tool()
-        client = FakeClient({"headline": "在 (0, 64, 0)", "body": "", "data": {"x": 0}})
+        client = FakeClient({"headline": "已取消", "body": "", "data": {"x": 0}})
         adapter = make_adapter(client)
         adapter.attach_tools(client)
         try:
-            out = tool.methods["state"].handler()
-            assert out["headline"] == "在 (0, 64, 0)"
-            assert client.calls == ["state"]
+            out = tool.methods["cancel"].handler()
+            assert out["headline"] == "已取消"
+            assert client.calls == ["cancel"]
         finally:
             adapter.detach_tools()
 
@@ -274,14 +279,12 @@ class TestTools:
         adapter.attach_tools(client)
         try:
             out = tool.methods["script"].handler(code="return 1", timeout=30)
-            assert "受理" in out["headline"]
+            assert isinstance(out["headline"], str) and out["headline"]
             assert client.calls == ["script"]
         finally:
             adapter.detach_tools()
 
-    def test_sync_handler_raises_bridge_error(self):
-        import pytest
-
+    def test_sync_handler_reports_bridge_error(self):
         from pet.playtogether.bridge import BridgeError
 
         tool = self.tool()
@@ -289,8 +292,10 @@ class TestTools:
         adapter = make_adapter(client)
         adapter.attach_tools(client)
         try:
-            with pytest.raises(BridgeError):
-                tool.methods["state"].handler()
+            result = tool.methods["cancel"].handler()
+            assert result["code"] == "timeout"
+            assert result["error"] == "timeout"
+            assert result["hint"]
         finally:
             adapter.detach_tools()
 
@@ -303,7 +308,7 @@ class TestTools:
         adapter.attach_tools(client)
         try:
             out = tool.methods["script"].handler(code="return 1")
-            assert "未受理" in out["headline"]
+            assert out["data"]["code"] == "timeout"
         finally:
             adapter.detach_tools()
 

@@ -32,6 +32,9 @@ CONNECT_TIMEOUT_S = 90.0
 # 启动失败时并入原因的 stderr 尾部行数
 _STDERR_TAIL_LINES = 5
 
+# 单帧上限：体素快照 radius=48、height=64 时 base64 约 1.6 MB，默认 1 MiB 会以 1009 关掉连接
+MAX_FRAME_BYTES = 4 * 1024 * 1024
+
 # 桥的 stderr 里算真错误的关键字；其余按流水记 debug
 _STDERR_ERROR = re.compile(r"\berror\b|\s失败\b|unhandled|rejection|TimeoutError", re.I)
 
@@ -93,6 +96,10 @@ def reap_stale_bridges(directory: str) -> int:
             continue
         try:
             if not _is_bridge_process(proc, target):
+                continue
+            # 父进程还在跑的桥属于另一只桌宠，不能回收
+            parent = proc.parent()
+            if parent is not None and "python" in (parent.name() or "").lower():
                 continue
             proc.terminate()
             proc.wait(timeout=5)
@@ -293,7 +300,8 @@ class PlaytogetherBridgeClient:
         import websockets
 
         try:
-            async with websockets.connect(f"ws://127.0.0.1:{self._port}") as ws:
+            async with websockets.connect(f"ws://127.0.0.1:{self._port}",
+                                          max_size=MAX_FRAME_BYTES) as ws:
                 self._ws = ws
                 try:
                     await self._handshake(ws)

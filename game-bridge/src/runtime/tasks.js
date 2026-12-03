@@ -9,9 +9,10 @@ class TaskRunner {
     const opts = options || {};
     this._emit = opts.emit || (() => {});
     this._onAbort = opts.onAbort || (() => {});
-    this._now = opts.now || (() => Date.now());
     this._current = null;
     this._queue = [];
+    // 取消后任务体还在收尾；这个 promise 落定前不启动下一条，避免两条动作在桥上重叠
+    this._pendingDone = null;
   }
 
   /** 当前任务；没有则 null。 */
@@ -23,6 +24,12 @@ class TaskRunner {
   latest() {
     if (this._current) return this._current;
     return this._queue.length ? this._queue[0] : null;
+  }
+
+  /** 正在跑或排队的任务里有这个名字。 */
+  contains(name) {
+    if (this._current && this._current.name === name) return true;
+    return this._queue.some((op) => op.name === name);
   }
 
   /** 当前任务、排队数与已运行时长的只读快照。 */
@@ -64,6 +71,8 @@ class TaskRunner {
     for (const op of this._queue) {
       op.cancel(reason);
       op.settled = true;
+      // 排队中的调用也已受理，模型那边还挂着，静默丢弃会留下一条没有回执的调用
+      this.emitTaskDone(op, { ok: false, interrupted: true, queued: true, reason });
     }
     this._current = null;
     this._queue = [];
@@ -78,6 +87,7 @@ class TaskRunner {
       this.emitTaskDone(current, {
         ok: false, interrupted: true, reason: current.reason || reason,
       });
+      this._holdUntilDone(current);
     }
     return { current, dropped };
   }
@@ -90,7 +100,7 @@ class TaskRunner {
     current.settled = true;
     this._current = null;
     this.emitTaskDone(current, { ok: true, note });
-    this._drain();
+    this._holdUntilDone(current);
     return true;
   }
 
@@ -98,9 +108,10 @@ class TaskRunner {
   reset() {
     const dropped = (this._current ? 1 : 0) + this._queue.length;
     if (dropped) log('tasks', `清空 ${dropped} 个任务`);
-    if (this._current) {
-      this._current.cancel('重置');
-      this._current.settled = true;
+    const current = this._current;
+    if (current) {
+      current.cancel('重置');
+      current.settled = true;
     }
     for (const op of this._queue) {
       op.cancel('重置');
@@ -108,16 +119,22 @@ class TaskRunner {
     }
     this._current = null;
     this._queue = [];
+    if (current) this._holdUntilDone(current);
   }
 
   /** 一条任务回执：完成、失败、被打断都走这里。 */
   emitTaskDone(op, opts) {
     const options = opts || {};
+    const progress = options.interrupted && !options.queued && typeof op.progress === 'function'
+      ? op.progress()
+      : '';
     const head = options.note || (options.ok
       ? `${op.name} 完成`
-      : options.interrupted
-        ? `${op.name} 被打断（${options.reason || '外部原因'}）`
-        : `${op.name} 失败：${options.error || '未知原因'}`);
+      : options.queued
+        ? `${op.name} 还没开始就被打断（${options.reason || '外部原因'}）`
+        : options.interrupted
+          ? `${op.name} 被打断（${options.reason || '外部原因'}）${progress ? `，${progress}` : ''}`
+          : `${op.name} 失败：${options.error || '未知原因'}`);
     this._emit('task_done', {
       headline: head,
       kind: op.name,
@@ -130,7 +147,7 @@ class TaskRunner {
   }
 
   _drain() {
-    if (this._current) return;
+    if (this._current || this._pendingDone) return;
     const next = this._queue.shift();
     if (!next) return;
     if (next.settled) {
@@ -167,6 +184,15 @@ class TaskRunner {
         this._finish(next);
         this.emitTaskDone(next, { ok: false, error: error && error.message });
       });
+  }
+
+  /** 取消或结算后等任务体收尾，再放行队列。 */
+  _holdUntilDone(op) {
+    const release = () => {
+      this._pendingDone = null;
+      this._drain();
+    };
+    this._pendingDone = Promise.resolve(op.done).then(release, release);
   }
 
   _finish(op) {

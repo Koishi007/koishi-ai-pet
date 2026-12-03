@@ -30,6 +30,7 @@ function createReactions(ctx) {
   let boundBot = null;
   let lastAt = {};
   let ownerHurt = null;
+  let defendGoal = null;
 
   /** 反应冷却：同一反应在窗口内只触发一次，避免周期性抖动。 */
   function cooled(name, now, windowMs) {
@@ -165,17 +166,7 @@ function createReactions(ctx) {
       return;
     }
 
-    // 怪贴脸：有家伙就还手，打不过不动，怎么处理由模型决定
     const close = hostilesNear(bot, 5)[0];
-    if (close && (bot.health || 0) > 8) {
-      if (canFight(bot, close.name) && cooled('hostile', now)) {
-        swingAt(bot, close.entity).catch(() => {});
-        report({
-          headline: `${close.name} 靠过来了`, act: 'fight', key: 'reaction:fight',
-        }, '还了一下手');
-      }
-      return;
-    }
 
     if (FIRE_BLOCKS.includes(inDanger) || FIRE_BLOCKS.includes(above)) {
       if (cooled('fire', now)) {
@@ -195,6 +186,17 @@ function createReactions(ctx) {
         report({
           headline: `头顶有${above}`, act: 'escape_falling', key: 'reaction:falling',
         }, '往前挪开了');
+      }
+      return;
+    }
+
+    // 怪贴脸：先逃开火与落石，再谈还手；打不过不动，怎么处理由模型决定
+    if (close && (bot.health || 0) > 8) {
+      if (canFight(bot, close.name) && cooled('hostile', now)) {
+        swingAt(bot, close.entity).catch(() => {});
+        report({
+          headline: `${close.name} 靠过来了`, act: 'fight', key: 'reaction:fight',
+        }, '还了一下手');
       }
       return;
     }
@@ -242,6 +244,7 @@ function createReactions(ctx) {
     const now = Date.now();
     if (!ownerHurt || now - ownerHurt.at > OWNER_HURT_WINDOW_MS) {
       ownerHurt = null;
+      defendGoal = null;
       return;
     }
     const record = bot.players && bot.players[ownerHurt.name];
@@ -252,6 +255,8 @@ function createReactions(ctx) {
     if (!canFight(bot, target.name)) return;
     if (!cooled('defend', now, DEFEND_COOLDOWN_MS)) return;
     const at = target.entity.position;
+    if (defendGoal && defendGoal.distanceTo(at) < 2) return;
+    defendGoal = at.clone();
     ctx.tasks.abort('去帮主人');
     if (bot.pathfinder) bot.pathfinder.setGoal(goalsNear(at.x, at.y, at.z, 3));
     report({
@@ -283,6 +288,7 @@ function createReactions(ctx) {
     }
     lastAt = {};
     ownerHurt = null;
+    defendGoal = null;
   }
 
   return {

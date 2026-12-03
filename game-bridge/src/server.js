@@ -9,6 +9,16 @@ const { Throttle, CLASSES } = require('./throttle');
 
 const REPLY_TIMEOUT_MS = 10000;
 
+/** 对端已关闭时 send 会抛错；回包失败只意味着调用方等超时，不值得让桥崩。 */
+function send(socket, text) {
+  if (!socket || socket.readyState !== 1) return;
+  try {
+    socket.send(text);
+  } catch (error) {
+    // 连接刚断开，丢弃回包
+  }
+}
+
 class BridgeServer {
   constructor(options) {
     this.token = options.token;
@@ -56,7 +66,7 @@ class BridgeServer {
   _onMessage(socket, raw) {
     const parsed = protocol.parse(raw);
     if (!parsed.ok) {
-      socket.send(protocol.reply('', false, { code: parsed.code, reason: parsed.reason }));
+      send(socket, protocol.reply('', false, { code: parsed.code, reason: parsed.reason }));
       return;
     }
     const message = parsed.message;
@@ -68,7 +78,7 @@ class BridgeServer {
       this._onCall(socket, message);
       return;
     }
-    socket.send(protocol.reply(message.id || '', false, { code: protocol.CODES.BAD_MESSAGE }));
+    send(socket, protocol.reply(message.id || '', false, { code: protocol.CODES.BAD_MESSAGE }));
   }
 
   _onHello(socket, message) {
@@ -76,12 +86,12 @@ class BridgeServer {
     if (!checked.ok) {
       const extra = { code: checked.code };
       if (checked.supported) extra.supported = checked.supported;
-      socket.send(protocol.reply(message.id, false, extra));
+      send(socket, protocol.reply(message.id, false, extra));
       socket.close();
       return;
     }
     if (message.token !== this.token) {
-      socket.send(protocol.reply(message.id, false, { code: protocol.CODES.UNAUTHORIZED }));
+      send(socket, protocol.reply(message.id, false, { code: protocol.CODES.UNAUTHORIZED }));
       socket.close();
       return;
     }
@@ -89,13 +99,13 @@ class BridgeServer {
     this._authenticated = true;
     this._impl = registry.get(this.game);
     if (!this._impl) {
-      socket.send(protocol.reply(message.id, false, {
+      send(socket, protocol.reply(message.id, false, {
         code: protocol.CODES.UNKNOWN_OP, reason: `未登记的游戏：${this.game}`,
       }));
       return;
     }
 
-    socket.send(protocol.reply(message.id, true, { game: this.game }));
+    send(socket, protocol.reply(message.id, true, { game: this.game }));
     this._connectGame();
   }
 
@@ -131,7 +141,8 @@ class BridgeServer {
     this._flushTimer = setTimeout(() => {
       this._flushTimer = null;
       for (const item of this._throttle.flush()) {
-        this._broadcast(protocol.event(item.payload.__event || 'event', item.payload));
+        const { __event, ...body } = item.payload;
+        this._broadcast(protocol.event(__event || 'event', body));
       }
       this._scheduleFlush();
     }, delay);
@@ -140,32 +151,35 @@ class BridgeServer {
 
   async _onCall(socket, message) {
     if (!this._authenticated) {
-      socket.send(protocol.reply(message.id, false, { code: protocol.CODES.UNAUTHORIZED }));
+      send(socket, protocol.reply(message.id, false, { code: protocol.CODES.UNAUTHORIZED }));
       return;
     }
     const checked = protocol.validateCall(message);
     if (!checked.ok) {
-      socket.send(protocol.reply(message.id, false, { code: checked.code, reason: checked.reason }));
+      send(socket, protocol.reply(message.id, false, { code: checked.code, reason: checked.reason }));
       return;
     }
     if (!this._impl) {
-      socket.send(protocol.reply(message.id, false, { code: protocol.CODES.NOT_CONNECTED }));
+      send(socket, protocol.reply(message.id, false, { code: protocol.CODES.NOT_CONNECTED }));
       return;
     }
 
-    const known = this._impl.catalog().some((op) => op.name === message.op);
-    if (!known) {
-      socket.send(protocol.reply(message.id, false, {
+    const entry = this._impl.catalog().find((op) => op.name === message.op);
+    if (!entry) {
+      send(socket, protocol.reply(message.id, false, {
         code: protocol.CODES.UNKNOWN_OP, reason: message.op,
       }));
       return;
     }
-
+    // 免得等结果的 op 先被这里的兜底超时掐掉
+    const guardMs = Math.max(REPLY_TIMEOUT_MS, Number(entry.timeout || 0) * 1000 + 1000);
     let timer = null;
+    let timedOut = false;
     const guard = new Promise((resolve) => {
-      timer = setTimeout(() => resolve({
-        ok: false, code: protocol.CODES.TIMEOUT,
-      }), REPLY_TIMEOUT_MS);
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve({ ok: false, code: protocol.CODES.TIMEOUT });
+      }, guardMs);
       if (timer.unref) timer.unref();
     });
 
@@ -173,24 +187,28 @@ class BridgeServer {
       const result = await Promise.race([this._impl.call(message.op, checked.args,
         { toolCallId: checked.toolCallId }), guard]);
       clearTimeout(timer);
+      if (timedOut && this._impl) {
+        // 兜底超时后动作还在跑，顺手停掉，别让桥继续操作世界
+        this._impl.call('cancel', {}, {}).catch(() => {});
+      }
       if (result && result.ok === false) {
-        socket.send(protocol.reply(message.id, false, {
+        send(socket, protocol.reply(message.id, false, {
           code: result.code || protocol.CODES.OP_FAILED, reason: result.reason,
         }));
         return;
       }
-      socket.send(protocol.reply(message.id, true, { data: (result && result.data) || {} }));
+      send(socket, protocol.reply(message.id, true, { data: (result && result.data) || {} }));
     } catch (error) {
       clearTimeout(timer);
-      socket.send(protocol.reply(message.id, false, {
-        code: protocol.CODES.OP_FAILED, reason: String(error && error.message || error),
+      send(socket, protocol.reply(message.id, false, {
+        code: (error && error.code) || protocol.CODES.OP_FAILED,
+        reason: String(error && error.message || error),
       }));
     }
   }
 
   _broadcast(text) {
-    if (!this._client || this._client.readyState !== 1) return;
-    this._client.send(text);
+    send(this._client, text);
   }
 
   close() {

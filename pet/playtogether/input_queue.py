@@ -3,7 +3,7 @@
 import time
 from dataclasses import dataclass
 
-from pet.playtogether.input_types import Joins, lookup
+from pet.playtogether.input_types import PRIORITY_EVENT, Joins, lookup
 
 DEFAULT_CAP = 200
 
@@ -35,6 +35,7 @@ class InputQueue:
         self._next_seq = 1
         self._dropped = 0
         self._dropped_unread = 0
+        self._evicted: list[int] = []
 
     def __len__(self) -> int:
         return len(self._items)
@@ -57,9 +58,16 @@ class InputQueue:
 
     def _evict(self) -> None:
         while len(self._items) > self._cap:
-            del self._items[self._evict_index()]
+            index = self._evict_index()
+            self._evicted.append(self._items[index].seq)
+            del self._items[index]
             self._dropped += 1
             self._dropped_unread += 1
+
+    def take_evicted(self) -> list[int]:
+        """取走被丢弃条目的序号，供持有者清理按序号记的映射。"""
+        seqs, self._evicted = self._evicted, []
+        return seqs
 
     def _evict_index(self) -> int:
         """丢弃优先级：最老的捎带档，其次非控制条目，最后才动控制条目。"""
@@ -104,6 +112,22 @@ class InputQueue:
                 taken.append(entry)
         return self._remove(taken)
 
+    def take_steer(self) -> list[Entry]:
+        """取走墙之前的事件急件，供在途那一轮插话；自驱条目不算。"""
+        wall = self._wall()
+        taken = [entry for entry in self._items[:wall]
+                 if entry.urgent and entry.priority == PRIORITY_EVENT
+                 and lookup(entry.type).delivery.joins is Joins.ANY_CALL]
+        return self._remove(taken)
+
+    def restore(self, entries: list[Entry]) -> None:
+        """把没被取走的条目放回队列；按序号重排。"""
+        if not entries:
+            return
+        self._items.extend(entries)
+        self._items.sort(key=lambda entry: entry.seq)
+        self._evict()
+
     def next_controls(self) -> list[Entry]:
         """墙上的控制条目；不出队，供循环判空。"""
         wall = self._wall()
@@ -116,14 +140,17 @@ class InputQueue:
     def clear_types(self, *types: str) -> int:
         """清掉指定类型的条目，返回清掉的条数。"""
         wanted = set(types)
-        count = sum(1 for entry in self._items if entry.type in wanted)
+        kept = [entry for entry in self._items if entry.type not in wanted]
+        count = len(self._items) - len(kept)
         if count:
-            self._items = [entry for entry in self._items if entry.type not in wanted]
+            self._evicted.extend(entry.seq for entry in self._items if entry.type in wanted)
+            self._items = kept
         return count
 
     def clear_all(self) -> int:
         """清空队列，返回清掉的条数。"""
         count = len(self._items)
+        self._evicted.extend(entry.seq for entry in self._items)
         self._items = []
         return count
 

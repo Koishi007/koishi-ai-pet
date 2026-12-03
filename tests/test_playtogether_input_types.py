@@ -61,9 +61,9 @@ class TestSystemTypes:
         spec = lookup("task_done")
         assert spec.completion is True
         assert spec.event_type == "tool_result"
-        # 接力轮与自驱共用同一个块
-        assert spec.label == lookup("self_start").label
-        assert spec.hint == lookup("self_start").hint
+        # 回执用自己的块，不复用自驱提示
+        assert spec.label
+        assert spec.hint
 
     def test_query_maps_to_user_msg(self):
         assert lookup("query").event_type == "user_msg"

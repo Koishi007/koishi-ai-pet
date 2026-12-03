@@ -47,7 +47,7 @@
 | `pet/brain/memory_merge.py` | 事件记忆汇总：整点把同主题的 event 与 conversation 记忆合并成一条 event。 | `parse_groups()` `run_merge()` |
 | `pet/brain/output.py` | LLM 决策的输出契约：行为输出、字段白名单与取消信号，供解析、存储与编排共同引用。 | `normalize_emotion()` `CancelledError` `ActionStep` `BehaviorOutput` `sanitize_assistant_fields()` |
 | `pet/brain/parsing.py` | LLM 输出解析：把文本行 / 流式 chunk 收敛成 BehaviorOutput。 | `BehaviorSink` `parse_deltas()` `parse_mood_line()` `parse_vitals_line()` `parse_action_line()` `InlineTagNormalizer` |
-| `pet/brain/projection.py` | 事件日志到 `Message[]` 的投影：纯函数，只依赖事件、Profile 与 Budget。 | `Profile` `Budget` `_Group` `_Item` `project()` `degrade_messages()` |
+| `pet/brain/projection.py` | 事件日志到 `Message[]` 的投影：纯函数，只依赖事件、Profile 与 Budget。 | `elastic_cap()` `Profile` `Budget` `_Group` `_Item` `project()` |
 | `pet/brain/prompts.py` | 系统提示词分层组装 | `_Lazy` `invalidate_action_section()` `action_range()` `history_note()` `build_attention_hint()` `build_system_prompt()` |
 | `pet/brain/providers/__init__.py` | 供应商边界：对话协议、能力声明与连接参数。 | `Capabilities` `LLMConnection` `ChatProvider` |
 | `pet/brain/providers/gemini_provider.py` | Google Gemini 通道：消息编码、流式解码、异常映射与思考强度。 | `encode_contents()` `encode_tools()` `GeminiProvider` `_GeminiStream` |
@@ -55,7 +55,7 @@
 | `pet/brain/providers/registry.py` | 通道登记表：有哪些通道、每个通道读哪些配置键。 | `provider_names()` `channel_choices()` `url_placeholder()` `normalize_provider()` `config_keys()` `shared_keys()` |
 | `pet/brain/reasoning.py` | 推理强度的中性档位：取值域、端点预设与归一化。 | `normalize()` `parse_efforts()` `preset_efforts()` `effective_efforts()` |
 | `pet/brain/repair.py` | 格式修复重试：缺少必填字段时改写 messages 再跑一次。 | `action_bounds()` `action_requirement()` `missing_required()` `retry_if_incomplete()` `repair_messages()` |
-| `pet/brain/summary.py` | 摘要流水线的执行端：把上下文淘汰产生的待摘要条目压成一句写回上下文。 | `SummaryHooks` `flush_summaries()` `summarize_with_llm()` |
+| `pet/brain/summary.py` | 摘要流水线的执行端：从事件日志取未压过的旧对话，压成一句写回上下文。 | `claim()` `release()` `next_batch()` `append_summary()` `SummaryHooks` `flush_summaries()` |
 | `pet/brain/tool_batch.py` | 工具批执行：派发、执行、记账与渲染。 | `BatchResult` `failure_hint()` `is_serial()` `execute_tool_batch()` `tool_brief()` |
 | `pet/brain/tool_budget.py` | 工具轮次的上下文卫生：单条结果裁剪、轮次与压力双阈值、重复调用提醒。 | `prune_text()` `estimate_tokens()` `messages_tokens()` `tools_tokens()` `LoopBudget` `RepeatGuard` |
 | `pet/brain/tool_channel.py` | 工具通道选择：默认 native，端点明确拒绝时逐档降级并缓存结果。 | `ToolChannelState` `default_state()` `is_tool_rejection()` `next_channel()` `replay_args_mode()` `override_for()` |
@@ -70,7 +70,7 @@
 | `pet/cli/table.py` | 内建命令的纯数据表与用法文本 | `usage()` |
 | `pet/cli/types.py` | 终端本地命令的数据类型与返回码 | `LocalResult` `LocalContext` `LocalCommand` |
 | `pet/config.py` | 配置系统：`_KEY_META` 是所有配置项的唯一真源，`settings.json` 存用户覆盖（路径见 `pet/settings.py`）。 | `Config` |
-| `pet/crash_reporter.py` | 崩溃信息收集与持久化 | `CrashReporter` `get_guard()` `install()` `mark_started()` `clear_marker()` |
+| `pet/crash_reporter.py` | 崩溃信息收集与持久化 | `CrashReporter` `get_guard()` `install()` `claim()` `mark_started()` `clear_marker()` |
 | `pet/db.py` | 数据库路径管理 — 集中管理 pet.db 路径与统一连接配置。 | `get_db_path()` `get_conn()` |
 | `pet/file_intake/__init__.py` | 拖入文件的纯逻辑：类型嗅探、解码链、截断与额度、图片闸门、拒绝名单、目录摘要。 |  |
 | `pet/file_intake/image.py` | 图片读取：先 draft 后判像素闸门，通过后再解码与缩放。 | `load_image()` `load_image_with_reason()` |
@@ -98,17 +98,18 @@
 | `pet/playtogether/launcher.py` | 会话发起与收场：依赖检查、桥拉起、适配器装配。本模块不导入 Qt。 | `MissingDependency` `bridge_directory()` `check_dependencies()` `missing_report()` `can_auto_install()` `start_playtogether()` |
 | `pet/playtogether/minecraft/__init__.py` | Minecraft 子包：工具载体、start/stop 方法、终端命令、输入类型与游戏条目登记。 | `register()` |
 | `pet/playtogether/minecraft/core.py` | Minecraft 适配器：观察字段、节奏与收场判定。本模块零 Qt，不描述界面。 | `MinecraftAdapter` |
-| `pet/playtogether/minecraft/login.py` | 正版登录：拉起设备码授权子进程，把验证码与进度交给面板；凭据落在 app_dir()/minecraft_auth。 | `login_script()` `auth_directory()` `node_available()` `has_cache()` `clear_cache()` `LoginProcess` |
+| `pet/playtogether/minecraft/login.py` | 正版登录：拉起设备码授权子进程，把验证码与进度交给面板；凭据落在 app_dir()/minecraft_auth。 | `login_script()` `auth_directory()` `node_available()` `has_cache()` `clear_cache()` `remember_account()` |
 | `pet/playtogether/minecraft/panel.py` | Minecraft 面板：连接设置、运行参数、状态显示与开始结束。 | `config_path()` `example_path()` `load_game_config()` `save_game_config()` `MinecraftPanel` |
 | `pet/playtogether/minecraft/prompt_guide.py` | Minecraft 的提示文本：系统提示块、op 清单、事件分块标题与心愿文案。 | `catalog_text()` `guide_text()` `event_hint()` `wish_text()` `feeling_note()` |
 | `pet/playtogether/minecraft/style.py` | Minecraft 面板样式：选择器留在本模块，取值走 `pet.theme`。 |  |
-| `pet/playtogether/minecraft/tools.py` | 会话工具：脚本入口与它的三个配套，随会话登记、结束后移除。 | `attach_tools()` `detach_tools()` |
+| `pet/playtogether/minecraft/tools.py` | 会话工具：脚本入口与配套方法，随会话登记、结束后移除。 | `attach_tools()` `detach_tools()` |
+| `pet/playtogether/minecraft/voxel_view.py` | 第一人称体素视图：DDA 射线遍历把桥端的方块快照渲染成 RGB 图。 | `color_legend()` `render_view()` `render_png_base64()` |
 | `pet/playtogether/playtogether_catalog.py` | 游戏登记与配置：有哪些游戏、显示名与面板工厂、适配器工厂、各自的私有配置。 | `PlaytogetherEntry` `register_playtogether()` `registered_playtogethers()` `find_playtogether()` `load_playtogethers()` `load_playtogether_settings()` |
 | `pet/playtogether/playtogether_output.py` | 游戏会话的输出规范：`PlaytogetherSessionOutput` 与行标签解析。字段集不含 `Action`/`Mood`/`Vitals`。 | `PlaytogetherSessionOutput` `parse()` |
 | `pet/playtogether/playtogether_prompts.py` | 游戏会话的系统提示：固定段、条件段与任务段分层组装，静态块逐轮不变。 | `section()` `block()` `system_hint()` `build_system_prompt()` |
 | `pet/playtogether/qt_host.py` | Qt 边界：定时器、线程派发与会话持有。`QTimer` 由 `pet/app.py` 注入，顶层不导入 Qt。 | `PlaytogetherSessionHost` |
 | `pet/playtogether/session.py` | 会话内核：单推进点 `pump()`。内核不含 Qt，也不做 I/O，线程约束由宿主保证。 | `PlaytogetherSession` |
-| `pet/playtogether/session_window.py` | 会话窗口：进入与离开游戏会话、启动恢复、会话内滚动摘要与结束摘要写回。事件按 `session_id` 隔离，切会话即切窗口。 | `start_text()` `end_text()` `enter_session()` `leave_session()` `recover_on_startup()` `flatten_events()` |
+| `pet/playtogether/session_window.py` | 会话窗口：进入与离开游戏会话、启动恢复、会话内滚动摘要与结束摘要写回。事件按 `session_id` 隔离，切会话即切窗口。 | `start_text()` `end_text()` `enter_session()` `leave_session()` `recover_on_startup()` `session_transcript()` |
 | `pet/playtogether/turn.py` | 单轮计算：拼上下文、带工具调模型、执行工具、解析输出。在工作线程执行，不修改会话状态。 | `PlaytogetherTurn` `describe_tool_call()` `_Recorder` `history_messages()` `playtogether_budget()` |
 | `pet/playtogether/wiring.py` | 装配：把会话内核接到桌宠的说话通道、事件日志与 LLM 网关；接线只在 `install()` 一处。 | `_StreamSink` `PlaytogetherWiring` `install()` |
 | `pet/playtogether/wishes.py` | 心愿表：自驱轮「这一步要做什么」的跨轮状态。会话持有，游戏包提议与判定完成。 | `Wish` `WishBoard` |
@@ -225,4 +226,4 @@
 | `pet/voice/voice_session.py` | 语音会话编排：麦克风采集 → 讯飞识别 | `VoiceSession` |
 | `pet/voice/xunfei_stt.py` | 讯飞语音听写 (iat) WebSocket API 封装 | `XunfeiSTT` |
 
-共 217 个模块。
+共 218 个模块。

@@ -147,6 +147,8 @@ _KEY_META = {
     "CONTEXT_HISTORY_ENTRIES":   {"type": "int",      "default": 15,              "category": "behavior", "needs_restart": False, "hidden": False, "description": "每轮注入上下文数量上限(同时也是候选池容量)"},
     "CONTEXT_HALF_LIFE_S":       {"type": "int",      "default": 1800,           "category": "behavior", "needs_restart": False, "hidden": True,  "description": "上下文评分半衰期(秒)"},
     "CONTEXT_TOKEN_BUDGET":      {"type": "int",      "default": 16384,          "category": "behavior", "needs_restart": False, "hidden": True,  "description": "上下文token预算上限；桌面单次请求的固定成本约 13.5K（系统提示 4.3K、工具声明 9K），本值为历史留出同量级空间"},
+    "PLAYTOGETHER_CONTEXT_ENTRIES": {"type": "int",   "default": 50,             "category": "behavior", "needs_restart": False, "hidden": False, "description": "一起玩上下文基础条数；注入上限与摘要触发按弹性比例放大，游戏私有配置优先"},
+    "PLAYTOGETHER_CONTEXT_TOKENS":  {"type": "int",   "default": 32768,          "category": "behavior", "needs_restart": False, "hidden": True,  "description": "一起玩上下文token预算；游戏私有配置优先"},
     "CONTEXT_SYSTEM_NOTE_MODE":  {"type": "str",      "default": "reminder",     "category": "behavior", "needs_restart": False, "hidden": False, "description": "环境记录与历史摘要进历史的方式：reminder 原位保留为 <system-reminder> 的 user 消息，保住时序；merge 抽出并进主 system 的上下文备注，兼容要求 system 唯一的后端", "enum": ["reminder", "merge"]},
 
     "TERMINAL_ENABLED":             {"type": "bool",     "default": True,           "category": "behavior", "needs_restart": True,  "hidden": False, "description": "允许模型执行命令"},

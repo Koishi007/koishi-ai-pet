@@ -54,6 +54,9 @@ koishi = "pet.app:main"
 [tool.setuptools.packages.find]
 include = ["pet*"]
 
+[tool.setuptools.package-data]
+"pet.playtogether.minecraft" = ["block_colors.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

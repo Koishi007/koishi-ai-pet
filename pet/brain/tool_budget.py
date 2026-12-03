@@ -17,6 +17,8 @@ PRUNE_MARKER = "\n\n[... 工具结果中段已省略 ...]\n\n"
 
 # 上下文压力上限的默认值，实际取值来自配置 LLM_TOOL_PRESSURE_TOKENS
 CONTEXT_PRESSURE_TOKENS = 65536
+# 一张附图的固定估算成本
+IMAGE_TOKENS = 1000
 # 每轮工具调用的实测均量
 AVG_ROUND_TOKENS = 169
 # 压力上限留出的轮次余量
@@ -59,8 +61,12 @@ def messages_tokens(messages: list) -> int:
             total += estimate_tokens(content)
         elif isinstance(content, list):
             for part in content:
-                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                if not isinstance(part, dict):
+                    continue
+                if isinstance(part.get("text"), str):
                     total += estimate_tokens(part["text"])
+                elif part.get("type") == "image" or part.get("image_url"):
+                    total += IMAGE_TOKENS
         for call in message.get("tool_calls") or []:
             if isinstance(call, dict):
                 total += estimate_tokens(str(call.get("arguments") or ""))
@@ -111,7 +117,7 @@ class LoopBudget:
             except (AttributeError, TypeError, ValueError):
                 self.pressure_tokens = CONTEXT_PRESSURE_TOKENS
         # 构造时的取值即抬升硬上限：它代表调用方允许的整条请求规模
-        self.ceiling_tokens = self.pressure_tokens
+        self.ceiling_tokens = max(self.pressure_tokens, CONTEXT_PRESSURE_TOKENS)
 
     def set_schema_tokens(self, tools) -> None:
         """记录本轮工具声明的 token 成本；分组激活后每轮重算。"""

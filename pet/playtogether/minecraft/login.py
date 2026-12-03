@@ -22,6 +22,7 @@ LOGIN_TIMEOUT_S = 600
 
 # 缓存文件名形如 <账号哈希>_live-cache.json，只有 live 那份存在才算登录过
 _CACHE_MARKER = "_live-cache"
+ACCOUNT_MARKER = "account.txt"
 
 
 def login_script() -> Path:
@@ -52,6 +53,21 @@ def clear_cache(cache_dir: str) -> None:
     directory = Path(cache_dir)
     if directory.is_dir():
         shutil.rmtree(directory, ignore_errors=True)
+
+
+def remember_account(cache_dir: str, account: str) -> None:
+    """记下这份缓存属于哪个账号，登录态判断据此区分。"""
+    directory = Path(cache_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / ACCOUNT_MARKER).write_text(account.strip(), encoding="utf-8")
+
+
+def cached_account(cache_dir: str) -> str:
+    """缓存对应的账号；没有记录时返回空串。"""
+    try:
+        return (Path(cache_dir) / ACCOUNT_MARKER).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 class LoginProcess:

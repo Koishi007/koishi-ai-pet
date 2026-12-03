@@ -14,7 +14,10 @@ from pet.brain.events import (ARTIFACT_INLINE_LIMIT, ASSISTANT_TEXT_LIMIT,
                               ASSISTANT_TURN_VERSION, EventStore, truncate_bytes)
 from pet.brain.output import sanitize_assistant_fields
 from pet.playtogether.desktop_yield import session_active as _playtogether_active
+from pet.playtogether.session_window import ACTIVE_KEY
 from pet.brain.history import build_history, context_budget
+from pet.brain.projection import elastic_cap
+from pet.brain.summary import next_batch
 from pet.brain.tool_channel import default_state
 
 logger = logging.getLogger(__name__)
@@ -35,18 +38,17 @@ class BrainMixin:
 
     @property
     def _MAX_ENTRIES(self) -> int:
-        # 候选池容量与每轮注入上限是同一个值：池内条目一定有机会入选本轮，
-        # 被淘汰的条目一定进摘要队列，不存在"留在池里却永远选不进"的死区。
+        # 候选池容量与每轮注入上限是同一个值：池内条目一定有机会入选本轮。
         return config.CONTEXT_HISTORY_ENTRIES
 
     @property
     def _MAX_POOL_ENTRIES(self) -> int:
-        """注入时该取多少条：池子在常态下的上界，即 `_evict_context` 的批量淘汰软上限。
+        """注入时该取多少条，也是摘要触发的条数门槛。
 
-        池子在 `_MAX_ENTRIES` 与 `_MAX_ENTRIES + _EVICT_BATCH_SIZE` 之间震荡，注入上限取
-        池子的常态上界，池内条目才不会被一个更小的数字每轮排除。
+        池子在 `_MAX_ENTRIES` 与按 `ELASTIC_RATIO` 放大的上界之间震荡，注入上限取
+        池子的常态上界，池内条目才不会被一个更小的数字每轮排除；摘要候选多于这个数才压。
         """
-        return self._MAX_ENTRIES + self._EVICT_BATCH_SIZE
+        return elastic_cap(self._MAX_ENTRIES)
 
     @property
     def _MAX_HISTORY_SUMMARIES(self) -> int:
@@ -55,16 +57,13 @@ class BrainMixin:
     _ROLE_WEIGHTS = {"user": 3, "system": 2, "assistant": 1}
     _DEDUP_NGRAM_SIZE = 3
     _DEDUP_THRESHOLD = 0.35
-    _MAX_PENDING_QUEUE = 50  # 防止摘要队列无限增长
     _MAX_DEDUP_COMPARE = 3   # 摘要去重时比较最近的条目数
-    _EVICT_BATCH_SIZE = 6    # 每次淘汰时触发摘要的软上限
 
     def __init__(self, db_path: Optional[str] = None):
         self._context: List[ContextEntry] = []
         self._ctx_lock = threading.RLock()  # 使用可重入锁
         self._db_path = db_path
         self._events: Optional[EventStore] = None
-        self._pending_summary_queue: List[tuple] = []  # (start_seq, end_seq, 文本)
         self._reported_groups: set = set()
 
         if db_path:
@@ -376,7 +375,6 @@ class BrainMixin:
         """切到新会话：结束当前会话，并删除历史会话的事件与 artifact。"""
         with self._ctx_lock:
             self._context.clear()
-            self._pending_summary_queue.clear()
 
         if self._events is not None and self._events.available:
             # 先切到新会话再删：在途请求的 append 落到新会话，不会复活已删的旧会话
@@ -460,40 +458,36 @@ class BrainMixin:
         return len(sa & sb) / len(sa | sb)
 
     def _evict_context(self):
-        """超过上限时按分数保留摘要、按时间保留对话，被淘汰的进摘要队列。"""
+        """超过上限时按分数保留摘要、按时间保留对话。"""
         summaries = [e for e in self._context if e.is_summary]
         chats = [e for e in self._context if not e.is_summary]
 
         summaries.sort(key=self._score_entry, reverse=True)
         summaries = summaries[:self._MAX_HISTORY_SUMMARIES]
 
-        # clamp 到 0：预留席位超限时普通对话要全部进摘要队列，
+        # clamp 到 0：预留席位超限时普通对话要全部淘汰，
         # 否则负数切片会按"从倒数第 N 个开始"的语义误保留一批
         base_limit = max(0, self._MAX_ENTRIES - len(summaries))
-        soft_limit = base_limit + self._EVICT_BATCH_SIZE
+        soft_limit = elastic_cap(base_limit)
         if len(chats) > soft_limit:
             chats.sort(key=lambda e: e.timestamp, reverse=True)
-            evicted = chats[base_limit:]
-            if evicted:
-                self._pending_summary_queue.extend(
-                    (e.seq, e.seq, f"[{e.role}] {e.content}") for e in evicted)
-                if len(self._pending_summary_queue) > self._MAX_PENDING_QUEUE:
-                    self._pending_summary_queue = self._pending_summary_queue[-self._MAX_PENDING_QUEUE:]
-                logger.info(f"[BrainMixin] evicted {len(evicted)}, queued for summarization")
-
+            logger.info(f"[BrainMixin] evicted {len(chats) - base_limit}")
             chats = chats[:base_limit]
 
         self._context = sorted(summaries + chats, key=lambda e: e.timestamp)
 
     def drain_pending_summaries(self) -> tuple[list[str], Optional[tuple]]:
-        """取出待摘要文本与覆盖区间；区间由调用方随摘要一起写回。"""
-        with self._ctx_lock:
-            items = self._pending_summary_queue[:]
-            self._pending_summary_queue.clear()
-        starts = [a for a, _, _ in items if a]
-        ends = [b for _, b, _ in items if b]
-        covers = (min(starts), max(ends)) if starts and ends else None
-        return [text for _, _, text in items], covers
+        """取下一批要压缩的旧对话：只留最新 `_MAX_ENTRIES` 条原文，更早的交出去压。
+
+        一起玩会话的正文大多在工具回执里，那一档要把回执算进候选。
+        """
+        if self._events is None:
+            return [], None
+        session_id = self._events.current_session_id()
+        include_tools = self._events.meta_get(ACTIVE_KEY) == session_id
+        batch = next_batch(self._events, session_id, trigger=self._MAX_POOL_ENTRIES,
+                           keep=self._MAX_ENTRIES, include_tools=include_tools)
+        return batch if batch else ([], None)
 
     @staticmethod
     def _build_fallback_summary(items: List[str]) -> str:

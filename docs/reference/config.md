@@ -45,6 +45,7 @@
 | `SCHEDULER_MID_MS` | int | 300000 |  | 自主决策间隔(毫秒) |
 | `SCHEDULER_AUTO_START_MID` | bool | true |  | 自动启动 mid_tick(自主决策) |
 | `CONTEXT_HISTORY_ENTRIES` | int | 15 |  | 每轮注入上下文数量上限(同时也是候选池容量) |
+| `PLAYTOGETHER_CONTEXT_ENTRIES` | int | 50 |  | 一起玩上下文基础条数；注入上限与摘要触发按弹性比例放大，游戏私有配置优先 |
 | `CONTEXT_SYSTEM_NOTE_MODE` | str | `"reminder"` |  | 环境记录与历史摘要进历史的方式：reminder 原位保留为 <system-reminder> 的 user 消息，保住时序；merge 抽出并进主 system 的上下文备注，兼容要求 system 唯一的后端（可选：reminder / merge） |
 | `VISION_ENABLED` | bool | false |  | 启用视觉理解(需多模态模型支持) |
 | `VISION_SCALE` | float | 0.7 |  | 截图缩放比例(0.1~1.0) |
@@ -142,6 +143,7 @@
 | `MOOD_GRACE_SECONDS` | int | 60 | 是 |  | 互动后免衰减秒数（防抖，避免刚被哄好又回落） |
 | `MOOD_JOY_BASELINE` | float | 50.0 | 是 |  | 愉悦度回归基线，长期不互动会缓慢回落到此值 |
 | `MOOD_JOY_DECAY_PER_TICK` | float | 2.0 | 是 |  | 愉悦度每 tick 回归速率(点/600秒) |
+| `PLAYTOGETHER_CONTEXT_TOKENS` | int | 32768 | 是 |  | 一起玩上下文token预算；游戏私有配置优先 |
 | `PLAY_BRIDGE_DIR` | str | `""` | 是 |  | 控制桥目录；留空按包位置解析仓库内 game-bridge/ |
 | `PLAY_BRIDGE_NODE` | str | `"node"` | 是 |  | 控制桥的 node 可执行文件路径 |
 | `RECENT_EVENT_WINDOW_S` | int | 900 | 是 |  | 「最近发生了什么」事件保鲜窗口(秒)，超过后不再注入 |
@@ -201,4 +203,4 @@
 - `hidden`：`true` 表示不在界面显示，只能直接编辑 `settings.json`
 - `enum` / `minimum` / `maximum`：取值约束，会写进 `settings-schema.json`
 
-共 138 项（其中 71 项未在界面列出）。
+共 140 项（其中 72 项未在界面列出）。

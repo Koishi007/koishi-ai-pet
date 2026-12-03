@@ -538,6 +538,8 @@ def clean_arguments(raw) -> str:
     try:
         return json.dumps(json.loads(raw or "{}"), ensure_ascii=False)
     except (json.JSONDecodeError, TypeError):
+        # 参数拼坏时只能回空对象让请求可用，但要在日志里留下原文
+        logger.warning(f"[Parsing] tool arguments not JSON, dropped: {str(raw)[:200]}")
         return "{}"
 
 

@@ -15,7 +15,9 @@ from pet.brain.output import ActionStep, BehaviorOutput, CancelledError
 from pet.brain.parsing import BehaviorParser, parse_behavior, parse_stream_chunks
 from pet.brain.repair import (repair_messages, retry_if_incomplete,
                               action_requirement, RETRY_TEMPERATURE)
-from pet.brain.summary import SummaryHooks, flush_summaries, summarize_with_llm
+from pet.brain.summary import (SummaryHooks, claim as summary_claim,
+                               flush_summaries, release as summary_release,
+                               summarize_with_llm)
 from pet.brain.tool_loop import run_tool_loop
 from pet.tools.executor import ToolExecutor
 from pet.config import config
@@ -606,13 +608,19 @@ class Behavior(BrainMixin):
             logger.warning("[Behavior] repair hook failed", exc_info=True)
 
     def flush_summaries(self):
-        """把上下文淘汰产生的待摘要条目统一处理（实现见 pet/brain/summary.py）。"""
-        flush_summaries(SummaryHooks(
-            drain=self.drain_pending_summaries,
-            summarize=self._llm_summarize if self._llm_available() else None,
-            add_context=self.add_context,
-            fallback=self._build_fallback_summary,
-        ))
+        """把事件日志里还没压过的旧对话压成摘要（实现见 pet/brain/summary.py）。"""
+        key = self._events.current_session_id() if self._events is not None else ""
+        if not summary_claim(key):
+            return
+        try:
+            flush_summaries(SummaryHooks(
+                drain=self.drain_pending_summaries,
+                summarize=self._llm_summarize if self._llm_available() else None,
+                add_context=self.add_context,
+                fallback=self._build_fallback_summary,
+            ))
+        finally:
+            summary_release(key)
 
     def _llm_summarize(self, items: list) -> str | None:
         """用 LLM 把多条历史上下文压成一句简洁摘要。"""

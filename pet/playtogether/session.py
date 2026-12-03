@@ -83,6 +83,9 @@ class PlaytogetherSession:
         self._min_turn_gap_ms = min_turn_gap_ms
 
         self._busy = False
+        self._steering: list = []
+        self._steered_seqs: list = []
+        self._steering_lock = threading.Lock()
         self._game_hold = ""
         self._model_hold = ""
         self._pumping = False
@@ -92,6 +95,7 @@ class PlaytogetherSession:
         self._run_token: object | None = None
         self._retried = False
         self._entries: list = []
+        self._skip: tuple = ()
         self._note: str | None = None
         self._event_seqs: dict[int, int] = {}
         self._last_turn_at: float | None = None
@@ -102,6 +106,7 @@ class PlaytogetherSession:
         self._urgent_pending = False
         self._probe_ticks = 0
         self._interrupt_blocked = False
+        self._interrupt_busy = False
         self._playtogether_id = ""
         self._tool_name = ""
         self._process = None
@@ -113,7 +118,13 @@ class PlaytogetherSession:
         self._wishes = WishBoard()
         self._wish = None
         self._self_run = False
+        # 正在执行的回合令牌；工具在线程池里跑，读不到工作线程的线程局部量
+        self._turn_token: object | None = None
         self.activity = ActivityLog()
+
+    def current_turn_token(self):
+        """正在执行的回合令牌；不在回合内返回 None。"""
+        return self._turn_token
 
     def note(self, kind: str, text: str, token: object | None = None) -> None:
         """记一条活动流水；"""
@@ -218,6 +229,8 @@ class PlaytogetherSession:
         if self._busy == busy:
             return
         self._busy = busy
+        if not busy:
+            self._restore_steering()
         try:
             self._on_busy(busy)
         except Exception as e:
@@ -228,6 +241,11 @@ class PlaytogetherSession:
         self._adapter = adapter
         self._min_turn_gap_ms = adapter.min_turn_gap_ms()
         self._inbox = InputQueue(cap=adapter.inbox_cap())
+        # 新队列从 1 起编号，旧映射若留着会把新条目指到旧事件
+        self._event_seqs.clear()
+        with self._steering_lock:
+            self._steering = []
+            self._steered_seqs = []
 
     def set_game_hold(self, reason: str) -> None:
         """记下适配器的判断：它说动不了就挂起，空串即解除。"""
@@ -253,8 +271,9 @@ class PlaytogetherSession:
             return
         logger.debug(f"[PlaytogetherSession] hold={after}")
         self.note(KIND_CONNECT, f"暂停行动：{after}")
-        self._set_busy(False)
-        self._clear_call()
+        # 挂起即作废在途那一轮：它要在下一次轮次边界看到令牌失效才收手
+        if not self.abort_current("挂起"):
+            self._clear_call()
 
     def push(self, type: str, text: str, urgent: bool = False,
              tool_call_id: str = "", ok: bool = True):
@@ -273,6 +292,8 @@ class PlaytogetherSession:
             self._inbox.clear_types("self_start")
         if entry.urgent and self._model_hold:
             self.set_model_hold(False)
+        for dropped in self._inbox.take_evicted():
+            self._event_seqs.pop(dropped, None)
         return entry
 
     def _persist(self, entry, tool_call_id: str = "", ok: bool = True) -> None:
@@ -299,6 +320,9 @@ class PlaytogetherSession:
                 self._again = False
                 if not (self._step() or self._again):
                     break
+        except Exception as e:
+            # 推进点由界面定时器直接调用，异常不能漏到外面
+            logger.warning(f"[PlaytogetherSession] pump failed: {e}")
         finally:
             self._pumping = False
 
@@ -310,6 +334,7 @@ class PlaytogetherSession:
         if self._run_controls():
             return True
         if self._busy:
+            self._steer_urgent()
             return False
         if not self.hold and self._can_start_run():
             self._start_run()
@@ -400,6 +425,8 @@ class PlaytogetherSession:
         # 取件在主线程完成：已取走的条目不再计入急件，`pump` 的循环才会收敛
         answer_due = self._inbox.wants_answer()
         self._entries = self._inbox.take_for_call(answer_due)
+        # 取件时定下历史跳过段；重试沿用它，避免条目在提示里出现两次
+        self._skip = self._take_own_seqs(self._entries)
         self._self_run = any(entry.type == "self_start" for entry in self._entries)
         self._note = self._inbox.take_dropped_note()
         self._record_urgent()
@@ -421,7 +448,7 @@ class PlaytogetherSession:
         """把计算交给工作线程，结果经 `dispatch` 回到主线程结算。"""
         entries = self._entries
         note = self._note
-        skip = self._take_own_seqs(entries)
+        skip = self._skip
         token = self._run_token
 
         def work():
@@ -444,12 +471,10 @@ class PlaytogetherSession:
 
     def _run_episode(self, entries: list, note: str | None, skip: tuple = (),
                      token: object | None = None):
-        """一次调用的计算部分；在工作线程执行，只读快照、不碰内核状态。
-
-        `token` 交给支持它的回合实现；不接受该参数的替身按原签名调用。
-        """
+        """一次调用的计算部分；在工作线程执行，只读快照、不碰内核状态。token 同时记为本回合令牌。"""
         if self._turn is None:
             return PlaytogetherSessionOutput()
+        self._turn_token = token
         try:
             if self._turn_takes_token:
                 return self._turn(entries, note, skip, token=token)
@@ -457,6 +482,10 @@ class PlaytogetherSession:
         except Exception as e:
             logger.warning(f"[PlaytogetherSession] call failed: {e}")
             return None
+        finally:
+            # 作废后已开下一轮时不清掉那一轮的令牌
+            if self._turn_token is token:
+                self._turn_token = None
 
     def token_current(self, token: object) -> bool:
         """令牌是否仍属当前轮：作废后工作线程在轮次边界自行退出。"""
@@ -514,6 +543,7 @@ class PlaytogetherSession:
 
     def _clear_call(self) -> None:
         self._entries = []
+        self._skip = ()
         self._note = None
 
     def _owns(self, run_id: int) -> bool:
@@ -546,6 +576,34 @@ class PlaytogetherSession:
             logger.debug(f"[PlaytogetherSession] control {entry.type}")
             handler(self)
         return True
+
+    def _steer_urgent(self) -> None:
+        """在途时把新到的事件急件挪进插话箱；当前这一轮在工具批次后取走。"""
+        entries = self._inbox.take_steer()
+        if entries:
+            with self._steering_lock:
+                self._steering.extend(entries)
+
+    def _restore_steering(self) -> None:
+        """这一轮没用上的插话条目放回队列；已取走的条目不再记序号。"""
+        with self._steering_lock:
+            entries, self._steering = self._steering, []
+            consumed, self._steered_seqs = self._steered_seqs, []
+        for seq in consumed:
+            self._event_seqs.pop(seq, None)
+        if entries:
+            self._inbox.restore(entries)
+
+    def take_steering(self, token: object | None = None) -> list:
+        """插话取件；不在途或令牌失效时返回空，条目留在箱里。"""
+        with self._steering_lock:
+            if not self._active or not self._busy:
+                return []
+            if token is not None and not self.token_current(token):
+                return []
+            entries, self._steering = self._steering, []
+            self._steered_seqs.extend(entry.seq for entry in entries)
+        return entries
 
     def apply_output(self, output) -> None:
         """落地一次游戏会话输出：台词、表情与待写入的记忆。"""
@@ -600,6 +658,7 @@ class PlaytogetherSession:
         self._active = False
         self._gap_pending = False
         self._probe_ticks = 0
+        self._last_turn_at = None
         self._clear_call()
         self._inbox.clear_all()
         self._release_bridge()
@@ -616,17 +675,28 @@ class PlaytogetherSession:
         client, self._client = self._client, None
         process, self._process = self._process, None
         self._detach_tools()
+        if client is None and process is None:
+            return
         if client is not None:
             client.on_event = None
-            try:
-                client.stop()
-            except Exception as e:
-                logger.warning(f"[PlaytogetherSession] client stop failed: {e}")
-        if process is not None:
-            try:
-                process.stop()
-            except Exception as e:
-                logger.warning(f"[PlaytogetherSession] bridge stop failed: {e}")
+
+        def stop():
+            # 断开与收进程各自要等几秒，放后台避免卡住调用线程
+            if client is not None:
+                try:
+                    client.stop()
+                except Exception as e:
+                    logger.warning(f"[PlaytogetherSession] client stop failed: {e}")
+            if process is not None:
+                try:
+                    process.stop()
+                except Exception as e:
+                    logger.warning(f"[PlaytogetherSession] bridge stop failed: {e}")
+
+        if self._run_in_background is None:
+            stop()
+        else:
+            self._run_in_background(stop)
 
     def _detach_tools(self) -> None:
         """移除本局登记的工具方法并释放客户端；start 与 stop 不受影响。"""
@@ -675,8 +745,9 @@ class PlaytogetherSession:
         """到达即打断的输入：补一次取消。桥侧已就地停下动作，这里只是兜底。"""
         if name not in interrupt_types() or self._client is None:
             return
-        if self._interrupt_blocked:
+        if self._interrupt_blocked or self._interrupt_busy:
             return
+        self._interrupt_busy = True
         client = self._client
 
         def work():
@@ -686,6 +757,8 @@ class PlaytogetherSession:
                 # 桥没连上时每次事件都会失败，压制到重新进入世界为止
                 self._interrupt_blocked = True
                 logger.warning(f"[PlaytogetherSession] interrupt failed ({name}): {e}")
+            finally:
+                self._interrupt_busy = False
 
         threading.Thread(target=work, daemon=True).start()
 

@@ -16,6 +16,13 @@ _NOTE_PREFIX = "（环境记录）"
 _GROUP_RATIO = 0.4
 # 摘要席位占对话条数的比例
 _SUMMARY_RATIO = 0.2
+# 弹性上限在基础上多留的比例
+ELASTIC_RATIO = 0.4
+
+
+def elastic_cap(base: int) -> int:
+    """基础条数之上的弹性上界；注入上限与摘要触发线都用它。"""
+    return base + max(1, round(base * ELASTIC_RATIO))
 
 # system_note 的两种投影形态
 SYSTEM_NOTE_REMINDER = "reminder"   # 原位保留，包成 <system-reminder> 的 user 消息
@@ -328,6 +335,51 @@ def uncovered_events(events: list) -> list:
     """未被摘要覆盖的事件；滚动摘要按它挑出还要压缩的一段。"""
     ranges = _covered_ranges(events)
     return [event for event in events if not _hidden(event.seq, ranges)]
+
+
+_SUMMARY_ROLES = {"user_msg": "user", "assistant_turn": "assistant", "system_note": "system"}
+_TOOL_LINE_LIMIT = 2000
+
+
+def _call_id(event) -> str:
+    return event.refs.get("tool_call_id") or event.payload.get("tool_call_id") or ""
+
+
+def summary_candidates(events: list, include_tools: bool = False) -> list[tuple[str, str, int]]:
+    """未被摘要覆盖的对话文本，按 seq 升序返回 (角色, 正文, seq)。
+
+    summary 事件不算候选，避免压出摘要的摘要。`include_tools` 时把工具回执按调用名折成
+    一行，同一 call 后写的回执覆盖先写的，与投影取最后一条结果一致。
+    """
+    names: dict[str, str] = {}
+    if include_tools:
+        for event in events:
+            if event.type == "tool_call":
+                call_id = _call_id(event)
+                if call_id:
+                    names[call_id] = event.payload.get("name") or "tool"
+
+    picked: list[tuple[str, str, int]] = []
+    tools: dict[str, tuple[str, str, int]] = {}
+    for event in uncovered_events(events):
+        role = _SUMMARY_ROLES.get(event.type)
+        text = (event.payload.get("text") or event.payload.get("summary") or "").strip()
+        if role and text:
+            picked.append((role, text, event.seq))
+            continue
+        if not include_tools or event.type != "tool_result":
+            continue
+        call_id = _call_id(event)
+        brief = (event.payload.get("brief") or "").strip()
+        if call_id and brief:
+            tools[call_id] = (
+                "tool",
+                f"{names.get(call_id, 'tool')} → {brief[:_TOOL_LINE_LIMIT]}",
+                event.seq,
+            )
+    picked.extend(tools.values())
+    picked.sort(key=lambda item: item[2])
+    return picked
 
 
 def _build_items(events: list, snapshot: Optional[Event],

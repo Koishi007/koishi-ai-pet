@@ -20,7 +20,7 @@ NODE_PACKAGES = ("ws", "mineflayer", "mineflayer-pathfinder",
                  "mineflayer-collectblock", "mineflayer-auto-eat",
                  "mineflayer-armor-manager", "mineflayer-tool",
                  "mineflayer-bloodhound", "mineflayer-totem-auto",
-                 "@nxg-org/mineflayer-auto-buff", "@nxg-org/mineflayer-smooth-look",
+                 "@nxg-org/mineflayer-auto-buff",
                  "mineflayer-mouse", "prismarine-recipe", "vec3")
 PYTHON_MODULES = ("websockets",)
 

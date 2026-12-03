@@ -48,6 +48,8 @@ class Op {
     this._controller = new AbortController();
     this._timer = null;
     this._guardReject = null;
+    // 结算时 resolve，供需要等结果的查询 op 挂着等
+    this.done = new Promise((resolve) => { this._finishDone = resolve; });
   }
 
   get cancelled() {
@@ -80,6 +82,7 @@ class Op {
       this._disarmTimeout();
       this._guardReject = null;
       this.finishedAt = Date.now();
+      this._finishDone(this);
     }
     return this;
   }
@@ -89,12 +92,17 @@ class Op {
     throw new Error(`op 未实现：${this.name}`);
   }
 
-  /** 外部取消：打断等待并让 run() 尽快收口。 */
+  /** 外部取消：打断等待并让 run() 尽快收口；排队中的 op 不会跑，这里直接结算。 */
   cancel(reason) {
     if (this.cancelled) return;
     this.reason = reason || '取消';
     this._controller.abort(this.reason);
     if (this._guardReject) this._guardReject(new Error(this.reason));
+    if (this.status === STATUS.QUEUED) {
+      this.status = STATUS.CANCELLED;
+      this.finishedAt = Date.now();
+      this._finishDone(this);
+    }
   }
 
   /** 协议回执：同步查询直接用它，异步任务的 task_done 也从这里取文案。 */
@@ -108,7 +116,12 @@ class Op {
     return { ok: true, data, body: this.body };
   }
 
-  /** script_status 的一行：哪一步、什么结果、花了多久。 */
+  /** 被打断时回执里带的进度摘要；默认没有。 */
+  progress() {
+    return '';
+  }
+
+  /** 一步的一行：哪一步、什么结果、花了多久。 */
   describe() {
     const seconds = this.elapsedMs ? ` ${Math.round(this.elapsedMs / 100) / 10}s` : '';
     const text = this.status === STATUS.DONE

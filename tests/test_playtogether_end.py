@@ -1,9 +1,9 @@
 """会话结束：摘要写回桌面会话、不阻塞主线程、失败不影响收场。"""
 
-from pet.brain.events import EventStore
+from pet.brain.events import EventStore, HISTORY_SUMMARY_PREFIX
 from pet.brain.llm_types import Completion
 from pet.playtogether.session_window import (
-    ACTIVE_KEY, PARENT_KEY, SKIP_UNDER_S, SessionFinisher, flatten_events, summary_messages,
+    ACTIVE_KEY, PARENT_KEY, SKIP_UNDER_S, SessionFinisher, session_transcript, summary_messages,
 )
 from pet.playtogether.session import PlaytogetherSession
 
@@ -59,7 +59,7 @@ class TestSummaryWriteback:
         background[0]()
         summaries = [e for e in store.load(session_id=desktop_id) if e.type == "summary"]
         assert len(summaries) == 1
-        assert summaries[0].payload["text"] == "摘要正文"
+        assert summaries[0].payload["text"] == HISTORY_SUMMARY_PREFIX + "摘要正文"
 
     def test_short_session_skips_summary(self, tmp_path):
         store, _desktop, _game, _gateway, clock, background, finisher = setup(tmp_path)
@@ -119,23 +119,23 @@ class TestFinishSequence:
         assert len(background) == 1
 
 
-class TestFlatten:
-    def test_flatten_covers_all_event_kinds(self, tmp_path):
+class TestSessionTranscript:
+    def test_transcript_covers_all_event_kinds(self, tmp_path):
         store = EventStore(str(tmp_path / "pet.db"))
         store.append("user_msg", {"text": "去挖矿"})
         store.append("assistant_turn", {"v": 1, "summary": "出发了"})
         store.append("system_note", {"text": "捡到木头", "kind": "inventory"})
-        store.append("tool_call", {"name": "minecraft__goto"}, group_id="g1")
-        store.append("tool_result", {"brief": "到了"}, group_id="g1")
-        text = flatten_events(store.load())
-        assert "[User] 去挖矿" in text
-        assert "[Assistant] 出发了" in text
-        assert "[Tool result] 到了" in text
+        store.append("tool_call", {"name": "minecraft__goto", "tool_call_id": "c1"}, group_id="g1")
+        store.append("tool_result", {"brief": "到了", "tool_call_id": "c1"}, group_id="g1")
+        text = session_transcript(store.load())
+        assert "[user] 去挖矿" in text
+        assert "[assistant] 出发了" in text
+        assert "[tool] minecraft__goto → 到了" in text
 
     def test_tool_result_truncated(self, tmp_path):
         store = EventStore(str(tmp_path / "pet.db"))
         store.append("tool_result", {"brief": "x" * 5000}, group_id="g1")
-        text = flatten_events(store.load())
+        text = session_transcript(store.load())
         assert len(text) < 3000
 
     def test_summary_messages_have_system_and_user(self):

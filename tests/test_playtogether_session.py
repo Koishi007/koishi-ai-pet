@@ -370,6 +370,29 @@ class TestSnapshot:
         assert h.session.snapshot()["busy"] is True
 
 
+class TestSteering:
+    def test_urgent_entry_waits_in_steering_box_while_busy(self):
+        h = harness()
+        h.session._set_busy(True)
+        h.session.push("query", "别挖了")
+        h.session.pump()
+
+        assert h.turns == []
+        assert [entry.text for entry in h.session.take_steering()] == ["别挖了"]
+        assert h.session.take_steering() == []
+
+    def test_unused_steering_returns_to_inbox(self):
+        h = harness()
+        h.session._set_busy(True)
+        h.session.push("query", "别挖了")
+        h.session.pump()
+        h.session._set_busy(False)
+        h.session.pump()
+
+        assert h.session.take_steering() == []
+        assert [entry.text for entry in h.turns[0]] == ["别挖了"]
+
+
 class TestPersistence:
     def test_pushed_entries_are_recorded_by_type(self):
         recorded = []

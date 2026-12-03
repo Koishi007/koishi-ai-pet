@@ -1,7 +1,7 @@
 """上下文隔离：两个 meta 键配对、配额生效、崩溃后能切回。"""
 
 from pet.brain.events import EventStore
-from pet.brain.projection import Profile, project
+from pet.brain.projection import Profile, elastic_cap, project
 from pet.config import config
 from pet.playtogether.session_window import (
     ACTIVE_KEY, PARENT_KEY, enter_session, leave_session, recover_on_startup,
@@ -59,7 +59,7 @@ class TestBudget:
         adapter = MinecraftAdapter()
         adapter.connect({"context_entries": 150, "context_tokens": 16384}, None)
         budget = playtogether_budget(adapter)
-        assert budget.max_entries == 150
+        assert budget.max_entries == elastic_cap(150)
         assert budget.max_tokens == 16384
 
     def test_group_quota_derived_from_entries(self):

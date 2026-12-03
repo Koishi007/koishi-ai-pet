@@ -130,6 +130,35 @@ test('单个值绑到第一个键', async () => {
   assert.strictEqual(JSON.stringify(calls[0].args), JSON.stringify({ item: 'iron_sword' }));
 });
 
+test('scriptable 为 false 的 op 不绑进沙箱', async () => {
+  const code = `
+    return [typeof bot.dig, typeof bot.script, typeof bot.voxel_snapshot,
+            typeof bot.cancel, typeof bot.script_result].join(',');
+  `;
+  const result = await run({}, { code }, { cancelled: false }, fakeCallOp({}).callOp);
+  assert.strictEqual(result.data.result, 'function,undefined,undefined,undefined,undefined');
+});
+
+test('脚本里拿不到宿主的 process', async () => {
+  const result = await run({}, { code: 'return typeof process' }, { cancelled: false },
+                           fakeCallOp({}).callOp);
+  assert.strictEqual(result.data.result, 'undefined');
+});
+
+test('脚本借构造函数也拿不到文件读权限', async () => {
+  const code = `
+    try {
+      const proc = bot.dig.constructor('return process')();
+      return proc.permission && proc.permission.has('fs.read') ? 'allowed' : 'blocked';
+    } catch (error) {
+      return 'blocked';
+    }
+  `;
+  const result = await run({}, { code }, { cancelled: false },
+                           fakeCallOp({ dig: () => ({ ok: true, data: {} }) }).callOp);
+  assert.strictEqual(result.data.result, 'blocked');
+});
+
 test('循环里同签名的 op 调用在 steps 里只留一条', async () => {
   const { ScriptOp } = require('../src/games/minecraft/ops/scripting');
 
@@ -152,4 +181,18 @@ test('循环里同签名的 op 调用在 steps 里只留一条', async () => {
   assert.strictEqual(script.calls, 5);
   assert.strictEqual(script.steps.length, 1);
   assert.strictEqual(script.steps[0].count, 5);
+});
+
+test('_invoke 在派发层拒绝 scriptable 为 false 的 op', async () => {
+  const { ScriptOp } = require('../src/games/minecraft/ops/scripting');
+  let created = 0;
+  const op = new ScriptOp('script', {}, {}, {
+    needsBot: false,
+    createOp: () => { created += 1; return null; },
+  });
+  assert.strictEqual((await op._invoke('voxel_snapshot', {})).code,
+                     'op_not_callable_from_script');
+  assert.strictEqual(created, 0);
+  assert.strictEqual((await op._invoke('dig', {})).code, 'unknown_op');
+  assert.strictEqual(created, 1);
 });

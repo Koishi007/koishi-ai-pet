@@ -55,10 +55,14 @@
   user 消息；`merge` 渲染成 system，随后被 `_merge_system_history` 抽进主提示，形态与旧行为一致。
   相邻的提醒并成一条 user 消息，正文里的 `</system-reminder>` 会被转义。
 - `CONTEXT_HISTORY_ENTRIES`（默认 15）是 `_context` 池子的容量，`_evict_context()` 超出批量淘汰；
-  被淘汰的普通对话**必定**进 `_pending_summary_queue`，压成摘要事件后由 `covers` 隐藏原文；
+  池子只用于镜像与调试，摘要候选直接从事件日志取：未被 `covers` 覆盖的对话文本按 seq 排序，多于
+  `_MAX_POOL_ENTRIES`（默认 21）时，最新 15 条留原文、更早的压成摘要事件，原文由 `covers` 隐藏；
   事件数达到阈值后 `compact` 把连续前缀折叠成 snapshot 并删除原始事件。
-  每轮注入的条数上限取 `_MAX_POOL_ENTRIES = _MAX_ENTRIES + _EVICT_BATCH_SIZE`（默认 21），
-  对事件日志做投影，不读 `_context` 快照。
+  桌面与一起玩共用 `pet/brain/summary.py` 的取候选、写回与在途互斥，也共用
+  `pet/brain/projection.py:elastic_cap` 这个「基础条数 → 弹性上限」的算法；差别只在基础条数来自各自配置，
+  以及一起玩把工具回执也计入候选。
+  每轮注入的条数上限取 `_MAX_POOL_ENTRIES = elastic_cap(CONTEXT_HISTORY_ENTRIES)`（默认 21），0.4 是
+  `ELASTIC_RATIO` 定的弹性余量比例，对事件日志做投影，不读 `_context` 快照。
 - token 记账以工具组为原子单位，成本取该组的调用参数与结果正文，与渲染出的消息同量级；
   `CONTEXT_TOKEN_BUDGET`（默认 16384）只约束这段历史，不含系统提示与工具声明。
 - 交互任务（`interact`）只发 system + user 两条，不带历史。

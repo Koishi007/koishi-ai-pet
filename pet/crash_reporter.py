@@ -58,6 +58,7 @@ class CrashReporter:
         self._old_thread_excepthook = None
         self._faulthandler_file = None
         self._recording = False
+        self._claimed = False
 
     def set_enabled(self, enabled: bool) -> None:
         """按用户配置开关（app 读取 config 后调用）。"""
@@ -67,7 +68,7 @@ class CrashReporter:
             self.clear_marker()
 
     def install(self) -> "CrashReporter":
-        """安装崩溃钩子并登记本次启动。幂等。"""
+        """安装崩溃钩子：sys.excepthook、faulthandler、atexit。幂等；启动标记由 claim() 写。"""
         if self._installed:
             return self
         self._installed = True
@@ -75,10 +76,6 @@ class CrashReporter:
             os.makedirs(self.crash_dir, exist_ok=True)
         except OSError:
             pass
-
-        self._check_previous_session()
-        self._write_marker("starting")
-        self._started_at = time.time()
 
         # Python 未处理异常钩子（主线程 / 子线程）
         self._old_excepthook = sys.excepthook
@@ -103,9 +100,18 @@ class CrashReporter:
             logger.warning("[CrashReport] faulthandler 安装失败: %s", e)
         return self
 
+    def claim(self) -> None:
+        """主进程登记本次启动：查上次是否异常退出，再抢写 starting 标记。须在单实例锁之后调用。"""
+        if not self._enabled:
+            return
+        self._check_previous_session()
+        self._write_marker("starting")
+        self._started_at = time.time()
+        self._claimed = True
+
     def mark_started(self) -> None:
         """初始化完成（进入事件循环前）调用，标记置为 running。"""
-        if self._installed:
+        if self._claimed:
             self._write_marker("running")
 
     def clear_marker(self) -> None:
@@ -222,7 +228,7 @@ class CrashReporter:
         try:
             if not os.path.exists(path) or os.path.getsize(path) == 0:
                 return ""
-            # 该钩子在本流程（install 开头）尚未打开，此时读写是安全的
+            # 本进程以追加方式持有该文件，另开句柄读写不冲突，截断后续写入落到新末尾
             with open(path, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read().strip()
             if content:
@@ -332,6 +338,11 @@ def get_guard() -> CrashReporter:
 def install() -> CrashReporter:
     """安装全局崩溃钩子（幂等）"""
     return get_guard().install()
+
+
+def claim() -> None:
+    """主进程登记本次启动"""
+    get_guard().claim()
 
 
 def mark_started() -> None:

@@ -1,6 +1,7 @@
 'use strict';
 
-/** op 注册表：名称、参数、返回结构、超时与用途；实现是 ./ops/ 下继承 Op 的类。 */
+/** op 注册表：名称、参数、返回结构、超时与用途；实现是 ./ops/ 下继承 Op 的类。
+ *  scriptable 为 false 的 op 不进脚本沙箱，也不进脚本 op 目录；缺省为 true。 */
 
 // 返回结构的常用形状：脚本里按这些字段取值，不必猜
 const POS = '{x,y,z}';
@@ -9,14 +10,14 @@ const R_ACT = `{item, count, position:${POS}}`;
 
 const { requireBot } = require('./util');
 const {
-  StateOp, TaskOp, ScriptStatusOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp,
+  StateOp, TaskOp, ScriptResultOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp,
   FindBlockOp, SurveyOp, ChatOp, CommandOp, CancelOp,
   GotoOp, GotoBlockOp, ExploreOp, FollowOp, StopFollowOp,
   DigOp, PlaceOp, CollectOp, FillOp, PillarOp, PickupOp, EquipOp, TossOp, ContainerOp,
   CraftOp, SmeltOp, RecipeOp,
   TillOp, PlantOp, HarvestOp, BonemealOp, BreedOp,
   SleepOp, FishOp, EatOp, AttackOp, GiveToPlayerOp, SneakOp, JumpOp, WaitOp,
-  ScriptOp,
+  ScriptOp, VoxelSnapshotOp,
 } = require('./ops/index');
 
 const OPS = {
@@ -75,6 +76,15 @@ const OPS = {
         + '不知道自己在一片什么地方、附近找不到要的资源时用它，radius 默认 48',
     returns: "{shape:{top:[{name,count}], ores:[{name,count}], trees, water, lava, crops, farmland, air_ratio}}",
   },
+  voxel_snapshot: {
+    op: VoxelSnapshotOp, async: false, timeout: 10,
+    args: { radius: 'number?', height: 'number?' },
+    // 返回体素 base64 体积大，只由 Python 端 view 的 handler 调用并渲染成图
+    scriptable: false,
+    desc: '采样 bot 周围方块区域为体素数组，供渲染第一人称视图',
+    returns: '{origin:{x,y,z}, size:{x,y,z}, palette:[名字], voxels:base64, '
+      + 'camera:{position:{x,y,z}, view:{x,y,z}}}',
+  },
   players: {
     op: PlayersOp, async: false, timeout: 5, args: {},
     desc: '列出服务器内在线玩家',
@@ -100,12 +110,15 @@ const OPS = {
   },
   cancel: {
     op: CancelOp, async: false, timeout: 5, args: {}, needsBot: false,
+    // ctx.tasks.abort 会中止正在跑的脚本本身，脚本里正常结束用 return
+    scriptable: false,
     desc: '取消当前动作与排队动作',
     returns: "{}",
   },
   script: {
     op: ScriptOp, async: true, timeout: 30,
     args: { code: 'string', timeout: 'number?' },
+    scriptable: false,
     desc: '写一段 JS 按顺序做几件事，一次调用跑完整逻辑。可用 bot.<op名>(参数) 调任意动作，'
         + 'await 拿返回值；log() 记一行日志，sleep(毫秒) 等一会儿，return 的值会进回执。'
         + '参数可传对象、按 args 顺序写值，或把坐标直接摊开：bot.goto({x,y,z})、'
@@ -117,10 +130,12 @@ const OPS = {
         + '也能写 {x, y, z}。默认最多跑 120 秒，可用 timeout 改',
     returns: "{result, logs:[string]}",
   },
-  script_status: {
-    op: ScriptStatusOp, async: false, timeout: 5, args: {}, needsBot: false,
-    desc: '查脚本进度：每一步 op 的调用结果、脚本在不在跑、已跑多久。只读，不影响执行',
-    returns: "{script:{state,elapsed_ms,steps}, steps:[string], queued}",
+  script_result: {
+    op: ScriptResultOp, async: false, timeout: 32, args: {}, needsBot: false,
+    // 读的是 ctx.script 这个槽位；脚本里调等于让它报自己的进度，进度走 log
+    scriptable: false,
+    desc: '查看最近一次提交的脚本的结果，含每一步明细与失败原文',
+    returns: "{script:{state,elapsed_ms,steps}, steps:[string], result, logs, queued}",
   },
   chat: {
     op: ChatOp, async: false, timeout: 5,
@@ -317,6 +332,8 @@ function catalog() {
     args: entry.args || {},
     returns: entry.returns || '',
     desc: entry.desc || '',
+    scriptable: entry.scriptable !== false,
+    timeout: entry.timeout || 0,
   }));
 }
 
@@ -342,16 +359,16 @@ async function call(ctx, op, args, options) {
   const opts = options || {};
   const instance = createOp(op, ctx, args, opts);
   if (!instance) return { ok: false, code: 'unknown_op', reason: op };
-  if (opts.inline) {
-    await instance.run();
-    return instance.toResult();
-  }
   if (instance.needsBot) {
     const missing = requireBot(ctx);
     if (missing) return missing;
   }
   const bad = instance.validate ? instance.validate() : null;
   if (bad) return bad;
+  if (opts.inline) {
+    await instance.run();
+    return instance.toResult();
+  }
   if (!OPS[op].async) {
     await instance.run();
     return instance.toResult();

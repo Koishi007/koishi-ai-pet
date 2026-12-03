@@ -1,5 +1,7 @@
 """游戏适配契约：一款游戏的观察、节奏、收场与配额都在这里，通用运行时不认识具体游戏。"""
 
+from pet.config import config
+
 class PlaytogetherAdapter:
     """一款游戏的适配器；`playtogether_id` 同时是工具分组名，配置与客户端经 `connect()` 注入。"""
 
@@ -124,8 +126,10 @@ class PlaytogetherAdapter:
         return int(self.option("inbox_cap", 200))
 
     def context_quota(self) -> dict:
-        """会话投影配额；工具组与摘要席位由投影按条数派生，不在这里给。"""
+        """会话基础配额；游戏私有配置优先，缺省取全局设置，注入上限与摘要触发按 `ELASTIC_RATIO` 放大。"""
         return {
-            "entries": int(self.option("context_entries", 50)),
-            "tokens": int(self.option("context_tokens", 32768)),
+            "entries": int(self.option("context_entries",
+                                       config.PLAYTOGETHER_CONTEXT_ENTRIES)),
+            "tokens": int(self.option("context_tokens",
+                                      config.PLAYTOGETHER_CONTEXT_TOKENS)),
         }

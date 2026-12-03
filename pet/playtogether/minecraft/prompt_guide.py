@@ -2,9 +2,10 @@
 
 # 注入位置紧跟人格段；逐轮不变，可被 prompt 缓存命中
 _GUIDE = """[Minecraft]
-- 游戏内操作均在 `script` 中调 op 完成；`state`、`script_status`、`cancel` 作状态查询与急停，脚本运行中用 `script_status` 查进度，勿重复下发。
+- 游戏内操作均在 `script` 中调 op 完成；`script_result` 取最近一次提交的脚本的结果，失败原文在正文里，`cancel` 急停。脚本在途时再提交 `script` 会被拒，等它跑完直接调 `script_result`，它最多等 30 秒，超时先返回进度。想知道坐标、血量、背包、附近有什么，看每轮附带的场景描述，或写一小段 `await bot.state()` 的探测脚本。
 - 方块与物品一律用游戏 id（如 `sand`、`oak_log`、`crafting_table`），将主人说的中文名自行转为 id。
 - 坐标/环境不明时，先跑一小段只读探测脚本再决定下一步。
+- 想看周围的地形、建筑、洞穴用 `view`，返回第一人称方块轮廓图，body 里有颜色与方块名的对照图例。
 - 仅当状态 `commands` 可用时，可 `await bot.command({text: '/...'})` 执行白名单指令（带 `@` 选择器与 `fill`/`kill` 会被拒，勿绕试）。
 - 家、矿洞入口、村庄等固定地点可记为 `event` 记忆；血低、天黑、满包、遇怪或主人走远时主动说一句。"""
 
@@ -76,11 +77,11 @@ return `等到了：${done.met.join('、')}`;
 
 
 def catalog_text(catalog) -> str:
-    """脚本里可调的 op 清单：参数带 ? 为可选，返回结构用 → 标出，script 自身不列。"""
+    """脚本里可调的 op 清单：参数带 ? 为可选，返回结构用 → 标出，scriptable 为 false 的不列。"""
     lines = []
     for op in catalog or []:
         name = str(op.get("name") or "").strip()
-        if not name or name == "script":
+        if not name or op.get("scriptable") is False:
             continue
         args = ", ".join(f"{key}:{kind}" for key, kind in (op.get("args") or {}).items())
         returns = str(op.get("returns") or "").strip()

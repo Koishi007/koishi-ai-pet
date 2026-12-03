@@ -80,7 +80,7 @@ class MinecraftAdapter(PlaytogetherAdapter):
     tool_group = PLAYTOGETHER_ID
 
     def attach_tools(self, client) -> None:
-        """会话开始：登记 script 与三个配套入口。"""
+        """会话开始：登记 script 与各配套入口。"""
         install_tools(client)
 
     def detach_tools(self) -> None:
