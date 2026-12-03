@@ -183,10 +183,10 @@ function connectBot() {
   };
   if (settings.version) options.version = settings.version;
   if (auth === 'microsoft') {
-    // 缓存由 scripts/login_minecraft.js 预先写入；这里只读，缺失时提示去登录。
+    // 缓存由 game-bridge/scripts/login_minecraft.js 预先写入；这里只读，缺失时提示去登录。
     // 正版通道下 username 是缓存键，必须与登录脚本用同一个账号；游戏内名字取自档案。
     options.username = settings.auth_account || options.username;
-    // 与 scripts/login_minecraft.js 一致；MinecraftJava 的 title 会被 Xbox Live 拒为 403。
+    // 与 game-bridge/scripts/login_minecraft.js 一致；MinecraftJava 的 title 会被 Xbox Live 拒为 403。
     // 显式给 authTitle 后协议库不再补 flow，必须自填，否则 Authflow 构造即报错。
     options.authTitle = settings.auth_title || '00000000441cc96b';
     options.flow = 'live';

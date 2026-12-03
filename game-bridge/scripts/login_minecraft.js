@@ -5,7 +5,7 @@
  * 正版登录：跑一次设备码授权，把 token 缓存到应用数据目录。
  *
  * 用法：
- *     node scripts/login_minecraft.js --account <邮箱> [--cache-dir <目录>] [--check] [--logout]
+ *     node game-bridge/scripts/login_minecraft.js --account <邮箱> [--cache-dir <目录>] [--check] [--logout]
  *
  * 缓存与 settings.json 同目录，不随源码目录覆盖而丢失；桌宠面板会传入同一路径。
  * 桥是隐藏子进程，stdout 只留就绪行，因此设备码必须由调用方转给用户。
@@ -15,23 +15,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-// 优先用桥自带的依赖；从别处调用时退回常规解析
-function loadPrismarineAuth() {
-  const candidates = ['../game-bridge/node_modules/prismarine-auth', 'prismarine-auth'];
-  let lastError = null;
-  for (const id of candidates) {
-    try {
-      return require(id);
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw new Error(`找不到 prismarine-auth，先在 game-bridge 里执行 npm install（${lastError && lastError.message}）`);
-}
+const { Authflow, Titles } = require('prismarine-auth');
 
-const { Authflow, Titles } = loadPrismarineAuth();
-
-const USAGE = `用法：node scripts/login_minecraft.js --account <邮箱> [--cache-dir <目录>] [--machine] [--check] [--logout]
+const USAGE = `用法：node game-bridge/scripts/login_minecraft.js --account <邮箱> [--cache-dir <目录>] [--machine] [--check] [--logout]
 
   --account    正版账号的登录邮箱；同一账号下次登录要填相同值
   --cache-dir  token 缓存目录，默认与 settings.json 同目录
@@ -132,7 +118,7 @@ async function main() {
   if (options.check) {
     const entries = cacheEntries(options.cacheDir);
     if (entries.length === 0) {
-      process.stderr.write(`没有缓存，先运行 node scripts/login_minecraft.js --account ${options.account}\n`);
+      process.stderr.write(`没有缓存，先运行 node game-bridge/scripts/login_minecraft.js --account ${options.account}\n`);
       return 1;
     }
     for (const name of entries) {

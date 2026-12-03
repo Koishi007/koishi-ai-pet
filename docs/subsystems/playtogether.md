@@ -65,7 +65,7 @@
 2. 粘贴代码并完成授权，状态回显「已登录：<游戏内名字>」。
 
 设备码会过一段时间失效，超时后重新点「登录」即可。终端里跑
-`node scripts/login_minecraft.js --account <登录邮箱>` 是等价入口，便于脚本化与排查。
+`node game-bridge/scripts/login_minecraft.js --account <登录邮箱>` 是等价入口，便于脚本化与排查。
 
 token 缓存与 `settings.json` 同目录（Windows 为 `%APPDATA%/KoishiAI/minecraft_auth`），
 之后启动会话直接复用，不再要求验证码。缓存失效时桥会通过事件提示重新登录。清空「登录账号」即回到离线登录。

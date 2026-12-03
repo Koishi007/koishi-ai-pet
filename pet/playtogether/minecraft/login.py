@@ -26,13 +26,13 @@ ACCOUNT_MARKER = "account.txt"
 
 
 def login_script() -> Path:
-    """登录脚本路径：仓库根 scripts/ 下。"""
+    """登录脚本路径：桥目录的 scripts/ 下。"""
     root = Path(__file__).resolve().parents[3]
-    return root / "scripts" / "login_minecraft.js"
+    return root / "game-bridge" / "scripts" / "login_minecraft.js"
 
 
 def auth_directory() -> str:
-    """登录缓存目录；与 scripts/login_minecraft.js 写入的位置一致。"""
+    """登录缓存目录；与 game-bridge/scripts/login_minecraft.js 写入的位置一致。"""
     return str(Path(app_dir()) / "minecraft_auth")
 
 
