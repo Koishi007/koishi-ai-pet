@@ -26,13 +26,13 @@ ACCOUNT_MARKER = "account.txt"
 
 
 def login_script() -> Path:
-    """登录脚本路径：桥目录的 scripts/ 下。"""
+    """登录脚本路径：Minecraft 桥代码目录下。"""
     root = Path(__file__).resolve().parents[3]
-    return root / "game-bridge" / "scripts" / "login_minecraft.js"
+    return root / "game-bridge" / "src" / "games" / "minecraft" / "login.js"
 
 
 def auth_directory() -> str:
-    """登录缓存目录；与 game-bridge/scripts/login_minecraft.js 写入的位置一致。"""
+    """登录缓存目录；与 game-bridge/src/games/minecraft/login.js 写入的位置一致。"""
     return str(Path(app_dir()) / "minecraft_auth")
 
 
@@ -92,7 +92,7 @@ class LoginProcess:
         self._process = subprocess.Popen(
             [self._node, str(script), "--account", self._account,
              "--cache-dir", self._cache_dir, "--machine"],
-            cwd=str(script.parent.parent),
+            cwd=str(script.parents[3]),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", bufsize=1,
             creationflags=_NO_WINDOW)
