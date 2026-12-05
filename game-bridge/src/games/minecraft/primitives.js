@@ -3,7 +3,7 @@
 /** 原子动作的公共件：放置、等位、找方块、手势停顿与合成台准备。 */
 
 const Vec3 = require('vec3');
-const { itemByName } = require('./util');
+const { itemByName, haltPath } = require('./util');
 
 // 放方块时朝六个方向的邻块试，参照块必须贴着目标位置
 const _NEIGHBOURS = [
@@ -26,6 +26,10 @@ const ANIMAL_FOOD = {
 
 // 一次最多填多少格：长方体填错方向会毁一片地，先卡上限
 const MAX_FILL = 32;
+// 一片区域一次清空的上限，和 fill 对齐
+const MAX_DIG_AREA = 32;
+// 坐标列表一次放置的上限
+const MAX_PLACE_MANY = 24;
 const MAX_BONEMEAL = 16;
 
 // 垫脚时优先用的方块顺序
@@ -39,6 +43,9 @@ const MAX_GESTURE_COUNT = 10;
 // 捡掉落物：默认半径与单个物品的等待上限
 const PICKUP_RADIUS = 16;
 const PICKUP_TIMEOUT_MS = 10000;
+
+// 丢出的物品有约 2 秒拾取延迟，过了这段才可能被自己捡回去
+const TOSS_SETTLE_MS = 2500;
 
 /** 收集一段时间内的服务器回话：安静 300 毫秒或到点就返回。 */
 function waitReplies(bot, timeoutMs) {
@@ -68,10 +75,18 @@ function waitReplies(bot, timeoutMs) {
   });
 }
 
+/** rel 为真时把坐标当成相对自己的偏移。 */
+function relativeTo(bot, point) {
+  const here = bot.entity.position.floored();
+  return new Vec3(here.x + point.x, here.y + point.y, here.z + point.z);
+}
+
 async function placeAt(bot, item, dest) {
   const spot = bot.blockAt(dest);
   if (!spot) throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 不在已加载的区块里`);
-  if (spot.boundingBox !== 'empty') throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 已经有 ${spot.name}`);
+  if (spot.boundingBox !== 'empty') {
+    throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 已经有 ${spot.name}，换一格空位或先挖掉`);
+  }
   if (blocksSelf(bot, dest)) {
     throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 压在自己身上，先让开再放`);
   }
@@ -93,6 +108,24 @@ async function placeAt(bot, item, dest) {
     throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 四周没有可放置的参照块，先填旁边`);
   }
   throw lastError;
+}
+
+/** dest 附近的空位：先看本格上一层，再看同层相邻格；没有可用位置返回 null。 */
+function freeSpotNear(bot, dest, radius = 1) {
+  for (let dy = 0; dy <= 1; dy += 1) {
+    for (let dx = -radius; dx <= radius; dx += 1) {
+      for (let dz = -radius; dz <= radius; dz += 1) {
+        if (dx === 0 && dz === 0 && dy === 0) continue;
+        const spot = dest.offset(dx, dy, dz);
+        const block = bot.blockAt(spot);
+        if (!block || block.boundingBox !== 'empty') continue;
+        if (!hasSupport(bot, spot)) continue;
+        if (blocksSelf(bot, spot)) continue;
+        return spot;
+      }
+    }
+  }
+  return null;
 }
 
 /** 背包里最合适的建筑方块。 */
@@ -260,7 +293,9 @@ function goalsNear(x, y, z, range) {
 
 module.exports = {
   waitReplies, placeAt, blocksSelf, hasSupport, cropAge, bestBlock, waitForClear,
-  waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear,
-  MATURE_AGE, CROP_NAMES, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE,
+  waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear, freeSpotNear,
+  relativeTo,
+  MATURE_AGE, CROP_NAMES, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE, MAX_DIG_AREA, MAX_PLACE_MANY,
   GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,
+  TOSS_SETTLE_MS,
 };

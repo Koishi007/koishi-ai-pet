@@ -21,13 +21,28 @@ class CraftOp extends Op {
     // 配方要按物品 id 查；结果的 RecipeItem 只有 id，没有名字
     const list = bot.recipesAll(def.id, null, true);
     if (!list.length) throw new Error(`没有 ${name} 的配方`);
-    // 先用手上材料试一次，配方不可行时换下一个
+    // 同一物品常有多个配方变体，先筛掉材料不齐的
+    const candidates = list.map((recipe) => {
+      const making = Math.max(1, Math.ceil(count / (recipe.result.count || 1)));
+      return { recipe, making, missing: recipes.missingOf(bot, recipe, making) };
+    });
+    const usable = candidates.filter((item) => item.missing.length === 0);
+    if (!usable.length) {
+      const plans = candidates
+        .map((item) => item.missing
+          .map((row) => `${row.name}×${row.need}（有 ${row.have}）`).join('、'))
+        .filter(Boolean);
+      throw new Error(`合成 ${name} 缺少材料：${plans.join(' 或 ')}`);
+    }
     let done = 0;
     let lastError = null;
+    let lastAttempt = null;
     let table = null;
-    for (const recipe of list) {
+    for (const { recipe } of usable) {
       if (this.cancelled) throw new Error('已取消');
       const needTable = Boolean(recipe.requiresTable);
+      const making = Math.max(1, Math.ceil((count - done) / (recipe.result.count || 1)));
+      lastAttempt = { recipe, making };
       try {
         if (needTable) {
           table = findNearestBlock(bot, 'crafting_table', 32)
@@ -38,7 +53,6 @@ class CraftOp extends Op {
             await waitForGoal(bot, 20000);
           }
         }
-        const making = Math.max(1, Math.ceil((count - done) / (recipe.result.count || 1)));
         await bot.craft(recipe, making, needTable ? bot.blockAt(table.position) : undefined);
         done += making * (recipe.result.count || 1);
         if (done >= count) break;
@@ -46,7 +60,15 @@ class CraftOp extends Op {
         lastError = error;
       }
     }
-    if (!done) throw lastError || new Error(`合成 ${name} 失败`);
+    if (!done) {
+      const lack = lastAttempt
+        ? recipes.missingOf(bot, lastAttempt.recipe, lastAttempt.making) : [];
+      if (lack.length) {
+        const rows = lack.map((row) => `${row.name}×${row.need}（有 ${row.have}）`).join('、');
+        throw new Error(`合成 ${name} 缺少材料：${rows}`);
+      }
+      throw lastError || new Error(`合成 ${name} 失败`);
+    }
     if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
     return { ok: true, data: {
       headline: `合成了 ${done} 个 ${name}`,

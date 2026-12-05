@@ -1,6 +1,7 @@
 """通知开关测试：总开关关闭后所有通知都不再发送。"""
 
 from pet.config import config
+from pet.ui import system_tray as tray
 from pet.ui.ink_dialog import Answer
 from pet.ui.system_tray import SystemTrayManager
 
@@ -100,3 +101,35 @@ def test_new_session_confirmed(monkeypatch):
     mgr._confirm_new_session()
 
     assert mgr._agent.behavior.cleared == 1
+
+
+class _FakeSession:
+    def __init__(self, active: bool):
+        self._active = active
+
+    def has_active_session(self):
+        return self._active
+
+
+def test_new_session_unavailable_without_agent():
+    assert tray._new_session_available(None) is False
+
+
+def test_new_session_unavailable_while_playing(monkeypatch):
+    monkeypatch.setattr(tray, "current_playtogether_session",
+                        lambda: _FakeSession(True))
+
+    assert tray._new_session_available(_FakeAgent()) is False
+
+
+def test_new_session_available_after_session_ends(monkeypatch):
+    monkeypatch.setattr(tray, "current_playtogether_session",
+                        lambda: _FakeSession(False))
+
+    assert tray._new_session_available(_FakeAgent()) is True
+
+
+def test_new_session_available_without_session(monkeypatch):
+    monkeypatch.setattr(tray, "current_playtogether_session", lambda: None)
+
+    assert tray._new_session_available(_FakeAgent()) is True

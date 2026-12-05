@@ -24,11 +24,12 @@ test('找不到路立刻失败，不等超时', async () => {
   await assert.rejects(pending, /找不到路/);
 });
 
-test('pathfinder 报超时也算失败', async () => {
+test('A* 报 timeout 不算失败，继续等', async () => {
   const bot = fakeBot();
   const pending = waitForGoal(bot, 30000);
-  bot.emit('path_update', { status: 'timeout' });
-  await assert.rejects(pending, /寻路超时/);
+  bot.emit('path_update', { status: 'timeout', path: [] });
+  bot.emit('goal_reached');
+  await pending;
 });
 
 test('没人报结果时按自己的超时收场', async () => {

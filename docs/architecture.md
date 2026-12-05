@@ -210,7 +210,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 | 开轮 | `input_queue.py` / `session.py` | 墙之前有急件即开轮；同类型急件的重入窗口由游戏适配器给 |
 | 推进 | `session.py` 的 `pump()` | 唯一推进点，只在 GUI 主线程；`run` 在跑时不重入，`run.id` 对不上的回调丢弃 |
 | 挂起 | `session.py` 的 `hold` | 空串即能动；那句话由游戏适配器 `hold_note()` 按状态读数报，模型端点连续失败时由会话自己置 |
-| 输出 | `output.py` | 独立规范：`Summary` 必填，`Speech`/`Emotion`/`Goal` 可选，不定义 `Action`/`Mood`/`Vitals`/`Memory` |
+| 输出 | `playtogether_output.py` | 独立规范：调工具的轮次只给工具调用、台词写 `aside`；收尾轮 `Summary` 必填，`Speech`/`Emotion` 可选，不定义 `Action`/`Mood`/`Vitals`/`Goal`/`Memory` |
 | 上下文 | `session_window.py` | 切 `session_id` 得独立窗口；结束时摘要写回桌面会话 |
 | 控制桥 | `bridge.py` + `game-bridge/` | 四类消息（`hello`/`call`/`reply`/`event`），`ready` 带 op 清单；桥内分协议层、运行时层与游戏子包，见 [游戏桥分层](specs/2026-11-29-game-bridge-layering-design.md) |
 
@@ -362,9 +362,9 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 19. **重依赖按导入链隔离**：`ARCH005` 的重依赖判定沿导入链传递（`drags_heavy`），一个模块只要
     导入链能走到 Qt 就算重模块。因此包里带 Qt 的文件要和纯逻辑文件彻底分开：`pet/playtogether/` 的
     `qt_host.py`、`panel.py` 顶层导入 Qt，其余模块（`session.py`、`input_queue.py`、`input_types.py`、
-    `output.py`、`session_window.py`、`bridge.py`、`catalog.py`、`launcher.py`、`<game>/*`）一律不导入它们，
+    `playtogether_output.py`、`session_window.py`、`bridge.py`、`playtogether_catalog.py`、`launcher.py`、`<game>/*`）一律不导入它们，
     也不被它们反向依赖；
-    两者只通过构造函数注入的 `dispatch` / `schedule` 回调协作，`__init__.py` 用惰性导出避免连带加载。
+    两者只通过构造函数注入的 `dispatch` / `schedule` 回调协作。
 
 ### ARCH 规则清单
 

@@ -3,7 +3,8 @@
 from pet.brain.events import EventStore, HISTORY_SUMMARY_PREFIX
 from pet.brain.llm_types import Completion
 from pet.playtogether.session_window import (
-    ACTIVE_KEY, PARENT_KEY, SKIP_UNDER_S, SessionFinisher, session_transcript, summary_messages,
+    ACTIVE_KEY, PARENT_KEY, SKIP_UNDER_S, SessionFinisher, enter_session,
+    recover_on_startup, session_transcript, summary_messages,
 )
 from pet.playtogether.session import PlaytogetherSession
 
@@ -94,6 +95,61 @@ class TestSummaryWriteback:
         finisher.finish("user")
         background[0]()
         assert [e for e in store.load(session_id=desktop_id) if e.type == "summary"] == []
+
+
+def test_summary_only_covers_this_round(tmp_path):
+    """持久化游戏会话后，上一局的记录不混进本局摘要。"""
+    store = EventStore(str(tmp_path / "pet.db"))
+    store.current_session_id()
+    game_id = enter_session(store)
+    store.append("summary", {"text": "上一局的摘要"}, session_id=game_id)
+    store.append("user_msg", {"text": "上一局的对话"}, session_id=game_id)
+
+    gateway = FakeGateway(content="本局摘要")
+    clock = Clock()
+    finisher = SessionFinisher(store=store, gateway=gateway,
+                               run_in_background=lambda fn: fn(), clock=clock)
+    finisher.mark_started(game_id)
+    store.append("user_msg", {"text": "这一局的对话"}, session_id=game_id)
+    clock.now += SKIP_UNDER_S + 1
+
+    finisher.finish("user")
+
+    transcript = gateway.calls[0][1]["content"]
+    assert "这一局的对话" in transcript
+    assert "上一局" not in transcript
+
+
+def test_interrupted_round_merges_into_next_game(tmp_path):
+    """上一局没正常收场时，下一局沿用它的起点，两局并进同一条摘要。"""
+    from pet.playtogether.session_window import ROUND_KEY
+
+    store = EventStore(str(tmp_path / "pet.db"))
+    desktop_id = store.current_session_id()
+    game_id = enter_session(store)
+    first = SessionFinisher(store=store, gateway=FakeGateway(content="中断局"),
+                            run_in_background=lambda fn: fn(), clock=Clock())
+    first.mark_started(game_id)
+    store.append("user_msg", {"text": "中断局的对话"}, session_id=game_id)
+
+    # 进程崩溃：不调用 finish，下次启动只把当前会话切回桌面
+    recover_on_startup(store)
+    enter_session(store)
+    clock = Clock()
+    gateway = FakeGateway(content="合并摘要")
+    second = SessionFinisher(store=store, gateway=gateway,
+                             run_in_background=lambda fn: fn(), clock=clock)
+    second.mark_started(game_id)
+    store.append("user_msg", {"text": "下一局的对话"}, session_id=game_id)
+    clock.now += SKIP_UNDER_S + 1
+    second.finish("user")
+
+    transcript = gateway.calls[0][1]["content"]
+    assert "中断局的对话" in transcript
+    assert "下一局的对话" in transcript
+    assert not store.meta_get(ROUND_KEY)
+    summaries = [e for e in store.load(session_id=desktop_id) if e.type == "summary"]
+    assert len(summaries) == 1
 
 
 class TestFinishSequence:

@@ -99,7 +99,7 @@ def _end_session(session) -> None:
     session.end(reason="user")
 
 
-# 系统包内置五个通用类型，首次查表时构造；文案在 playtogether_prompts 的 SYSTEM_HINTS
+# 系统包内置四个通用类型，首次查表时构造；文案在 playtogether_prompts 的 SYSTEM_HINTS
 # 每行：类型、投递档、恒急、玩家话语、不落库、打断、handler、优先级、完成回执、日志标题
 _SYSTEM_ROWS: tuple[tuple, ...] = (
     ("query", Delivery.STEER, True, True, False, False, None, PRIORITY_EVENT, False,
@@ -109,9 +109,6 @@ _SYSTEM_ROWS: tuple[tuple, ...] = (
     # 提醒只在当轮捎带，进历史会变成过期噪声
     ("tick", Delivery.AMBIENT, False, False, True, False, None, PRIORITY_EVENT, False,
      "提醒"),
-    # 动作完成是继续决策的时机：恒急，否则要等满最长等待才开下一轮
-    ("task_done", Delivery.STEER, True, False, False, False, None, PRIORITY_EVENT, True,
-     "动作完成"),
     # 自驱轮自己说的话已经落成 assistant_turn，再记一条「我开了一轮」是重复记账
     ("self_start", Delivery.STEER, True, False, True, False, None, PRIORITY_SELF, False,
      "自驱"),

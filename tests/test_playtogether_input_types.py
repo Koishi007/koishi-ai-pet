@@ -43,27 +43,19 @@ class TestDeliveryDeclarations:
 
 
 class TestSystemTypes:
-    def test_system_package_registers_five_generic_types(self):
+    def test_system_package_registers_four_generic_types(self):
         system_types = {name: item for name, item in input_types().items()
                         if item.owner == "playtogether"}
-        assert set(system_types) == {"query", "end", "tick", "task_done", "self_start"}
+        assert set(system_types) == {"query", "end", "tick", "self_start"}
 
     def test_self_start_is_lower_priority_than_events(self):
         assert lookup("self_start").priority == PRIORITY_SELF
-        for name in ("query", "end", "tick", "task_done"):
+        for name in ("query", "end", "tick"):
             assert lookup(name).priority == PRIORITY_EVENT
 
     def test_every_type_maps_within_event_whitelist(self):
         for item in input_types().values():
             assert item.event_type == "" or item.event_type in EVENT_TYPES
-
-    def test_task_done_is_a_completion(self):
-        spec = lookup("task_done")
-        assert spec.completion is True
-        assert spec.event_type == "tool_result"
-        # 回执用自己的块，不复用自驱提示
-        assert spec.label
-        assert spec.hint
 
     def test_query_maps_to_user_msg(self):
         assert lookup("query").event_type == "user_msg"

@@ -38,7 +38,6 @@ function snapshotOf(ctx) {
                  distance: distanceTo(entity.position) });
   }
 
-  const task = ctx.tasks ? ctx.tasks.snapshot() : { op: '', state: '' };
   const effects = Object.values((bot.entity && bot.entity.effects) || {})
     .map((effect) => effect.name || String(effect.id));
 
@@ -53,7 +52,6 @@ function snapshotOf(ctx) {
     drops,
     effects,
     hostiles: hostilesNear(bot, 16),
-    idle: !task || !task.op,
   };
 }
 
@@ -97,7 +95,6 @@ const CHECKS = {
     .some((mob) => within(mob.distance, want.maxDistance)),
   daytime: (snap, want) => snap.daytime === Boolean(want.value),
   effect: (snap, want) => snap.effects.includes(String(want.name)),
-  idle: (snap) => snap.idle,
 };
 
 // 表达式可读的路径：只认这张表，别的写法直接报错

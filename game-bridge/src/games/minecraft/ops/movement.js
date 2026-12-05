@@ -196,8 +196,6 @@ class StopFollowOp extends Op {
   async execute() {
   
     haltPath(this.ctx.bot);
-    const task = this.ctx.tasks.current;
-    if (task && task.name === 'follow') this.ctx.tasks.settleCurrent('停止跟随');
     return { ok: true, data: { headline: '停止跟随' } };
   }
 }

@@ -15,7 +15,6 @@
     "context_tokens": 32768,
     "allow_commands": false,
     "wake_s": 2.0,
-    "task_poll_s": 8.0,
     "idle_s": 20.0,
     "self_start_enabled": true,
     "self_start_interval_s": 30.0,

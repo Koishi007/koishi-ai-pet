@@ -73,7 +73,6 @@ test('未连上服务器报 not_connected', async () => {
 });
 
 test('voxel_snapshot 不可从脚本调，目录仍全量', () => {
-  assert.strictEqual(OPS.voxel_snapshot.async, false);
   assert.strictEqual(OPS.voxel_snapshot.scriptable, false);
   const entry = catalog().find((op) => op.name === 'voxel_snapshot');
   assert.strictEqual(entry.scriptable, false);

@@ -163,7 +163,7 @@ class MinecraftPanel(QWidget):
         return column
 
     def _build_activity_column(self) -> QWidget:
-        """右列：给人看的活动流水，不是原始日志。"""
+        """右列：活动流水，不是原始日志。"""
         box = QWidget()
         layout = QVBoxLayout(box)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -299,10 +299,10 @@ class MinecraftPanel(QWidget):
             "离线登录时的玩家名。填写登录账号后以正版档案里的名字为准，此项不生效"))
         form.addRow("协议版本", self._with_help(
             version, "服务器版本；留空由桥自动探测，连不上时再手动填，如 1.20.4"))
-        form.addRow("主人名单", self._with_help(
+        form.addRow("回应玩家名单", self._with_help(
             owners,
             "只回应这些玩家，多个用逗号分隔；留空则回应所有人。"
-            "名单外的发言只作旁听，不叫醒她。公共服建议填写，否则每句聊天都会叫醒她"))
+            "名单外的发言只作旁听，不叫醒她。公共服建议填写"))
         self._login_btn = QPushButton("登录")
         self._login_btn.setStyleSheet(style.BUTTON_QSS)
         self._login_btn.clicked.connect(self._on_login_btn)
@@ -314,7 +314,7 @@ class MinecraftPanel(QWidget):
         account_layout.addWidget(self._login_btn)
         account_layout.addWidget(self._help_label(
             "填正版账号的登录邮箱后点「登录」，浏览器会打开授权页；"
-            "留空则离线登录，只能进 online-mode=false 的服务器"))
+            "留空则离线登录"))
 
         self._login_hint = QLabel("")
         self._login_hint.setObjectName("hint")
@@ -330,7 +330,7 @@ class MinecraftPanel(QWidget):
         form.addRow("登录账号", account_box)
 
     def _build_runtime(self, form: QFormLayout) -> None:
-        self._entries = self._int_field(10, 2000, "context_entries",
+        self._entries = self._int_field(10, 200, "context_entries",
                                         config.PLAYTOGETHER_CONTEXT_ENTRIES)
         self._tokens = self._int_field(1024, 200000, "context_tokens",
                                        config.PLAYTOGETHER_CONTEXT_TOKENS)
@@ -338,9 +338,9 @@ class MinecraftPanel(QWidget):
         self._commands.setChecked(bool(self._game_config.get("allow_commands", False)))
 
         form.addRow("上下文条数", self._with_help(
-            self._entries, "单次调用注入的上下文上限，超出后丢最旧的，10~2000"))
+            self._entries, "单次调用注入的上下文上限，超出后丢最旧的，10~200"))
         form.addRow("token预算", self._with_help(
-            self._tokens, "会话上下文占用的 token 上限，默认 32768；要求模型窗口至少 64K"))
+            self._tokens, "会话上下文占用的 token 上限"))
         form.addRow("OP 指令", self._with_help(
             self._commands,
             "打开后模型可以用 command 执行白名单内的指令（give / tp / time / summon / "

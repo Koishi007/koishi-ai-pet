@@ -36,6 +36,20 @@ class TestSessionSwitch:
         leave_session(s)
         assert not s.meta_get(ACTIVE_KEY)
 
+    def test_enter_reuses_persisted_game_session(self, tmp_path):
+        """下一局沿用同一条游戏会话，历史不因重开而断开。"""
+        s = store(tmp_path)
+        first = enter_session(s)
+        s.append("system_note", {"text": "第一局事件"})
+        leave_session(s)
+
+        second = enter_session(s)
+
+        assert second == first
+        assert s.current_session_id() == first
+        texts = [event.payload.get("text") for event in s.load(session_id=first)]
+        assert "第一局事件" in texts
+
     def test_events_do_not_leak_between_sessions(self, tmp_path):
         s = store(tmp_path)
         desktop_id = s.current_session_id()

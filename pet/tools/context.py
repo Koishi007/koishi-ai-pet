@@ -24,6 +24,7 @@ class ToolContext:
         self._model_aside_pending = 0
         self._speech_lock = threading.Lock()
         self._confirm_sink: Callable | None = None
+        self._providers: dict[str, Callable] = {}
         self._local = threading.local()
 
     @property
@@ -62,6 +63,24 @@ class ToolContext:
                 logger.exception("[ToolContext] post-bind callback error")
         self._pending_callbacks.clear()
 
+    def register_provider(self, name: str, getter: Callable):
+        """登记一个按名字取值的外部能力；同名后登记的覆盖先登记的。
+
+        业务模块在自己的模块级登记单例，工具 handler 按名字取，两边都不必互相 import。
+        """
+        self._providers[name] = getter
+
+    def provider(self, name: str):
+        """取一个已登记的能力；未登记或取值失败返回 None。"""
+        getter = self._providers.get(name)
+        if getter is None:
+            return None
+        try:
+            return getter()
+        except Exception:
+            logger.exception(f"[ToolContext] provider {name} failed")
+            return None
+
     def _check_agent(self):
         if not self._agent:
             logger.warning("[ToolContext] No agent bound, skipped")
@@ -92,11 +111,7 @@ class ToolContext:
         self.speech(random.choice(texts), duration)
 
     def push_model_aside_pending(self):
-        """计数 +1：标记当前工具调用已播出模型 aside，供兜底台词抑制。
-
-        并行工具调用时每个带 aside 的调用各 push 一次，pop 配对称量，
-        避免布尔标志在并发下互相覆盖。
-        """
+        """计数 +1：标记当前工具调用已播出模型 aside，供兜底台词抑制。"""
         with self._speech_lock:
             self._model_aside_pending += 1
 

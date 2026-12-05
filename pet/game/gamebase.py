@@ -400,3 +400,5 @@ class GameBase:
 
 
 GAME = GameBase()
+
+TOOL_CTX.register_provider("game", lambda: GAME)

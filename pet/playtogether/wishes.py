@@ -13,14 +13,13 @@ class Wish:
     priority: int
     created: float
     expires: float
-    note: str = ""
 
     def expired(self, now: float) -> bool:
         return now >= self.expires
 
 
 class WishBoard:
-    """心愿表：提议去重、挑当前最该做的一条、记下模型写下的打算。"""
+    """心愿表：提议去重、挑当前最该做的一条。"""
 
     def __init__(self, limit: int = 8):
         self._limit = max(1, int(limit))
@@ -29,16 +28,16 @@ class WishBoard:
     def propose(self, key: str, kind: str, text: str, priority: int,
                 ttl_s: float, now: float) -> Wish:
         """提议一条心愿；同 key 已存在就刷新文本、优先级与期限。"""
-        for wish in self._items:
-            if wish.key == key:
-                wish.kind = str(kind)
-                wish.text = str(text)
-                wish.priority = int(priority)
-                wish.expires = now + float(ttl_s)
-                return wish
-        wish = Wish(key=str(key), kind=str(kind), text=str(text), priority=int(priority),
-                    created=now, expires=now + float(ttl_s))
-        self._items.append(wish)
+        wish = next((item for item in self._items if item.key == key), None)
+        if wish is None:
+            wish = Wish(key=str(key), kind=str(kind), text=str(text), priority=int(priority),
+                        created=now, expires=now + float(ttl_s))
+            self._items.append(wish)
+        else:
+            wish.kind = str(kind)
+            wish.text = str(text)
+            wish.priority = int(priority)
+            wish.expires = now + float(ttl_s)
         self._items.sort(key=lambda item: (item.priority, item.created))
         del self._items[self._limit:]
         return wish
@@ -53,25 +52,16 @@ class WishBoard:
         active = self.active(now)
         return active[0] if active else None
 
-    def has(self, key: str) -> bool:
-        return any(wish.key == key for wish in self._items)
-
     def close(self, key: str) -> None:
         self._items = [wish for wish in self._items if wish.key != key]
-
-    def note(self, key: str, text: str) -> None:
-        """记下模型对这一条写下的打算，下一轮带出去。"""
-        for wish in self._items:
-            if wish.key == key:
-                wish.note = str(text)
-                return
 
     def clear(self) -> None:
         self._items = []
 
     def snapshot(self) -> list[dict]:
+        """全部心愿的只读副本，含已过期的；期限判断由调用方做。"""
         return [
             {"key": wish.key, "kind": wish.kind, "text": wish.text,
-             "priority": wish.priority, "note": wish.note}
+             "priority": wish.priority}
             for wish in self._items
         ]

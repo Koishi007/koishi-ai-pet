@@ -18,7 +18,6 @@ function fakeCtx() {
   };
   return {
     bot,
-    tasks: { current: null, snapshot: () => ({}) },
     settings: {}, state: {},
   };
 }

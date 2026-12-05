@@ -9,10 +9,11 @@ from pet.playtogether.input_types import Delivery, lookup, register
 @pytest.fixture(autouse=True)
 def steady_type():
     """登记样本类型：非恒急的唤醒条目、可升格的险情条目。真实游戏类型由子包登记，测试不依赖装配顺序。"""
-    for type_id, delivery in (("steady_probe", Delivery.STEER),
-                              ("danger_probe", Delivery.NOTICE)):
+    for type_id, delivery, urgent in (("steady_probe", Delivery.STEER, False),
+                                      ("danger_probe", Delivery.NOTICE, False),
+                                      ("done_probe", Delivery.STEER, True)):
         try:
-            register(type_id, delivery, owner="test")
+            register(type_id, delivery, always_urgent=urgent, owner="test")
         except ValueError:
             pass
 
@@ -42,8 +43,8 @@ class TestUrgent:
 
     def test_urgent_pending_is_idempotent(self):
         inbox = fresh()
-        inbox.push("task_done", "完成", ts=0.0)
-        inbox.push("task_done", "又完成", ts=0.0)
+        inbox.push("done_probe", "完成", ts=0.0)
+        inbox.push("done_probe", "又完成", ts=0.0)
         assert inbox.urgent_pending() is True
         assert inbox.urgent_pending() is True
 
@@ -60,17 +61,17 @@ class TestUrgent:
     def test_urgent_types_stop_at_the_wall(self):
         inbox = fresh()
         inbox.push("query", "过来", ts=0.0)
-        inbox.push("task_done", "完成", ts=0.0)
+        inbox.push("done_probe", "完成", ts=0.0)
         inbox.push("end", "", ts=0.0)
         inbox.push("query", "再过来", ts=0.0)
-        assert inbox.urgent_types() == frozenset({"query", "task_done"})
+        assert inbox.urgent_types() == frozenset({"query", "done_probe"})
 
 
 class TestTakeForCall:
     def test_urgent_take_is_never_empty(self):
         inbox = fresh()
-        inbox.push("task_done", "完成", ts=0.0)
-        inbox.push("task_done", "又完成", ts=0.0)
+        inbox.push("done_probe", "完成", ts=0.0)
+        inbox.push("done_probe", "又完成", ts=0.0)
         assert inbox.urgent_pending()
         assert inbox.take_for_call(answer_due=True)
 
@@ -91,7 +92,7 @@ class TestTakeForCall:
     def test_wants_answer_only_counts_waking_entries(self):
         inbox = fresh()
         inbox.push("tick", "到点了", ts=0.0)
-        inbox.push("task_done", "完成", ts=0.0)
+        inbox.push("done_probe", "完成", ts=0.0)
         assert inbox.wants_answer()
 
 
@@ -113,10 +114,10 @@ class TestWall:
 
     def test_control_entry_itself_is_not_taken_for_call(self):
         inbox = fresh()
-        inbox.push("task_done", "完成", ts=0.0)
+        inbox.push("done_probe", "完成", ts=0.0)
         inbox.push("end", "", ts=0.0)
         taken = inbox.take_for_call(answer_due=True)
-        assert [entry.type for entry in taken] == ["task_done"]
+        assert [entry.type for entry in taken] == ["done_probe"]
 
     def test_take_controls_leaves_later_entries(self):
         inbox = fresh()
@@ -130,10 +131,10 @@ class TestWall:
 class TestCapacity:
     def test_overflow_drops_oldest_ambient_first(self):
         inbox = fresh(cap=3)
-        inbox.push("task_done", "一", ts=0.0)
+        inbox.push("done_probe", "一", ts=0.0)
         inbox.push("tick", "旧", ts=0.0)
         inbox.push("query", "过来", ts=0.0)
-        inbox.push("task_done", "三", ts=0.0)
+        inbox.push("done_probe", "三", ts=0.0)
         assert len(inbox) == 3
         types = [entry.type for entry in inbox.take_for_call(answer_due=True)]
         assert "tick" not in types
@@ -151,7 +152,7 @@ class TestCapacity:
         inbox = fresh(cap=2)
         inbox.push("end", "", ts=0.0)
         inbox.push("query", "过来", ts=0.0)
-        inbox.push("task_done", "完成", ts=0.0)
+        inbox.push("done_probe", "完成", ts=0.0)
         assert [entry.type for entry in inbox.next_controls()] == ["end"]
 
 
@@ -159,9 +160,9 @@ class TestClearAndSnapshot:
     def test_clear_types_removes_matching_entries(self):
         inbox = fresh()
         inbox.push("query", "别玩了", ts=0.0)
-        inbox.push("task_done", "完成", ts=0.0)
+        inbox.push("done_probe", "完成", ts=0.0)
         assert inbox.clear_types("query") == 1
-        assert [entry.type for entry in inbox.take_for_call(answer_due=True)] == ["task_done"]
+        assert [entry.type for entry in inbox.take_for_call(answer_due=True)] == ["done_probe"]
 
     def test_clear_all_empties_queue(self):
         inbox = fresh()
@@ -182,6 +183,6 @@ class TestClearAndSnapshot:
         inbox = fresh()
         entry = inbox.push("end", "")
         assert entry.urgent is False
-        forwarded = inbox.push("task_done", "失败了", urgent=True)
+        forwarded = inbox.push("done_probe", "失败了", urgent=True)
         assert forwarded.urgent is True
         assert lookup("query").always_urgent is True

@@ -134,7 +134,8 @@ function waitFor(bot, eventName, timeoutMs) {
 }
 
 /**
- * 等寻路到点；pathfinder 报 noPath/timeout 时立刻失败，不必等满超时。
+ * 等寻路到点；pathfinder 报 noPath 时立刻失败。
+ * `timeout` 只说明 A* 用光了搜索预算，已有的一段路径仍会带着走，交给总超时与卡住判定。
  */
 function waitForGoal(bot, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -147,9 +148,7 @@ function waitForGoal(bot, timeoutMs) {
     };
     const onReached = () => finish(null);
     const onUpdate = (result) => {
-      if (!result) return;
-      if (result.status === 'noPath') finish(new Error('找不到路'));
-      else if (result.status === 'timeout') finish(new Error('寻路超时'));
+      if (result && result.status === 'noPath') finish(new Error('找不到路'));
     };
     timer = setTimeout(() => finish(new Error('寻路超时')), timeoutMs);
     if (timer.unref) timer.unref();

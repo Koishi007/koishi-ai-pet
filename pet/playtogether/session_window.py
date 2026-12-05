@@ -10,6 +10,10 @@ logger = logging.getLogger(__name__)
 # 桌面会话 id 与游戏会话 id 的配对键
 PARENT_KEY = "playtogether_parent"
 ACTIVE_KEY = "playtogether_active"
+# 游戏会话 id 持久保存，下一局接着用同一条历史
+GAME_KEY = "playtogether_session"
+# 当前这一局的摘要起点；正常收场写完摘要就清掉，崩溃时留到下一局一并压
+ROUND_KEY = "playtogether_round_start"
 
 
 def _write_note(store, session_id: str, text: str) -> None:
@@ -36,13 +40,18 @@ def end_text(label: str, duration_s: float | None = None) -> str:
 
 
 def enter_session(store, label: str = "") -> str:
-    """进入游戏会话：记下桌面会话 id，切到新的游戏会话。两个会话都写开局通知。
+    """进入游戏会话：记下桌面会话 id，切到持久保存的游戏会话。两个会话都写开局通知。
 
     返回游戏会话 id。
     """
     parent = store.current_session_id()
     store.meta_set(PARENT_KEY, parent)
-    playtogether_id = store.new_session()
+    playtogether_id = store.meta_get(GAME_KEY)
+    if playtogether_id:
+        store.meta_set("current_session", playtogether_id)
+    else:
+        playtogether_id = store.new_session()
+        store.meta_set(GAME_KEY, playtogether_id)
     store.meta_set(ACTIVE_KEY, playtogether_id)
     note = start_text(label)
     _write_note(store, parent, note)
@@ -88,7 +97,7 @@ SKIP_UNDER_S = 120
 _SUMMARY_PROMPT = """你在把一段一起玩游戏的记录压缩成一条摘要，供之后聊天时回忆。
 
 要求：
-- 三到五句话，写清玩了什么、做了什么、和主人有什么互动
+- 三到五句话，写清玩了什么、做了什么、和用户有什么互动
 - 只写记录里出现过的事实，不要补充推测
 - 用第三人称叙述，不要写「你」「用户」这类称呼
 
@@ -105,9 +114,13 @@ def session_transcript(events: list) -> str:
 
 
 def write_summary(store, playtogether_session_id: str, desktop_session_id: str,
-                  gateway, build_messages) -> bool:
-    """摊平游戏会话事件，交一次模型调用，把摘要写回桌面会话；失败不写，返回 False。"""
-    events = store.load(session_id=playtogether_session_id)
+                  gateway, build_messages, start_seq: int = 0) -> bool:
+    """摊平本局事件，交一次模型调用，把摘要写回桌面会话；失败不写，返回 False。
+
+    `start_seq` 是本局开始时记下的事件序号，之前的游玩记录不进这次摘要。
+    """
+    events = [event for event in store.load(session_id=playtogether_session_id)
+              if event.seq > start_seq]
     transcript = session_transcript(events)
     if not transcript.strip():
         return False
@@ -192,6 +205,7 @@ class SessionFinisher:
         self._started_at = 0.0
         self._started = False
         self._playtogether_id = ""
+        self._start_seq = 0
         self._label = ""
 
     def set_label(self, label: str) -> None:
@@ -199,8 +213,17 @@ class SessionFinisher:
         self._label = label
 
     def mark_started(self, playtogether_session_id: str) -> None:
-        """进入会话时记下起点，供时长跳过条件使用。"""
+        """进入会话时定下摘要起点；上一局没正常收场就沿用它的起点，两局并进同一条摘要。"""
         self._playtogether_id = playtogether_session_id
+        saved = self._store.meta_get(ROUND_KEY)
+        if saved:
+            try:
+                self._start_seq = int(saved)
+            except ValueError:
+                self._start_seq = int(self._store.last_seq(playtogether_session_id) or 0)
+        else:
+            self._start_seq = int(self._store.last_seq(playtogether_session_id) or 0)
+            self._store.meta_set(ROUND_KEY, str(self._start_seq))
         self._started_at = self._clock()
         self._started = True
 
@@ -210,6 +233,7 @@ class SessionFinisher:
         self._playtogether_id = ""
         desktop_id = leave_session(self._store, self._label, self.elapsed_s())
         if not playtogether_id or self._too_short():
+            self._store.meta_set(ROUND_KEY, "")
             return
         self._run_in_background(
             lambda: self._write_summary(playtogether_id, desktop_id, reason))
@@ -224,8 +248,12 @@ class SessionFinisher:
         return self.elapsed_s() < self._skip_under_s
 
     def _write_summary(self, playtogether_id: str, desktop_id: str, reason: str) -> None:
-        """摊平事件、调模型、写回桌面会话。"""
+        """摊平事件、调模型、写回桌面会话；写成功才清这一局的起点。"""
         try:
-            write_summary(self._store, playtogether_id, desktop_id, self._gateway, summary_messages)
+            written = write_summary(self._store, playtogether_id, desktop_id, self._gateway,
+                                    summary_messages, start_seq=self._start_seq)
         except Exception as e:
             logger.warning(f"[playtogether] summary failed ({reason}): {e}")
+            return
+        if written:
+            self._store.meta_set(ROUND_KEY, "")

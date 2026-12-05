@@ -7,8 +7,8 @@ const script = require('../script');
 
 // 保留最近这么多条不同签名的步骤，避免长脚本把回执撑大
 const MAX_STEPS = 20;
-// 第二个脚本被挡下时回给模型的原话
-const BUSY_REASON = '有脚本已经受理，执行完成前不能再提交';
+// 第二个脚本落在同一份 bot 上会与在跑的那段交叉操作
+const BUSY_REASON = '有脚本还在跑，等它结束再提交';
 
 /** 一条步骤：同签名的调用合并成一条，只记次数与最后一次结果。 */
 class Step {
@@ -32,7 +32,7 @@ class Step {
       : (op.error || op.reason || op.status);
   }
 
-  /** script_result 的一行：重复调用折成一次，标出次数与累计耗时。 */
+  /** 回执的一行：重复调用折成一次，标出次数与累计耗时。 */
   describe() {
     const times = this.count > 1 ? ` ×${this.count}` : '';
     const seconds = this.elapsedMs ? ` ${Math.round(this.elapsedMs / 100) / 10}s` : '';
@@ -43,7 +43,8 @@ class Step {
 class ScriptOp extends Op {
   constructor(name, ctx, args, options) {
     const opts = options || {};
-    const requested = Number((args && args.timeout) || script.DEFAULT_TIMEOUT_MS);
+    const seconds = Number(args && args.timeout);
+    const requested = seconds ? seconds * 1000 : script.DEFAULT_TIMEOUT_MS;
     const timeoutMs = Math.min(script.MAX_TIMEOUT_MS, Math.max(1000, requested));
     super(name, ctx, args, { ...opts, timeoutMs });
     this.steps = [];
@@ -51,28 +52,41 @@ class ScriptOp extends Op {
     this._createOp = opts.createOp || (() => null);
     this._active = null;
     this.failureText = '';
+    // 正在跑的那一份：cancel 靠它找到目标，第二次提交靠它判定忙
+    this.active = false;
   }
 
-  /** 上一个脚本没结束就不受理新的，避免两段操作交错。 */
+  /** 上一段脚本没结束就不受理新的，避免两段操作交错。 */
   validate() {
-    if (this.ctx.tasks && this.ctx.tasks.contains('script')) {
+    if (this.ctx.script && this.ctx.script.active) {
       return { ok: false, code: 'script_busy', reason: BUSY_REASON };
     }
-    // 受理即登记，排队期间 script_result 查到的也是这一段
     this.ctx.script = this;
     return null;
   }
 
   async execute() {
-    // script_result 从会话上下文取最近一次脚本
     this.ctx.script = this;
+    this.active = true;
     try {
       return await script.run(this.ctx, this.args, this, (opName, payload) =>
         this._invoke(opName, payload));
     } catch (error) {
       if (error instanceof script.ScriptError) this.failureText = this._failureText(error);
       throw error;
+    } finally {
+      this.active = false;
     }
+  }
+
+  /** 失败与被打断时一回带入出错原文与跑过的步骤：这条回执就是唯一的结果。 */
+  toResult() {
+    const result = super.toResult();
+    if (result.ok !== false) return result;
+    const rows = this.failureText ? [this.failureText] : [];
+    for (const step of this.steps) rows.push(step.describe());
+    if (rows.length) result.reason = [result.reason, ...rows].join('\n');
+    return result;
   }
 
   /** 失败原文：出错行、异常与全部日志，不做归类或截取。 */
@@ -91,20 +105,15 @@ class ScriptOp extends Op {
     if (this._active) this._active.cancel(reason);
   }
 
-  /** 打断回执里的进度：做到第几步、最后一步是什么。 */
-  progress() {
-    if (!this.steps.length) return '还没执行任何步骤';
-    const last = this.steps[this.steps.length - 1];
-    return `已执行 ${this.steps.length} 步，最后一步 ${last.describe()}`;
-  }
-
 
   async _invoke(opName, payload) {
     // 沙箱绑定已按 scriptable 过滤，这里再挡一次不走绑定的调用
-    const { OPS } = require('../ops');
+    const { OPS, validateArgs } = require('../ops');
     if (OPS[opName]?.scriptable === false) {
       return { ok: false, code: 'op_not_callable_from_script', reason: opName };
     }
+    const invalid = validateArgs(opName, payload || {});
+    if (invalid) return invalid;
     const op = this._createOp(opName, this.ctx, payload || {});
     if (!op) return { ok: false, code: 'unknown_op', reason: opName };
     this._active = op;

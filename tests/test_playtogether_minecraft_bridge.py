@@ -52,30 +52,32 @@ def run_node(snippet: str, timeout=60):
 @needs_node
 class TestOpList:
     def test_session_methods_exist_in_bridge_ops(self):
-        """Python 适配器登记的方法在桥 op 表里必须有对应条目；view 对应 voxel_snapshot。"""
+        """除本地实现的 guidance 外，其余方法在桥 op 表里要有对应条目；view 对应 voxel_snapshot。"""
         from pet.playtogether.minecraft.tools import SESSION_METHODS
 
         out = run_node(
             "const { OPS } = require('./src/games/minecraft/ops');"
             "return Object.keys(OPS);")
-        expected = {"voxel_snapshot" if m == "view" else m for m in SESSION_METHODS}
+        local = {"guidance"}
+        expected = {"voxel_snapshot" if m == "view" else m
+                    for m in SESSION_METHODS if m not in local}
         assert expected <= set(out)
 
-    def test_script_is_the_only_async_session_entry(self):
-        """五个会话入口里只有 script 立即受理，其余同步返回。"""
+    def test_script_is_the_only_sync_session_entry(self):
+        """脚本同步返回结果，其余入口本就不是队列里的动作。"""
         out = run_node(
             "const { OPS } = require('./src/games/minecraft/ops');"
-            "return ['script', 'script_result', 'state', 'cancel']"
+            "return ['script', 'state', 'cancel']"
             ".filter(n => OPS[n].async);")
-        assert out == ["script"]
+        assert out == []
 
     def test_four_ops_are_not_scriptable(self):
-        """不对脚本开放的只有这四条：脚本自身、结果查询、取消与体素数据源。"""
+        """不对脚本开放的是这几条：脚本自身、取消、体素数据源与环境快照。"""
         out = run_node(
             "const m = require('./src/games/minecraft/ops');"
             "return m.catalog().filter(op => !op.scriptable)"
             ".map(op => op.name).sort();")
-        assert out == ["cancel", "script", "script_result", "voxel_snapshot"]
+        assert out == ["cancel", "env_snapshot", "script", "voxel_snapshot"]
 
     def test_catalog_covers_the_whole_op_table(self):
         """ready 把全量 op 表交给 Python，桥侧不做删减。"""
@@ -144,20 +146,13 @@ class TestWithoutConnection:
 
 
 @needs_node
-class TestTaskQueue:
-    def test_idle_task_reports_no_active_work(self):
-        out = run_node(
-            "const m = require('./src/games/minecraft');"
-            "const r = await m.call('task', {});"
-            "return r.data;")
-        assert out["task"] is None
-
-    def test_cancel_clears_task(self):
+class TestCancel:
+    def test_cancel_without_running_script_reports_nothing(self):
         out = run_node(
             "const m = require('./src/games/minecraft');"
             "const r = await m.call('cancel', {});"
-            "return r.data.task === undefined || r.data.task === null;")
-        assert out is True
+            "return [r.ok, typeof r.data.headline === 'string' && r.data.headline.length > 0];")
+        assert out == [True, True]
 
 
 @needs_node

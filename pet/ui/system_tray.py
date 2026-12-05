@@ -14,11 +14,20 @@ from pet.ui.styles import ICON_PATH, MENU_QSS, MENU_SOLID_QSS
 from pet.ui.settings_window import SettingsWindow
 
 from pet.config import config
+from pet.playtogether import current_playtogether_session
 from pet.version_check import get_local_version
 
 logger = logging.getLogger(__name__)
 
 _PROCESS = None
+
+
+def _new_session_available(agent) -> bool:
+    """「切到新会话」是否可用：一起玩期间切的是游戏会话，菜单项先关掉。"""
+    if agent is None:
+        return False
+    session = current_playtogether_session()
+    return not (session is not None and session.has_active_session())
 
 
 def _get_process() -> psutil.Process:
@@ -167,7 +176,10 @@ class SystemTrayManager(QObject):
         menu.addSeparator()
 
         new_session_action = QAction("切到新会话", menu)
-        new_session_action.setEnabled(self._agent is not None)
+        available = _new_session_available(self._agent)
+        if not available and self._agent is not None:
+            new_session_action.setText("切到新会话（一起玩中不可用）")
+        new_session_action.setEnabled(available)
         new_session_action.triggered.connect(self._confirm_new_session)
         menu.addAction(new_session_action)
         menu.addSeparator()

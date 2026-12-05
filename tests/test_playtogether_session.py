@@ -6,7 +6,7 @@ import pytest
 
 from pet.playtogether.playtogether_output import PlaytogetherSessionOutput
 from pet.playtogether.session import PlaytogetherSession
-from pet.playtogether.input_types import Delivery, register
+from pet.playtogether.input_types import Delivery, lookup, register
 
 
 @pytest.fixture(autouse=True)
@@ -118,7 +118,7 @@ class TestStartRun:
     def test_pump_converges_after_single_turn(self):
         h = harness()
         for _ in range(3):
-            h.session.push("task_done", "完成")
+            h.session.push("hurt_probe", "完成")
         h.session.pump()
         assert len(h.turns) == 1
 
@@ -164,7 +164,7 @@ class TestStartRun:
         h.session.pump()
         assert h.session.busy is True
         assert len(pending) == 1
-        h.session.push("task_done", "完成")
+        h.session.push("hurt_probe", "完成")
         h.session.pump()
         assert h.session.busy is True
         assert len(pending) == 1
@@ -176,7 +176,7 @@ class TestStartRun:
         h.session._run_in_background = pending.append
         h.session.push("query", "过来帮我")
         h.session.pump()
-        h.session.push("task_done", "完成")
+        h.session.push("hurt_probe", "完成")
         h.session.pump()
         pending[0]()
         assert len(h.turns) == 1
@@ -190,7 +190,7 @@ class TestStartRun:
         h.session._run_in_background = pending.append
         h.session.push("query", "过来帮我")
         h.session.pump()
-        h.session.push("task_done", "完成")
+        h.session.push("hurt_probe", "完成")
         pending[0]()
         assert len(pending) == 1
         h.clock.advance(3)
@@ -401,10 +401,18 @@ class TestPersistence:
         h.session.push("end", "")
         assert recorded == [("user_msg", "过来帮我")]
 
-    def test_task_done_goes_through_completion_writer(self):
+    def test_completion_type_goes_through_completion_writer(self):
+        """声明为完成回执的类型走配对写入，不当普通事件落库。"""
+        try:
+            register("completion_probe", Delivery.STEER, always_urgent=True,
+                     owner="test", completion=True, label="动作回执", hint="接着做")
+        except ValueError:
+            pass
+        assert lookup("completion_probe").event_type == "tool_result"
+
         completions = []
         h = harness(record_completion=lambda call_id, text, ok=True:
                     completions.append((call_id, text, ok)))
-        h.session.push("task_done", "script 完成：挖了 10 个石头",
+        h.session.push("completion_probe", "挖了 10 个石头",
                        tool_call_id="c1", ok=True)
-        assert completions == [("c1", "script 完成：挖了 10 个石头", True)]
+        assert completions == [("c1", "挖了 10 个石头", True)]

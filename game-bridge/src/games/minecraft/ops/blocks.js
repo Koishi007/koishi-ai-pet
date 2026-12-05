@@ -6,11 +6,40 @@ const Vec3 = require('vec3');
 const { requireBot, itemByName, unknownBlock, haltPath, pointOf, nameOf, vecOf }
   = require('../util');
 const perception = require('../perception');
+const { walkNear } = require('../navigation');
 const {
-  placeAt, hasSupport, bestBlock, waitForGround,
-  MAX_FILL, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,
+  placeAt, hasSupport, bestBlock, waitForGround, pause, freeSpotNear,
+  relativeTo,
+  MAX_FILL, MAX_DIG_AREA, MAX_PLACE_MANY,
+  PICKUP_RADIUS, PICKUP_TIMEOUT_MS, TOSS_SETTLE_MS,
 } = require('../primitives');
 const { Op } = require('../../../runtime/op');
+
+// 背包满时 mineflayer-collectblock 会先找箱子倒空，没配箱子就抛 NoChests
+function pickupFailure(error) {
+  if (error && error.code === 'NoChests') {
+    return new Error('背包已满，捡起来的东西没地方放：先存进箱子或丢掉多余物品，再来捡');
+  }
+  return error;
+}
+
+/** 逗号、中文逗号或数组给的多个物品名；空值返回空列表。 */
+function namesOf(value) {
+  if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
+  return String(value || '').split(/[,，\s]+/).filter(Boolean);
+}
+
+/** 区域中心格：走位用，取整到方块坐标。 */
+function centerOf(low, high) {
+  return new Vec3(Math.floor((low.x + high.x) / 2), Math.floor((low.y + high.y) / 2),
+    Math.floor((low.z + high.z) / 2));
+}
+
+function itemCount(bot, name) {
+  return ((bot.inventory && bot.inventory.items()) || [])
+    .filter((item) => item.name === name)
+    .reduce((sum, item) => sum + item.count, 0);
+}
 
 class DigOp extends Op {
   async execute() {
@@ -39,13 +68,28 @@ class PlaceOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const dest = pointOf(this.args);
+    let dest = pointOf(this.args);
+    if (this.args.rel) dest = relativeTo(bot, dest);
     const item = itemByName(bot, nameOf(this.args));
     if (!item) throw new Error(`背包里没有 ${nameOf(this.args)}`);
+    await walkNear(this.ctx, dest, 4);
     if (bot.entity && bot.entity.position.distanceTo(dest) > 4.5) {
-      throw new Error('离得太远，先走到目标附近再放');
+      throw new Error(`走不到 (${dest.x}, ${dest.y}, ${dest.z}) 附近，够不着`);
     }
-    await placeAt(bot, item, dest);
+    try {
+      await placeAt(bot, item, dest);
+    } catch (error) {
+      // 目标格被占或压在身上时换最近的空位，别让模型对着同一格试五遍
+      const alt = freeSpotNear(bot, dest);
+      if (!alt) throw error;
+      await placeAt(bot, item, alt);
+      this.note(`(${dest.x}, ${dest.y}, ${dest.z}) 放不下：${error.message}`);
+      return { ok: true, data: {
+        headline: `在 (${alt.x}, ${alt.y}, ${alt.z}) 放了 ${item.name}`,
+        item: item.name,
+        position: vecOf({ position: alt }),
+      } };
+    }
     return { ok: true, data: {
       headline: `在 (${dest.x}, ${dest.y}, ${dest.z}) 放了 ${item.name}`,
       item: item.name,
@@ -88,7 +132,7 @@ class CollectOp extends Op {
         });
         done += 1;
       } catch (error) {
-        lastError = error;
+        lastError = pickupFailure(error);
       }
     }
     if (!done) throw lastError || new Error(`没采到 ${name}`);
@@ -109,21 +153,31 @@ class FillOp extends Op {
     const bot = this.ctx.bot;
     const wanted = nameOf(this.args);
     if (!itemByName(bot, wanted)) throw new Error(`背包里没有 ${wanted}`);
-    const from = pointOf(this.args, 'x1', 'y1', 'z1');
-    const to = pointOf(this.args, 'x2', 'y2', 'z2');
+    let from = pointOf(this.args, 'x1', 'y1', 'z1');
+    let to = pointOf(this.args, 'x2', 'y2', 'z2');
+    if (this.args.rel) {
+      from = relativeTo(bot, from);
+      to = relativeTo(bot, to);
+    }
     const low = new Vec3(Math.min(from.x, to.x), Math.min(from.y, to.y), Math.min(from.z, to.z));
     const high = new Vec3(Math.max(from.x, to.x), Math.max(from.y, to.y), Math.max(from.z, to.z));
     const volume = (high.x - low.x + 1) * (high.y - low.y + 1) * (high.z - low.z + 1);
     if (volume > MAX_FILL) {
       throw new Error(`一次最多填 ${MAX_FILL} 格，这次是 ${volume} 格，分成几次来`);
     }
-    const corner = bot.entity.position.distanceTo(low) <= 6
-      || bot.entity.position.distanceTo(high) <= 6;
-    if (!corner) throw new Error('先走到这片区域的边上再填');
+    const hollow = Boolean(this.args.hollow);
+    await walkNear(this.ctx, centerOf(low, high), 5);
+    if (bot.entity.position.distanceTo(low) > 8
+        && bot.entity.position.distanceTo(high) > 8) {
+      throw new Error(`走不到 (${low.x}, ${low.y}, ${low.z}) 到 (${high.x}, ${high.y}, ${high.z}) 附近`);
+    }
     const targets = [];
     for (let y = low.y; y <= high.y; y += 1) {
       for (let x = low.x; x <= high.x; x += 1) {
         for (let z = low.z; z <= high.z; z += 1) {
+          // hollow 只放外壳：墙、屋顶这种空腔结构用它，别把里面填实
+          if (hollow && x !== low.x && x !== high.x && y !== low.y && y !== high.y
+              && z !== low.z && z !== high.z) continue;
           const block = bot.blockAt(new Vec3(x, y, z));
           if (block && block.boundingBox === 'empty') targets.push(new Vec3(x, y, z));
         }
@@ -169,6 +223,104 @@ class FillOp extends Op {
       item: wanted,
       count: placed,
       placed, skipped,
+    } };
+  }
+}
+
+/** 清空一片区域：拆房、挖房间、开门窗洞都用它。 */
+class DigAreaOp extends Op {
+  async execute() {
+
+    const bot = this.ctx.bot;
+    let from = pointOf(this.args, 'x1', 'y1', 'z1');
+    let to = pointOf(this.args, 'x2', 'y2', 'z2');
+    if (this.args.rel) {
+      from = relativeTo(bot, from);
+      to = relativeTo(bot, to);
+    }
+    const low = new Vec3(Math.min(from.x, to.x), Math.min(from.y, to.y), Math.min(from.z, to.z));
+    const high = new Vec3(Math.max(from.x, to.x), Math.max(from.y, to.y), Math.max(from.z, to.z));
+    const volume = (high.x - low.x + 1) * (high.y - low.y + 1) * (high.z - low.z + 1);
+    if (volume > MAX_DIG_AREA) {
+      throw new Error(`一次最多清 ${MAX_DIG_AREA} 格，这次是 ${volume} 格，分成几次来`);
+    }
+    const targets = [];
+    for (let y = high.y; y >= low.y; y -= 1) {
+      for (let x = low.x; x <= high.x; x += 1) {
+        for (let z = low.z; z <= high.z; z += 1) {
+          const block = bot.blockAt(new Vec3(x, y, z));
+          if (block && block.boundingBox !== 'empty') targets.push(block);
+        }
+      }
+    }
+    if (!targets.length) {
+      return { ok: true, data: {
+        headline: '这片区域已经是空的', dug: 0, skipped: 0, volume } };
+    }
+    await walkNear(this.ctx, centerOf(low, high), 6);
+    let dug = 0;
+    const failed = [];
+    for (const block of targets) {
+      if (this.cancelled) throw new Error('已取消');
+      try {
+        // 从上往下拆：先动上面那层，塌方少
+        await walkNear(this.ctx, block.position, 4);
+        if (bot.tool && typeof bot.tool.equipForBlock === 'function') {
+          await bot.tool.equipForBlock(block, { requireHarvest: true }).catch(() => {});
+        }
+        await bot.dig(block);
+        dug += 1;
+      } catch (error) {
+        failed.push({ ...vecOf(block), reason: error.message });
+      }
+    }
+    return { ok: true, data: {
+      headline: `清掉 ${dug}/${targets.length} 格`,
+      dug, skipped: failed.length, volume,
+      failed: failed.slice(0, 5),
+    } };
+  }
+}
+
+/** 按一串坐标放同一件方块：模型自己算轮廓时用它，不用一格一次调用。 */
+class PlaceManyOp extends Op {
+  async execute() {
+
+    const bot = this.ctx.bot;
+    const wanted = nameOf(this.args);
+    if (!itemByName(bot, wanted)) throw new Error(`背包里没有 ${wanted}`);
+    const raw = Array.isArray(this.args.points) ? this.args.points : [];
+    if (!raw.length) throw new Error('points 为空：传 [{x,y,z}, ...] 或 [[x,y,z], ...]');
+    if (raw.length > MAX_PLACE_MANY) {
+      throw new Error(`一次最多放 ${MAX_PLACE_MANY} 格，这次是 ${raw.length} 格，分成几次来`);
+    }
+    const points = raw.map((point) => {
+      const one = pointOf(point);
+      return this.args.rel ? relativeTo(bot, one) : one;
+    }).sort((left, right) => left.y - right.y);
+    let placed = 0;
+    const failed = [];
+    for (const dest of points) {
+      if (this.cancelled) throw new Error('已取消');
+      const item = itemByName(bot, wanted);
+      if (!item) {
+        failed.push({ ...vecOf({ position: dest }), reason: `方块用完了：${wanted}` });
+        break;
+      }
+      try {
+        await walkNear(this.ctx, dest, 4);
+        await placeAt(bot, item, dest);
+        placed += 1;
+      } catch (error) {
+        failed.push({ ...vecOf({ position: dest }), reason: error.message });
+      }
+    }
+    this.note(failed.length ? `${failed.slice(0, 3).map((one) => one.reason).join('；')}` : '');
+    return { ok: true, data: {
+      headline: `放了 ${placed}/${points.length} 格 ${wanted}`,
+      item: wanted,
+      placed, skipped: failed.length,
+      failed: failed.slice(0, 5),
     } };
   }
 }
@@ -287,7 +439,8 @@ class PickupOp extends Op {
         gained.set(target.name, (gained.get(target.name) || 0) + target.count);
         continue;
       }
-      lastError = outcome === 'timeout' ? new Error(`捡 ${target.name} 超时`) : outcome;
+      lastError = outcome === 'timeout'
+        ? new Error(`捡 ${target.name} 超时`) : pickupFailure(outcome);
       haltPath(bot);
     }
     if (!done) throw lastError || new Error('一个也没捡起来');
@@ -327,8 +480,17 @@ class TossOp extends Op {
     }
     const wanted = Number(this.args.count || 0);
     const count = wanted > 0 ? Math.min(wanted, item.count) : item.count;
+    const before = itemCount(bot, item.name);
     await bot.toss(item.type, null, count);
+    await pause(TOSS_SETTLE_MS);
+    const left = itemCount(bot, item.name);
     if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
+    // 丢在脚下时，拾取延迟一过就会自己走回来，数量不减说明没丢出去
+    if (left > before - count) {
+      return { ok: false, code: 'recollected',
+        reason: `丢出的 ${item.name} 又被自己捡回来了（现有 ${left}，应有 ${before - count}）：`
+          + '站得太窄，走开两格再丢' };
+    }
     return { ok: true, data: {
       headline: `丢出 ${item.name}×${count}`,
       item: item.name, count,
@@ -351,20 +513,31 @@ class ContainerOp extends Op {
       let moved = '';
       let taken = 0;
       let stored = 0;
-      if (this.args.take) {
-        const wanted = box.containerItems()
-          .filter((item) => item.name === nameOf(this.args, 'take'));
-        for (const item of wanted) await box.withdraw(item.type, null, item.count);
-        taken = wanted.reduce((sum, i) => sum + i.count, 0);
-        moved += `取出 ${nameOf(this.args, 'take')}×${taken}；`;
+      const wantedTake = namesOf(this.args.take);
+      const missingTake = wantedTake.filter(
+        (name) => !box.containerItems().some((item) => item.name === name));
+      if (missingTake.length) {
+        throw new Error(`箱子里没有 ${missingTake.join('、')}：先看 items 列表再取`);
       }
-      if (this.args.put) {
-        const held = itemByName(bot, nameOf(this.args, 'put'));
-        if (held) {
-          await box.deposit(held.type, null, held.count);
-          stored = held.count;
-          moved += `存入 ${nameOf(this.args, 'put')}×${stored}；`;
-        }
+      for (const name of wantedTake) {
+        const stacks = box.containerItems().filter((item) => item.name === name);
+        for (const item of stacks) await box.withdraw(item.type, null, item.count);
+        const got = stacks.reduce((sum, item) => sum + item.count, 0);
+        taken += got;
+        moved += `取出 ${name}×${got}；`;
+      }
+      const wantedPut = namesOf(this.args.put);
+      const missingPut = wantedPut.filter(
+        (name) => !bot.inventory.items().some((item) => item.name === name));
+      if (missingPut.length) {
+        throw new Error(`背包里没有 ${missingPut.join('、')}`);
+      }
+      for (const name of wantedPut) {
+        const stacks = bot.inventory.items().filter((item) => item.name === name);
+        for (const item of stacks) await box.deposit(item.type, null, item.count);
+        const movedCount = stacks.reduce((sum, item) => sum + item.count, 0);
+        stored += movedCount;
+        moved += `存入 ${name}×${movedCount}；`;
       }
       if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
       return {
@@ -382,4 +555,4 @@ class ContainerOp extends Op {
   }
 }
 
-module.exports = { DigOp, PlaceOp, CollectOp, FillOp, PillarOp, PickupOp, EquipOp, TossOp, ContainerOp };
+module.exports = { DigOp, PlaceOp, CollectOp, FillOp, DigAreaOp, PlaceManyOp, PillarOp, PickupOp, EquipOp, TossOp, ContainerOp };

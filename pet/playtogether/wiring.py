@@ -18,15 +18,12 @@ from pet.playtogether.session_window import (
 )
 from pet.playtogether.turn import PlaytogetherTurn, history_messages
 from pet.tools.context import TOOL_CTX
-from pet.tools.registry import TOOL_REGISTRY
+from pet.tools.registry import PLAYTOGETHER_TOOL_GROUP, TOOL_REGISTRY
 
 logger = logging.getLogger(__name__)
 
-# 回忆类只读工具的分组：一起玩期间也要能主动查长期记忆
-RECALL_GROUP = "default"
-
-# 该分组里只放行这两个：喂食、回合制小游戏、终端命令在游戏进行中没有意义
-PLAYTOGETHER_TOOLS = frozenset({"recall__search", "recall__browse"})
+# 会话期间额外下发的分组
+PLAYTOGETHER_GROUPS = frozenset({PLAYTOGETHER_TOOL_GROUP})
 
 
 class _StreamSink:
@@ -72,8 +69,6 @@ class PlaytogetherWiring:
             record_completion=TOOL_CTX.complete_async,
             run_in_background=self._run_in_background,
             busy=self._report_busy,
-            memory_sink=lambda line: self._run_in_background(
-                lambda: self._save_memory(line)),
         )
         set_playtogether_host(host)
 
@@ -167,6 +162,7 @@ class PlaytogetherWiring:
             note=self._note_activity,
             vision=lambda: self._agent.behavior.has_vision,
             steer=lambda token: get_playtogether_session().take_steering(token),
+            plan=lambda: get_playtogether_session().plan_text(),
         )
 
     def _note_activity(self, text: str, token: object | None = None) -> None:
@@ -196,26 +192,14 @@ class PlaytogetherWiring:
         """长期记忆库；由装配入口注入，与桌面模式共用同一个实例。"""
         return getattr(self._agent, "memory_store", None)
 
-    def _save_memory(self, line: str) -> None:
-        """记忆行交给记忆库；含 embedding 网络调用，放后台线程。"""
-        store = self._memory_store()
-        if store is None:
-            return
-        try:
-            store.save_from_line(line)
-        except Exception as e:
-            logger.warning(f"[playtogether] memory save failed: {e}")
-
     def _tools(self) -> list:
-        """本轮下发的工具声明：游戏动作，加上显式放行的回忆类只读工具。"""
+        """本轮下发的工具声明：游戏子包的分组加上会话级元工具分组。"""
         if self._adapter.client is None:
             return []
         group = self._adapter.tool_group
         if not group:
             return []
-        specs = TOOL_REGISTRY.to_tool_specs(groups={group})
-        return specs + [spec for spec in TOOL_REGISTRY.to_tool_specs(groups={RECALL_GROUP})
-                        if spec["name"] in PLAYTOGETHER_TOOLS]
+        return TOOL_REGISTRY.to_tool_specs(groups={group, *PLAYTOGETHER_GROUPS})
 
     def _history(self, skip: tuple = ()) -> list:
         """本会话的历史消息；从事件日志投影，会话切换即换窗口。"""
@@ -234,7 +218,7 @@ class PlaytogetherWiring:
         return "\n".join(part for part in parts if part)
 
     def _speak(self, text: str) -> None:
-        # 不走 TOOL_CTX.speech：那里无条件发信号，拦不住会话结束之后才到的台词
+        # 会话内台词直接交给 agent 播出
         self._apply_speech(text)
 
     def _apply_speech(self, text: str) -> None:

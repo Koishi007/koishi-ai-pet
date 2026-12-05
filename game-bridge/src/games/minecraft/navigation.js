@@ -100,6 +100,19 @@ async function walkTo(ctx, label, goal, timeoutMs) {
   }
 }
 
+/** 走到目标附近再动手：已经够近就不动，走不过去就停在原地。 */
+async function walkNear(ctx, dest, range = 4, timeoutMs = 8000) {
+  const bot = ctx.bot;
+  const here = bot && bot.entity && bot.entity.position;
+  if (!here || here.distanceTo(dest) <= range) return;
+  try {
+    await walkTo(ctx, `走近 (${dest.x}, ${dest.y}, ${dest.z})`,
+      goalsNear(dest.x, dest.y, dest.z, Math.max(1, range - 1)), timeoutMs);
+  } catch (error) {
+    // 走不过去就停手，够不够得着由调用方判断
+  }
+}
+
 /**
  * 是否挡在主人视线正前方：水平 2 格内且与朝向的夹角不到 60 度。
  * mineflayer 的 yaw 是弧度，朝向向量为 (-sin, -cos)。
@@ -134,7 +147,7 @@ function bearingName(angle) {
 }
 
 module.exports = {
-  positionOf, watchProgress, logPathStatus, walkTo, blocksView, stepAside, bearingName,
+  positionOf, watchProgress, logPathStatus, walkTo, walkNear, blocksView, stepAside, bearingName,
   STALL_MS, STALL_EPSILON, AVOID_RETRY_MS, AVOID_RESUME_MS,
   EXPLORE_SEGMENT, EXPLORE_MAX, EXPLORE_SEGMENT_TIMEOUT_MS,
 };

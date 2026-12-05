@@ -3,11 +3,43 @@
 /** 事件映射：mineflayer 的 bot 事件转成桥的输入类型。不产生动作，只报事实。 */
 
 const { vecOf } = require('./util');
+const { abortRunning } = require('./running');
 const { log } = require('../../log');
 const perception = require('./perception');
 const { probeAccess } = require('./commands');
 
 const ERROR_LIMIT = 5;
+
+// 挥臂与受伤的关联窗口：网络延迟下挥臂包常比掉血晚几十毫秒
+const SWING_WINDOW_MS = 2000;
+// 近战够得着的距离，超出这个范围的挥臂不可能是打到自己
+const MELEE_RANGE = 6;
+
+/** 4 格内有没有敌对生物：生物不挥臂，只报「敌对生物」，不点名。 */
+function hostileNear(bot) {
+  return perception.hostilesNear(bot, 4).length > 0;
+}
+
+/** 最近挥过手的近处实体：用来判断这一下是谁打的。 */
+function attackerNear(bot, swings) {
+  const here = bot.entity && bot.entity.position;
+  if (!here) return null;
+  const now = Date.now();
+  let best = null;
+  for (const [id, swing] of swings) {
+    if (now - swing.at > SWING_WINDOW_MS) {
+      swings.delete(id);
+      continue;
+    }
+    if (!swing.entity || !swing.entity.isValid || !swing.entity.position) continue;
+    const distance = here.distanceTo(swing.entity.position);
+    if (distance > MELEE_RANGE) continue;
+    if (!best || distance < best.distance) {
+      best = { name: swing.name, isPlayer: swing.isPlayer, certain: true, distance };
+    }
+  }
+  return best;
+}
 
 const IMMEDIATE = 'immediate';
 const URGENT = 'urgent';
@@ -39,7 +71,6 @@ const DURABILITY_SAMPLE_MS = 5000;
 const EVENT_CLASS = {
   chat: IMMEDIATE,
   whisper: IMMEDIATE,
-  task_done: IMMEDIATE,
   player_near: URGENT,
   owner_hurt: URGENT,
   hurt: URGENT,
@@ -62,6 +93,7 @@ const EVENT_CLASS = {
 /** 挂上全部 bot 事件；生命周期相关动作经 hooks 回调出去，不做处理。 */
 function attachHandlers(ctx, hooks) {
   const bot = ctx.bot;
+  const recentSwings = new Map();
   let lastDeath = null;
   let lastDaylight = null;
   let proximityTimer = null;
@@ -243,7 +275,7 @@ function attachHandlers(ctx, hooks) {
     const why = typeof reason === 'string' ? reason : '连接结束';
     stopProximity();
     stopDurability();
-    ctx.tasks.reset();
+    abortRunning(ctx, '断开连接');
     hooks.stopReactions();
     ctx.emit('disconnected', { headline: `与服务器断开：${why}` });
     hooks.onDisconnected(why);
@@ -277,8 +309,8 @@ function attachHandlers(ctx, hooks) {
     if (!username || username === bot.username) return;
     if (!(bot.players && username in bot.players)) return;
     perception.pushChat(ctx.state, username, message);
-    // 主人说话就地停下手上动作：等 Python 侧下发 cancel 会让长动作继续跑几秒
-    if (isOwnerName(username)) ctx.tasks.abort('主人说话');
+    // 主人说话就地停下手上动作：等 Python 侧下发 cancel 会让脚本继续跑几秒
+    if (isOwnerName(username)) abortRunning(ctx, '主人说话');
     const addressed = typeof message === 'string'
       && message.toLowerCase().includes(String(bot.username || '').toLowerCase());
     // 档位由 Python 侧按主人名单判定，桥只报事实
@@ -296,7 +328,7 @@ function attachHandlers(ctx, hooks) {
   bot.on('whisper', (username, message) => {
     if (!username || username === bot.username) return;
     perception.pushChat(ctx.state, username, message);
-    if (isOwnerName(username)) ctx.tasks.abort('主人私聊');
+    if (isOwnerName(username)) abortRunning(ctx, '主人私聊');
     ctx.emit('whisper', {
       headline: `${username} 私聊：${message}`,
       from: username,
@@ -349,20 +381,41 @@ function attachHandlers(ctx, hooks) {
     ctx.state.health = bot.health;
     ctx.state.food = bot.food;
     if (bot.health < previous) {
+      const attacker = attackerNear(bot, recentSwings);
+      const hostile = !attacker && hostileNear(bot);
+      const who = attacker ? attacker.name : '';
+      const health = Math.round(bot.health);
       ctx.emit('hurt', {
-        headline: `受伤，血量 ${Math.round(bot.health)}/20`,
+        headline: who ? `被 ${who} 打的，血量 ${health}/20`
+          : (hostile ? `被敌对生物打的，血量 ${health}/20` : `受伤，血量 ${health}/20`),
         health: bot.health,
+        attacker: who,
+        hostile,
         urgent: true,
         severity: Math.round(20 - bot.health),
         key: 'hurt',
       });
+      if (attacker) {
+        abortRunning(ctx, '挨打');
+        ctx.emit('hurt_source', {
+          headline: `打你的是 ${who}`,
+          attacker: who,
+          key: 'hurt_source',
+        });
+      } else if (hostile) {
+        abortRunning(ctx, '挨打');
+        ctx.emit('targeted', {
+          headline: '被敌对生物盯上了',
+          urgent: true, severity: 50, key: 'targeted',
+        });
+      }
     }
   });
 
   bot.on('death', () => {
     lastDeath = vecOf(bot.entity);
     if (ctx.state) ctx.state.health = 0;
-    ctx.tasks.reset();
+    abortRunning(ctx, '死亡');
     hooks.stopReactions();
     const reason = deathReason;
     deathReason = '';
@@ -415,21 +468,14 @@ function attachHandlers(ctx, hooks) {
     });
   });
 
-  // bloodhound 用挥臂与掉血做关联，比只有「掉血了」多一个「谁打的」
-  bot.on('onCorrelateAttack', (source, victim, weapon) => {
-    if (!source || victim !== bot.entity) return;
-    const label = source.username || source.name || '未知';
-    ctx.tasks.abort('挨打');
-    ctx.emit('targeted', {
-      headline: `被 ${label} 打了`,
-      attacker: label,
-      urgent: true, severity: 50, key: `targeted:${label}`,
-    });
-    ctx.emit('hurt_source', {
-      headline: `打你的是 ${label}`,
-      attacker: label,
-      weapon: weapon && (weapon.name || weapon.username) || '',
-      key: 'hurt_source',
+  // 受伤时按最近的挥臂判断是谁打的：血猎的关联窗口只有 10 毫秒，网络延迟下匹配不上
+  bot.on('entitySwingArm', (entity) => {
+    if (!entity || entity === bot.entity || !entity.isValid) return;
+    recentSwings.set(entity.id, {
+      entity,
+      name: entity.username || entity.name || '某个生物',
+      isPlayer: Boolean(entity.username),
+      at: Date.now(),
     });
   });
 

@@ -82,6 +82,65 @@ class PlantOp extends Op {
   }
 }
 
+/** 找地、锄开、种下：把反复失败的三步合成一个动作。 */
+class SowOp extends Op {
+  async execute() {
+
+    const bot = this.ctx.bot;
+    const wanted = nameOf(this.args, 'seed');
+    const seeds = wanted ? itemByName(bot, wanted)
+      : bot.inventory.items().find((item) => /_seeds$/.test(item.name));
+    if (!seeds) throw new Error('背包里没有种子');
+    const hoe = bot.inventory.items().find((item) => HOE.test(item.name));
+    if (!hoe) throw new Error('背包里没有锄头，先合一把');
+    const range = Number(this.args.maxDistance || 16);
+    const spots = [];
+    for (const position of bot.findBlocks({
+      matching: (candidate) => candidate
+        && (candidate.name === 'grass_block' || candidate.name === 'dirt'),
+      maxDistance: range,
+      count: 12,
+    }) || []) {
+      const soil = bot.blockAt(position);
+      if (!soil) continue;
+      const above = bot.blockAt(soil.position.offset(0, 1, 0));
+      if (!above || above.name !== 'air') continue;
+      spots.push(soil);
+    }
+    if (!spots.length) throw new Error(`${range} 格内没有上方空着的草方块或土`);
+    let lastError = null;
+    for (const soil of spots.slice(0, 4)) {
+      try {
+        bot.pathfinder.setGoal(goalsNear(soil.position.x, soil.position.y,
+          soil.position.z, 2));
+        await waitForGoal(bot, 20000);
+        await bot.equip(hoe, 'hand');
+        await bot.lookAt(soil.position.offset(0.5, 1, 0.5), true);
+        await bot.activateBlock(soil);
+        await pause(400);
+        const tilled = bot.blockAt(soil.position);
+        if (!tilled || tilled.name !== 'farmland') throw new Error('没锄成耕地');
+        await bot.equip(seeds, 'hand');
+        await bot.lookAt(tilled.position.offset(0.5, 1, 0.5), true);
+        await bot.activateBlock(tilled);
+        await pause(400);
+        const grown = bot.blockAt(tilled.position.offset(0, 1, 0));
+        if (!grown || grown.name === 'air') throw new Error('种下后上方还是空的');
+        this.note(`在 (${tilled.position.x}, ${tilled.position.y}, ${tilled.position.z}) 锄地并种下 ${seeds.name}`);
+        return { ok: true, data: {
+          headline: `种下 ${seeds.name}`,
+          item: seeds.name,
+          position: vecOf(tilled),
+        } };
+      } catch (error) {
+        lastError = error;
+        this.note(`(${soil.position.x}, ${soil.position.y}, ${soil.position.z}) 没成：${error.message}`);
+      }
+    }
+    throw lastError || new Error('没有找到能种下的地块');
+  }
+}
+
 class HarvestOp extends Op {
   async execute() {
   
@@ -230,4 +289,4 @@ class BreedOp extends Op {
   }
 }
 
-module.exports = { TillOp, PlantOp, HarvestOp, BonemealOp, BreedOp };
+module.exports = { TillOp, PlantOp, SowOp, HarvestOp, BonemealOp, BreedOp };

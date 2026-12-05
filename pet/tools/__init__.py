@@ -148,7 +148,7 @@ def _load_tools_sync(enabled: list[str]):
             if tool_group:
                 tdef = TOOL_REGISTRY.get_tool(tool_name)
                 if tdef:
-                    tdef.group = tool_group
+                    tdef.groups = frozenset({tool_group})
                     logger.debug(f"[ToolLoader] {tool_name} → group: {tool_group}")
             loaded.append(tool_name)
             logger.info(f"[ToolLoader] Loaded tool: {tool_name}")

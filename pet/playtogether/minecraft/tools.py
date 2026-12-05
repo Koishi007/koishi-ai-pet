@@ -3,6 +3,10 @@
 import logging
 
 from pet.playtogether.bridge import BridgeError
+from pet.playtogether.minecraft.guidance import (names as guidance_names,
+                                                 resolve as guidance_resolve,
+                                                 text as guidance_text,
+                                                 topics as guidance_topics)
 from pet.playtogether.minecraft.voxel_view import color_legend, render_png_base64
 from pet.tools.context import TOOL_CTX
 from pet.tools.output import IMAGES_SCHEMA, ToolOutputDefinition
@@ -14,6 +18,9 @@ TOOL_NAME = "minecraft"
 
 # view 要等桥端采样完再本地渲染，比普通调用慢
 VIEW_TIMEOUT_S = 30.0
+
+# 桥端单段脚本上限 300 秒，调用超时多留 5 秒收尾
+SCRIPT_CALL_TIMEOUT_S = 305.0
 
 # 桥的返回统一映射成三字段
 OUTPUT_SCHEMA = {
@@ -34,14 +41,14 @@ VIEW_OUTPUT_SCHEMA = {
     "properties": {**OUTPUT_SCHEMA["properties"], "images": IMAGES_SCHEMA},
 }
 
-# 会话期间才登记的方法：游戏内操作一律写进 script，其余是脚本的配套
-SESSION_METHODS = ("script", "script_result", "cancel", "view")
+# 会话期间才登记的方法：游戏内操作一律写进 script，其余是脚本与视角的配套
+SESSION_METHODS = ("script", "cancel", "view", "guidance")
 
 # 本局登记进去的方法对象，退场时只删自己那一份
 _attached: dict = {}
 
 _SCRIPT_DESC = (
-    "写一段 JS 按顺序做几件事，一次调用跑完整逻辑。可用 bot.<op名>(参数) 调任意动作，"
+    "写一段 JS 按顺序做几件事，一次调用跑完整逻辑，跑完才回执。可用 bot.<op名>(参数) 调任意动作，"
     "await 拿返回值；log() 记一行日志，sleep(毫秒) 等一会儿，return 的值会进回执")
 
 
@@ -52,26 +59,26 @@ def attach_tools(client) -> None:
     output = ToolOutputDefinition(schema=OUTPUT_SCHEMA)
     TOOL_REGISTRY.add_method(
         TOOL_NAME, "script", _SCRIPT_DESC,
-        handler=_session_handler(client, "script", True),
+        handler=_session_handler(client, "script", call_timeout_s=SCRIPT_CALL_TIMEOUT_S),
         args={
             "code": {"type": "str", "required": True,
                      "desc": "一段 JS，最后 return 的值进回执"},
             "timeout": {"type": "float", "required": False,
-                        "desc": "整段脚本的秒数上限，默认 120"},
+                        "desc": "整段脚本的秒数上限，默认 120，最长 300"},
         },
-        timeout=35.0, output=output)
-    TOOL_REGISTRY.add_method(
-        TOOL_NAME, "script_result",
-        "查看最近一次提交的脚本的结果，含每一步明细与失败原文；"
-        "脚本在跑或排队就等最多 30 秒",
-        handler=_session_handler(client, "script_result", False, call_timeout_s=33.0),
-        timeout=35.0, output=output)
+        timeout=SCRIPT_CALL_TIMEOUT_S + 5.0, output=output)
     for name, desc in (
-            ("cancel", "取消当前脚本与排队动作"),):
+            ("cancel", "中止正在跑的脚本，只在怀疑脚本卡死时用"),):
         TOOL_REGISTRY.add_method(
             TOOL_NAME, name, desc,
-            handler=_session_handler(client, name, False),
+            handler=_session_handler(client, name),
             timeout=15.0, output=output)
+    TOOL_REGISTRY.add_method(
+        TOOL_NAME, "guidance", _guidance_desc(),
+        handler=_guidance_handler(),
+        args={"topic": {"type": "str", "required": False,
+                        "desc": "主题名，如 build、mine、farm"}},
+        timeout=10.0, output=output)
     TOOL_REGISTRY.add_method(
         TOOL_NAME, "view",
         "第一人称体素快照：把 bot 当前视角看到的方块轮廓渲染成图片，"
@@ -83,7 +90,7 @@ def attach_tools(client) -> None:
             "height": {"type": "int", "required": False,
                        "desc": "垂直采样高度，格数，默认 32，最大 64"},
         },
-        timeout=20.0, output=ToolOutputDefinition(schema=VIEW_OUTPUT_SCHEMA))
+        timeout=VIEW_TIMEOUT_S + 5.0, output=ToolOutputDefinition(schema=VIEW_OUTPUT_SCHEMA))
     tool = TOOL_REGISTRY.get_tool(TOOL_NAME)
     _attached.clear()
     if tool is not None:
@@ -102,8 +109,8 @@ def detach_tools() -> None:
     _attached.clear()
 
 
-def _session_handler(client, op_name: str, is_async: bool, call_timeout_s=None):
-    """生成一个入口的 handler：同步入口返回桥的数据，异步入口只回报受理。"""
+def _session_handler(client, op_name: str, call_timeout_s=None):
+    """生成一个入口的 handler：阻塞到桥端给出结果，失败按错误通道交回。"""
 
     def _handler(**kwargs):
         # 游戏调用一律 operate 帧，不按入口分读写
@@ -115,41 +122,48 @@ def _session_handler(client, op_name: str, is_async: bool, call_timeout_s=None):
                 data = client.call(op_name, kwargs, tool_call_id=TOOL_CTX.current_call_id,
                                    timeout_s=call_timeout_s)
         except BridgeError as e:
-            reason = e.reason or e.code
-            if is_async:
-                return {"headline": f"{op_name} 未受理：{reason}",
-                        "data": {"code": e.code},
-                        "hint": "确认桥连接正常后重试"}
-            return {"error": reason, "code": e.code, "hint": "确认桥连接正常后重试"}
-        headline = data.get("headline") or (
-            f"{op_name} 已受理" if is_async else f"{op_name} 完成")
-        out = {"headline": headline, "body": data.get("body", ""), "data": data}
-        hint = _hint_for(op_name, data)
-        if hint:
-            out["hint"] = hint
-        return out
+            return {"error": e.reason or e.code, "code": e.code,
+                    "hint": _failure_hint(op_name, e.code)}
+        return {"headline": data.get("headline") or f"{op_name} 完成",
+                "body": data.get("body", ""), "data": data}
 
     return _handler
 
 
-def _hint_for(op_name: str, data: dict) -> str:
-    """按入口与脚本状态给出当轮的下一步提示；没有建议时返回空串。"""
-    if op_name == "script":
-        return "用 script_result 取结果"
-    if op_name != "script_result":
-        return ""
-    state = (data.get("script") or {}).get("state")
-    if not state:
-        return "先用 script 提交一段脚本"
-    if state == "queued":
-        return "还在排队，稍后再查"
-    if state == "running":
-        return "还在跑，过一会儿再查"
-    if state == "failed":
-        return "失败原文在上面的正文里；改完重新提交 script"
-    if state == "cancelled":
-        return "被打断的脚本已停，要做的事重新提交 script"
-    return ""
+def _failure_hint(op_name: str, code: str) -> str:
+    """失败回执的下一步：脚本失败有自己的处理方式，其余按连接问题处理。"""
+    if op_name != "script":
+        return "确认桥连接正常后重试"
+    if code == "script_busy":
+        return "上一段脚本还在跑，等它结束再提交"
+    if code == "cancelled":
+        return "脚本被停（超时或被打断）：要做的事拆小或重新提交 script"
+    if code == "timeout":
+        return "脚本超过时限被停，拆成小段再提交"
+    if code == "failed":
+        return "按 reason 里的出错行改脚本，再重新提交"
+    return "确认桥连接正常后重试"
+
+
+def _guidance_desc() -> str:
+    """工具描述：可选主题从 guidance_docs 目录现取，名字与真实 topic 一致。"""
+    options = "、".join(key for key, _ in guidance_names())
+    return (f"按主题取一份操作指引。topic 只填下面之一：{options}；省略 topic 返回主题清单。"
+            "要同时看多个主题，并行调用这个工具。")
+
+
+def _guidance_handler():
+    """guidance 入口：正文从 guidance_docs/*.md 取，不走桥。"""
+
+    def _handler(**kwargs):
+        topic = str(kwargs.get("topic") or "").strip()
+        key = guidance_resolve(topic)
+        body = guidance_text(topic)
+        if key and key in guidance_topics():
+            return {"headline": f"指引：{key}", "body": body}
+        return {"headline": "操作指引主题清单", "body": body}
+
+    return _handler
 
 
 def _view_handler(client):

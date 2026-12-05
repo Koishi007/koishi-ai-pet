@@ -81,7 +81,7 @@ function hostilesNear(bot, maxDistance = 16, origin) {
   const center = (origin && origin.position) || bot.entity.position;
   for (const entity of Object.values(bot.entities || {})) {
     if (!entity || entity === bot.entity || !entity.position) continue;
-    if (!HOSTILE_NAMES.has(entity.name)) continue;
+    if (!HOSTILE_NAMES.has(String(entity.name || '').toLowerCase())) continue;
     const distance = center.distanceTo(entity.position);
     if (distance > maxDistance) continue;
     out.push({ entity, name: entity.name, distance: Math.round(distance * 10) / 10 });
@@ -258,6 +258,9 @@ function observe(ctx) {
   state.inventory = snapshotInventory(bot);
   state.entities = nearbyEntities(bot);
   const pos = state.position;
+  const equipment = bot.entity.equipment || {};
+  const gearName = (slot) => (equipment[slot] && equipment[slot].name) || null;
+  const held = bot.heldItem || null;
   return {
     ok: true,
     data: {
@@ -269,6 +272,9 @@ function observe(ctx) {
       position: pos,
       health: state.health,
       food: state.food,
+      held_item: held ? { name: held.name, count: held.count } : null,
+      armor: { head: gearName(1), torso: gearName(2),
+        legs: gearName(3), feet: gearName(4) },
       inventory: state.inventory,
       entities: state.entities,
       chat: state.chat.slice(-5),

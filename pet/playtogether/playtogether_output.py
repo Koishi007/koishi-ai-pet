@@ -14,13 +14,11 @@ _FOREIGN_TAGS = tuple(
     for name in ("Action", "Mood", "Vitals")
 )
 
-# 标签：只认游戏会话定义的五个，未知标签按正文丢弃
+# 标签：只认游戏会话定义的三个，未知标签按正文丢弃
 _TAGS: dict[str, re.Pattern] = {
     "summary": re.compile(r"^\s*Summary[:：]", re.IGNORECASE),
     "speech": re.compile(r"^\s*Speech[:：]", re.IGNORECASE),
     "emotion": re.compile(r"^\s*Emotion[:：]", re.IGNORECASE),
-    "goal": re.compile(r"^\s*Goal[:：]", re.IGNORECASE),
-    "memory": re.compile(r"^\s*Memory[:：]", re.IGNORECASE),
 }
 
 # 只剩占位标记的行不算内容
@@ -29,28 +27,20 @@ _SILENCE_MARKERS = ("none", "null", "无")
 
 @dataclass
 class PlaytogetherSessionOutput:
-    """一次游戏会话决策的输出；`goal` 落库前拼进 `summary`，`memory` 交给记忆库。"""
+    """一次游戏会话决策的输出。"""
+
     summary: str = ""
     speech: Optional[str] = None
     emotion: Optional[str] = None
-    goal: Optional[str] = None
-    memory: Optional[str] = None
     raw: Optional[str] = field(default=None, repr=False)
 
     def has_fields(self) -> bool:
         return bool(self.summary or self.speech or self.emotion)
 
-    def history_summary(self) -> str:
-        """进历史的那一行：`summary` 之后拼上目标。"""
-        text = self.summary.strip()
-        if not self.goal:
-            return text
-        return f"{text} | 目标: {self.goal.strip()}"
-
     def assistant_fields(self) -> dict:
         """落库的结构化字段：投影白名单里的三项加 payload 版本号。"""
         fields = {"v": ASSISTANT_TURN_VERSION}
-        summary = self.history_summary()
+        summary = self.summary.strip()
         if summary:
             fields["summary"] = summary
         if self.emotion:
@@ -91,9 +81,6 @@ def parse(content: str) -> PlaytogetherSessionOutput:
 
     output.summary = _clean("\n".join(acc["summary"])) or ""
     output.speech = _clean("\n".join(acc["speech"]))
-    output.goal = _clean("\n".join(acc["goal"]))
-    output.memory = _clean("\n".join(acc["memory"]))
     emotions = normalize_emotion("\n".join(acc["emotion"]))
     output.emotion = ", ".join(emotions) if emotions else None
     return output
-

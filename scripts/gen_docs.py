@@ -270,11 +270,12 @@ def _shared_consts() -> dict:
 
 def _collect_methods(tree: ast.AST) -> list[dict]:
     consts = {**_shared_consts(), **_collect_const_dicts(tree)}
+    env = _const_env(tree)
     return [
         method
         for node in _walk_source_order(tree)
         if isinstance(node, ast.Call)
-        for method in [_method_from_call(node, consts=consts)]
+        for method in [_method_from_call(node, consts=consts, env=env)]
         if method
     ]
 
@@ -283,6 +284,7 @@ def _collect_registrations(tree: ast.AST) -> list[dict]:
     """从 registry.py 收集 register()/add_method() 的字面量声明。"""
     by_name: dict[str, dict] = {}
     consts = {**_shared_consts(), **_collect_const_dicts(tree)}
+    env = _const_env(tree)
     for call in _walk_source_order(tree):
         if not isinstance(call, ast.Call):
             continue
@@ -294,7 +296,7 @@ def _collect_registrations(tree: ast.AST) -> list[dict]:
             by_name.setdefault(name, {
                 "name": name,
                 "description": _literal(_arg_node(call, 1, "description"), ""),
-                "group": _keyword(call, "group", "default"),
+                "group": _keyword(call, "group", "default", env=env),
                 "meta": bool(_keyword(call, "meta", False)),
                 "methods": [],
             })
@@ -306,7 +308,7 @@ def _collect_registrations(tree: ast.AST) -> list[dict]:
                 "name": tool_name, "description": "", "group": "default", "meta": False,
                 "methods": [],
             })
-            method = _method_from_call(call, tool_name=tool_name, consts=consts)
+            method = _method_from_call(call, tool_name=tool_name, consts=consts, env=env)
             if method:
                 entry["methods"].append(method)
     return list(by_name.values())
@@ -320,7 +322,7 @@ def _arg_node(call: ast.Call, index: int, keyword: str) -> ast.AST | None:
 
 
 def _method_from_call(call: ast.Call, tool_name: str | None = None,
-                      consts: dict | None = None) -> dict | None:
+                      consts: dict | None = None, env: dict | None = None) -> dict | None:
     if getattr(call.func, "attr", "") != "add_method":
         return None
     name_node = _arg_node(call, 1, "method_name")
@@ -332,7 +334,7 @@ def _method_from_call(call: ast.Call, tool_name: str | None = None,
         "tool": tool_name or _literal(_arg_node(call, 0, "tool_name")),
         "name": name_node.value,
         "description": _literal(desc_node, ""),
-        "args": _parse_args_dict(args_node) if args_node is not None else [],
+        "args": _parse_args_dict(args_node, env) if args_node is not None else [],
         "has_output": _keyword_node(call, "output") is not None,
         "output": _parse_output(call, consts or {}),
     }
@@ -421,7 +423,7 @@ def _parse_output_fields(node: ast.AST | None, consts: dict, required: set) -> l
     return fields
 
 
-def _parse_args_dict(node: ast.AST) -> list[dict]:
+def _parse_args_dict(node: ast.AST, env: dict | None = None) -> list[dict]:
     if not isinstance(node, ast.Dict):
         return []
     params = []
@@ -435,22 +437,22 @@ def _parse_args_dict(node: ast.AST) -> list[dict]:
                 continue
             field = str(spec_key.value)
             if field == "type":
-                spec["type"] = _literal(spec_value, "str")
+                spec["type"] = _literal(spec_value, "str", env=env)
             elif field in ("desc", "description"):
-                spec["desc"] = _literal(spec_value)
+                spec["desc"] = _literal(spec_value, env=env)
             elif field == "required":
-                spec["required"] = bool(_literal(spec_value, False))
+                spec["required"] = bool(_literal(spec_value, False, env=env))
             elif field == "default":
-                spec["default"] = _literal(spec_value, None)
+                spec["default"] = _literal(spec_value, None, env=env)
             elif field == "enum" and isinstance(spec_value, (ast.List, ast.Tuple)):
-                spec["enum"] = [_literal(v) for v in spec_value.elts]
+                spec["enum"] = [_literal(v, env=env) for v in spec_value.elts]
         params.append(spec)
     return params
 
 
-def _keyword(call: ast.Call, name: str, fallback):
+def _keyword(call: ast.Call, name: str, fallback, env: dict | None = None):
     node = _keyword_node(call, name)
-    return _literal(node, fallback) if node is not None else fallback
+    return _literal(node, fallback, env=env) if node is not None else fallback
 
 
 def _keyword_node(call: ast.Call, name: str) -> ast.AST | None:
@@ -460,13 +462,65 @@ def _keyword_node(call: ast.Call, name: str) -> ast.AST | None:
     return None
 
 
-def _literal(node: ast.AST | None, fallback=None):
+_MISSING = object()
+
+
+def _const_env(tree: ast.AST) -> dict:
+    """模块级简单常量 `NAME = "value"`，用于把分组名之类的引用解析成值。"""
+    env = {}
+    for node in getattr(tree, "body", []):
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if isinstance(target, ast.Name) and isinstance(node.value, ast.Constant):
+            env[target.id] = node.value.value
+    return env
+
+
+def _eval_literal(node: ast.AST | None, env: dict):
+    """字面量求值：常量、名字引用、f-string 与它们组成的元组。"""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        return env.get(node.id, _MISSING)
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for part in node.values:
+            if isinstance(part, ast.Constant):
+                parts.append(str(part.value))
+                continue
+            if not isinstance(part, ast.FormattedValue):
+                return _MISSING
+            value = _eval_literal(part.value, env)
+            if value is _MISSING:
+                return _MISSING
+            parts.append(str(value))
+        return "".join(parts)
+    if isinstance(node, (ast.Tuple, ast.List)):
+        items = [_eval_literal(item, env) for item in node.elts]
+        if any(item is _MISSING for item in items):
+            return _MISSING
+        return tuple(items) if isinstance(node, ast.Tuple) else items
+    return _MISSING
+
+
+def _literal(node: ast.AST | None, fallback=None, env: dict | None = None):
     if node is None:
         return fallback
+    value = _eval_literal(node, env or {})
+    if value is not _MISSING:
+        return value
     try:
         return ast.literal_eval(node)
     except Exception:
         return f"`{_unparse(node)}`"
+
+
+def _group_name(value) -> str:
+    """分组可能是单个名字或一组名字，渲染成 `a/b`。"""
+    if isinstance(value, (tuple, list, set, frozenset)):
+        return "/".join(str(item) for item in value)
+    return str(value)
 
 
 # --------------------------------------------------------------------------- #
@@ -757,9 +811,9 @@ def render_tools(data: dict) -> str:
     tools, meta_tools = data["tools"], data["meta_tools"]
     groups: dict[str, list[str]] = {}
     for tool in tools:
-        groups.setdefault(tool["group"], []).append(tool["name"] or tool["dir"])
+        groups.setdefault(_group_name(tool["group"]), []).append(tool["name"] or tool["dir"])
     for tool in meta_tools:
-        groups.setdefault(tool["group"], []).append(tool["name"])
+        groups.setdefault(_group_name(tool["group"]), []).append(tool["name"])
 
     lines = [
         _GENERATED_BY,
@@ -788,7 +842,7 @@ def render_tools(data: dict) -> str:
             f"### `{title}`",
             "",
             f"- 目录：`pet/tools/{tool['dir']}/`",
-            f"- 分组：`{tool['group']}`",
+            f"- 分组：`{_group_name(tool['group'])}`",
             f"- 说明：{tool['description'] or '（模块未声明 TOOL_DESCRIPTION）'}",
             "",
         ]
@@ -804,7 +858,7 @@ def render_tools(data: dict) -> str:
         lines += [
             f"### `{tool['name']}`",
             "",
-            f"- 分组：`{tool['group']}`",
+            f"- 分组：`{_group_name(tool['group'])}`",
             f"- 说明：{tool['description'] or '（未解析到描述）'}",
             "",
         ]

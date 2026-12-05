@@ -8,6 +8,34 @@ function itemNameOf(bot, id) {
   return info && info.name ? info.name : '';
 }
 
+function inventoryCount(bot, id, metadata) {
+  try {
+    return bot.inventory ? bot.inventory.count(id, metadata) : 0;
+  } catch (error) {
+    return 0;
+  }
+}
+
+/** 一次合成需要的原料与手上有多少；`recipe.delta` 里负数项才是原料。 */
+function materialsOf(bot, recipe, crafts) {
+  const rows = [];
+  for (const delta of recipe.delta || []) {
+    if (!(delta.count < 0)) continue;
+    const need = -delta.count * crafts;
+    rows.push({
+      name: itemNameOf(bot, delta.id),
+      need,
+      have: inventoryCount(bot, delta.id, delta.metadata),
+    });
+  }
+  return rows;
+}
+
+/** 这个配方当前还缺哪些原料。 */
+function missingOf(bot, recipe, crafts) {
+  return materialsOf(bot, recipe, crafts).filter((row) => row.have < row.need);
+}
+
 /** 递归展开合成树：把「做 N 个 X 要什么」摊成原料清单，只读推演。 */
 function buildRecipeTree(bot, itemName, count, depth, seen = new Set()) {
   if (!bot || depth <= 0 || !itemName) return null;
@@ -28,7 +56,12 @@ function buildRecipeTree(bot, itemName, count, depth, seen = new Set()) {
   }
   if (!recipes || !recipes.length) return null;
 
-  const recipe = recipes[0];
+  // 同一物品常有多个配方变体，优先选材料齐的
+  const ready = recipes.find((candidate) => {
+    const per = (candidate.result && candidate.result.count) || 1;
+    return missingOf(bot, candidate, Math.ceil(count / per)).length === 0;
+  });
+  const recipe = ready || recipes[0];
   const perCraft = (recipe.result && recipe.result.count) || 1;
   const crafts = Math.ceil(count / perCraft);
   const ingredients = [];
@@ -47,7 +80,10 @@ function buildRecipeTree(bot, itemName, count, depth, seen = new Set()) {
   for (const [name, need] of Object.entries(tally)) {
     const sub = buildRecipeTree(bot, name, need, depth - 1, seen);
     if (sub) raw = false;
-    ingredients.push({ name, count: need, from: sub });
+    const have = inventoryCount(bot, bot.registry.itemsByName[name]
+      ? bot.registry.itemsByName[name].id : -1, null);
+    ingredients.push({ name, count: need, have,
+                      missing: !sub && have < need, from: sub });
   }
   return { name: itemName, count, crafts, requiresTable: !!recipe.requiresTable,
            ingredients, raw };
@@ -61,7 +97,12 @@ function describeTree(tree) {
     .join('、');
   const extra = tree.ingredients.length > 6 ? ` 等 ${tree.ingredients.length} 种` : '';
   const table = tree.requiresTable ? '（要工作台）' : '';
-  return `${parts}${extra}${table}`;
+  const missing = tree.ingredients
+    .filter((entry) => entry.missing)
+    .slice(0, 4)
+    .map((entry) => `${entry.name}×${entry.count}（现有 ${entry.have}）`);
+  const lack = missing.length ? `；缺 ${missing.join('、')}` : '';
+  return `${parts}${extra}${table}${lack}`;
 }
 
-module.exports = { buildRecipeTree, describeTree };
+module.exports = { buildRecipeTree, describeTree, materialsOf, missingOf };

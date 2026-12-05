@@ -22,6 +22,10 @@ def _max_rounds() -> int:
     """轮次预算。"""
     return config.LLM_TOOL_MAX_ROUNDS
 
+# 元工具：整批调用都是它时不占轮次配额，另设上限防死循环
+_META_TOOL_NAMES = frozenset({"plan__set"})
+_META_MAX_ROUNDS = 99
+
 _TURN_STEPS = prompts.TURN_STEPS
 
 _STEER_LEAD = "刚刚又出现了这些情况："
@@ -79,7 +83,7 @@ class PlaytogetherTurn:
     def __init__(self, complete, playtogether_name: str, guide=None, tools=None, observe=None,
                  history=None, record_tool_events=None, memory=None,
                  narrate=None, speak_aside=None, max_rounds: int | None = None,
-                 now=None, owns=None, note=None, vision=None, steer=None):
+                 now=None, owns=None, note=None, vision=None, steer=None, plan=None):
         self._complete = complete
         self._playtogether_name = playtogether_name
         self._guide = guide or (lambda: "")
@@ -96,6 +100,7 @@ class PlaytogetherTurn:
         self._note_hook = note
         self._vision = vision or (lambda: False)
         self._steer = steer
+        self._plan = plan
 
     @property
     def max_rounds(self) -> int:
@@ -109,7 +114,7 @@ class PlaytogetherTurn:
 
     def _build_messages(self, entries: list, note: str | None, skip: tuple) -> list:
         """系统提示 + 本会话历史 + 本轮状态与触发原因；系统前缀逐轮不变。"""
-        state = self._scene()
+        state = "\n\n".join(part for part in (self._scene(), self._plan_text()) if part)
         blocks = [prompts.section(prompts.STATE_TITLE) + prompts.STATE_NOTE
                   + ("\n" + state if state else "")]
         why = [prompts.section(prompts.WHY_TITLE)]
@@ -152,6 +157,15 @@ class PlaytogetherTurn:
             logger.warning(f"[PlaytogetherTurn] observe failed: {e}")
             return ""
 
+    def _plan_text(self) -> str:
+        if self._plan is None:
+            return ""
+        try:
+            return self._plan() or ""
+        except Exception as e:
+            logger.warning(f"[PlaytogetherTurn] plan failed: {e}")
+            return ""
+
     def _converse(self, messages: list, token: object | None = None) -> PlaytogetherSessionOutput:
         """调模型；模型请求工具时先播这一轮的台词，再执行工具。
 
@@ -166,8 +180,9 @@ class PlaytogetherTurn:
         budget.apply_floor(messages)
         budget.set_schema_tokens(tools)
         repeat = RepeatGuard()
+        meta_rounds = 0
         # 请求次数是工具轮次加一：最后一轮只取结论，不再执行工具
-        for _ in range(rounds + 1):
+        while True:
             if token is not None and not self._is_current(token):
                 logger.info("[PlaytogetherTurn] call cancelled, stop before model call")
                 return parse(content)
@@ -183,23 +198,32 @@ class PlaytogetherTurn:
             if token is not None and not self._is_current(token):
                 logger.info("[PlaytogetherTurn] call cancelled, drop pending tool calls")
                 return parse(content)
-            if budget.rounds_exhausted():
+            all_meta = all(call.get("name") in _META_TOOL_NAMES for call in calls)
+            if not all_meta and budget.rounds_exhausted():
                 logger.warning(
                     f"[PlaytogetherTurn] reached MAX_TOOL_ROUNDS={rounds} "
                     f"(pruned={budget.pruned})")
                 return parse(content)
             # 工具调用那一轮的正文先播出去：动作一旦下发就会在游戏里发生
-            self._narrate(parse(content))
+            output = parse(content)
+            if output.summary:
+                # 工具轮的 Summary 不进结果也不进历史，留一条记录便于观察收敛
+                logger.debug("[PlaytogetherTurn] 工具轮带了 Summary，已忽略：%s",
+                             output.summary[:40])
+            self._narrate(output)
             messages = self._with_tool_round(messages, content, calls, budget, token)
-            budget.note_round()
+            if all_meta:
+                meta_rounds += 1
+                if meta_rounds >= _META_MAX_ROUNDS:
+                    logger.warning(
+                        f"[PlaytogetherTurn] reached META_MAX_ROUNDS={_META_MAX_ROUNDS}")
+                    return parse(content)
+            else:
+                budget.note_round()
             for call in calls:
                 note = repeat.observe(call.get("name", ""), call.get("arguments"))
                 if note:
                     messages = [*messages, {"role": "user", "content": note}]
-        logger.warning(
-            f"[PlaytogetherTurn] reached MAX_TOOL_ROUNDS={rounds} "
-            f"(pruned={budget.pruned})")
-        return parse(content)
 
     def _with_steering(self, messages: list, token: object | None = None) -> list:
         """把在途到达的急件插进当前对话；没有插话钩子时原样返回。"""
@@ -353,8 +377,8 @@ def _tool_failure(batch) -> str:
 
 class _Recorder:
     """`execute_tool_batch` 需要的最小会话协议：记账，不参与工具发现与旁白。"""
-    meta_tool_names = frozenset()
-    meta_tool_max_rounds = 0
+    meta_tool_names = _META_TOOL_NAMES
+    meta_tool_max_rounds = _META_MAX_ROUNDS
     recall_tool_names = frozenset()
     has_vision = False
 

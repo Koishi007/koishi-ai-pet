@@ -22,7 +22,7 @@ from pet.brain.tool_loop import run_tool_loop
 from pet.tools.executor import ToolExecutor
 from pet.config import config
 from pet.tools.context import TOOL_CTX
-from pet.tools.registry import TOOL_REGISTRY
+from pet.tools.registry import GROUP_NOT_TO_LIST, TOOL_REGISTRY
 
 logger = logging.getLogger(__name__)
 
@@ -212,7 +212,7 @@ class Behavior(BrainMixin):
         if not kw:
             return
         for grp in TOOL_REGISTRY.get_groups():
-            if grp == "default":
+            if grp == "default" or grp in GROUP_NOT_TO_LIST:
                 continue
             if kw in grp.lower() and grp not in self._active_tool_groups:
                 self._active_tool_groups.add(grp)

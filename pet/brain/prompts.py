@@ -142,7 +142,7 @@ def _tool_list() -> str:
         if t.name == "web_search":
             has_web_search = True
         head, sep, _ = t.description.partition("。")
-        lines.append(f"- {t.name} [{t.group}] {head + '。' if sep else head}")
+        lines.append(f"- {t.name} [{'/'.join(sorted(t.groups))}] {head + '。' if sep else head}")
     if has_web_search:
         lines.append("- 搜索网页优先用 web_search")
     return "\n".join(lines)

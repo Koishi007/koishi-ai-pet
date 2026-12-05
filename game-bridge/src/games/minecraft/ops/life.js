@@ -23,9 +23,20 @@ class SleepOp extends Op {
       maxDistance: 32,
     });
     if (!bed) throw new Error('32 格内没有床');
+    const time = bot.time || {};
+    const night = time.timeOfDay >= 12500 || time.timeOfDay <= 1000;
+    if (!night && !bot.thunderState) throw new Error('现在不是夜晚，睡不了；等天黑再睡');
     bot.pathfinder.setGoal(goalsNear(bed.position.x, bed.position.y, bed.position.z, 2));
     await waitForGoal(bot, 20000);
-    await bot.sleep(bed);
+    try {
+      await bot.sleep(bed);
+    } catch (error) {
+      const message = String((error && error.message) || error);
+      if (/already sleeping/i.test(message)) throw new Error('已经在睡觉');
+      if (/monster/i.test(message)) throw new Error('附近有怪物，睡不了；先清掉再睡');
+      if (/occupied|in use/i.test(message)) throw new Error('床被别人占着');
+      throw error;
+    }
     return { ok: true, data: { headline: '睡下了', position: vecOf(bot.entity) } };
   }
 }

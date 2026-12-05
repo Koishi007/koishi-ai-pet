@@ -137,6 +137,9 @@ class SettingsTabs:
         w.generate_block = self._generate_block()
         inner.addWidget(w.generate_block)
 
+        w.context_block = self._context_block()
+        inner.addWidget(w.context_block)
+
         profile_group = QGroupBox("模型方案")
         switch_layout = QVBoxLayout(profile_group)
         switch_layout.setSpacing(6)
@@ -168,6 +171,22 @@ class SettingsTabs:
         inner.addWidget(w.test_output)
         inner.addStretch()
         return self._scroll_page(content)
+
+    def _context_block(self) -> QGroupBox:
+        f = self.form
+        group = QGroupBox("上下文")
+        form = QFormLayout(group)
+        form.setSpacing(8)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.addRow("每轮注入上下文数量上限:",
+                    f.line("CONTEXT_HISTORY_ENTRIES", "15", QIntValidator(1, 50)))
+        form.addRow("一起玩上下文数量上限:",
+                    f.line("PLAYTOGETHER_CONTEXT_ENTRIES", "50", QIntValidator(1, 200)))
+        note_mode = f.combo("CONTEXT_SYSTEM_NOTE_MODE", ["reminder", "merge"])
+        note_mode.setItemText(0, "包装为特殊用户消息")
+        note_mode.setItemText(1, "合并到系统提示词")
+        form.addRow("历史中的系统消息和摘要:", note_mode)
+        return group
 
     def _mode_block(self) -> QGroupBox:
         """按调用模式切换内容的固定区块。
@@ -475,15 +494,6 @@ class SettingsTabs:
         sched_form.addRow("自主行动间隔(秒):",
                          f.line("SCHEDULER_MID_MS", "300", QIntValidator(60, 3600)))
         sched_form.addRow("", f.check("SCHEDULER_AUTO_START_MID", "默认开启自动行动"))
-        sched_form.addRow("每轮注入上下文数量上限:",
-                         f.line("CONTEXT_HISTORY_ENTRIES", "15", QIntValidator(1, 50)))
-        entries = f.line("PLAYTOGETHER_CONTEXT_ENTRIES", "50", QIntValidator(1, 2000))
-        sched_form.addRow("一起玩上下文基础条数:", entries)
-        sched_form.addRow("", _hint("注入上限与摘要触发按 1.4 倍放大；游戏面板里的同名设置优先"))
-        note_mode = f.combo("CONTEXT_SYSTEM_NOTE_MODE", ["reminder", "merge"])
-        note_mode.setItemText(0, "环境记录与摘要原位保留")
-        note_mode.setItemText(1, "环境记录与摘要并入系统提示")
-        sched_form.addRow("历史中的系统内容:", note_mode)
         inner.addWidget(sched_group)
 
         vision_group = QGroupBox("视觉")
@@ -645,6 +655,17 @@ class SettingsTabs:
         form.addRow("", f.check("SHOW_TRAY", "显示托盘图标（需重启）"))
         form.addRow("", f.check("NOTIFY_ENABLED", "允许发送通知"))
         form.addRow("", f.check("AUTO_START_ON_BOOT", "开机自动启动"))
+        purge_row = QHBoxLayout()
+        purge_row.setSpacing(6)
+        purge_row.addWidget(f.check("SESSION_PURGE_ON_SWITCH", "切到新会话时清空其他会话的事件日志"))
+        purge_row.addWidget(f.help_badge(
+            "开启时，切到新会话会删掉库里其他会话的事件日志与 artifact，只留新会话。\n\n"
+            "推荐需要保留多个会话的事件日志用于调试审计时关闭该选项。\n\n"
+            "风险：\n"
+            "· 关闭后事件日志只增不减，库文件会持续变大"
+        ))
+        purge_row.addStretch()
+        form.addRow("", purge_row)
         form.addRow("", f.check("GRAB_SWING_ENABLED", "拖拽时身体惯性摆动"))
         form.addRow("", f.check("EDGE_DOCK_ENABLED", "开启贴边吸附（拖到屏幕边缘松手贴住）"))
         inner.addLayout(form)

@@ -11,6 +11,7 @@ from pet.playtogether.activity import (
 from pet.playtogether.playtogether_output import PlaytogetherSessionOutput
 from pet.playtogether.input_types import (
     PRIORITY_EVENT, PRIORITY_SELF, interrupt_types, lookup)
+from pet.playtogether.plan import PlanBoard
 from pet.playtogether.wishes import WishBoard
 
 logger = logging.getLogger(__name__)
@@ -73,7 +74,6 @@ class PlaytogetherSession:
         self._record_entry = record_entry or (lambda type_id, text: None)
         self._record_completion = record_completion or (lambda call_id, text, ok=True: None)
         self._on_busy = busy or (lambda busy: None)
-        self._memory_sink = None
         self.sync_ticker = lambda: None
         self._adapter = adapter
         cap = adapter.inbox_cap() if adapter is not None else 200
@@ -117,6 +117,7 @@ class PlaytogetherSession:
         self._drive_deferred = False
         self._wishes = WishBoard()
         self._wish = None
+        self._plan = PlanBoard()
         self._self_run = False
         # 正在执行的回合令牌；工具在线程池里跑，读不到工作线程的线程局部量
         self._turn_token: object | None = None
@@ -171,6 +172,7 @@ class PlaytogetherSession:
         self._drive_deferred = False
         self._wishes.clear()
         self._wish = None
+        self._plan.load(self._playtogether_id)
         self.sync_ticker()
 
     def attach(self, playtogether_id: str, process=None, client=None) -> None:
@@ -197,7 +199,7 @@ class PlaytogetherSession:
 
     def bind(self, speak=None, show_emotion=None, finish=None, turn=None,
              record_turn=None, record_entry=None, record_completion=None, adapter=None,
-             run_in_background=None, memory_sink=None, busy=None) -> None:
+             run_in_background=None, busy=None) -> None:
         """注入外部依赖；未传的项保持原值。装配入口调用一次。"""
         if adapter is not None:
             self.use_adapter(adapter)
@@ -219,8 +221,6 @@ class PlaytogetherSession:
             self._record_completion = record_completion
         if run_in_background is not None:
             self._run_in_background = run_in_background
-        if memory_sink is not None:
-            self._memory_sink = memory_sink
         if busy is not None:
             self._on_busy = busy
 
@@ -606,20 +606,23 @@ class PlaytogetherSession:
         return entries
 
     def apply_output(self, output) -> None:
-        """落地一次游戏会话输出：台词、表情与待写入的记忆。"""
+        """落地一次游戏会话输出：台词与表情。"""
         if not self._active:
             return
-        self._remember_goal(output)
         self._emit_output(output)
-        self._save_memory(getattr(output, "memory", None))
 
-    def _remember_goal(self, output) -> None:
-        """自驱轮写的 Goal 记到这一轮的心愿上：事件轮的目标不往心愿上贴。"""
-        goal = (getattr(output, "goal", None) or "").strip()
-        if not goal or not self._self_run or self._wish is None:
-            return
-        if self._wishes.has(self._wish.key):
-            self._wishes.note(self._wish.key, goal)
+    def set_plan(self, items) -> str:
+        """整体覆盖当前计划；入参不合法时返回错误说明。"""
+        return self._plan.set(items)
+
+    def plan_snapshot(self) -> list[dict]:
+        """当前计划的只读副本。"""
+        return self._plan.snapshot()
+
+    def plan_text(self) -> str:
+        """注入「当前状态」的计划正文；心愿变化的提示只出现一次。"""
+        parts = [self._plan.text(), self._plan.take_notice()]
+        return "\n".join(part for part in parts if part)
 
     def narrate(self, output) -> None:
         """工具轮次的中间台词：回主线程播报，会话结束后丢弃。"""
@@ -634,15 +637,6 @@ class PlaytogetherSession:
         emotion = getattr(output, "emotion", None)
         if emotion:
             self._show_emotion(emotion)
-
-    def _save_memory(self, line: str | None) -> None:
-        """记忆行交给记忆库；含 embedding 网络调用，放后台线程。"""
-        if not line or self._memory_sink is None:
-            return
-        try:
-            self._memory_sink(line)
-        except Exception as e:
-            logger.warning(f"[PlaytogetherSession] memory save failed: {e}")
 
     def end(self, reason: str = "") -> None:
         """结束会话：主线程释放桥与队列；`reason` 非空才写摘要，空表示进程退出。"""
@@ -662,6 +656,7 @@ class PlaytogetherSession:
         self._clear_call()
         self._inbox.clear_all()
         self._release_bridge()
+        self._plan.close()
         self.sync_ticker()
         if reason:
             self._finish(reason)
@@ -828,32 +823,29 @@ class PlaytogetherSession:
         self._last_drive_at = now
         self._drive_level += 1
         self._wish = wish
-        self.push("self_start", self._self_start_text(prompt))
+        self.push("self_start", prompt)
 
     def _refresh_wishes(self, adapter, rhythm: dict, now: float):
         """并入游戏包提议的心愿、去掉已达成的，返回当前该做的那条。"""
+        gone = {item["key"]: item["text"] for item in self._wishes.snapshot()}
         for item in adapter.self_start_wishes(rhythm) or []:
             if not isinstance(item, dict) or not item.get("key"):
                 continue
+            text = adapter.wish_text(item)
             self._wishes.propose(
-                item["key"], item.get("kind", ""), adapter.wish_text(item),
+                item["key"], item.get("kind", ""), text,
                 int(item.get("priority", 5)), float(item.get("ttl_s", 300)), now)
+            gone[item["key"]] = text
         for wish in self._wishes.active(now):
             try:
                 if adapter.wish_done(wish, rhythm):
                     self._wishes.close(wish.key)
             except Exception as e:
                 logger.warning(f"[PlaytogetherSession] wish_done failed: {e}")
-        return self._wishes.pick(now)
-
-    def _self_start_text(self, prompt: str) -> str:
-        """自驱轮的开场：这条心愿与模型上次写下的打算，标题由分块标题给出。"""
-        parts = []
-        note = getattr(self._wish, "note", "") if self._wish is not None else ""
-        if note:
-            parts.append(f"你上一轮给自己定的目标：{note}")
-        parts.append(prompt)
-        return "\n".join(part for part in parts if part)
+        picked = self._wishes.pick(now)
+        after = {item["key"] for item in self._wishes.snapshot()}
+        self._plan.note_wish_closed([text for key, text in gone.items() if key not in after])
+        return picked
 
     def snapshot(self) -> dict:
         """面板用的只读快照。"""
@@ -870,4 +862,5 @@ class PlaytogetherSession:
                 "wish": self._wish.text if self._wish is not None else "",
                 "wishes": self._wishes.snapshot(),
             },
+            "plan": self._plan.snapshot(),
         }

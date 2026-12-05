@@ -5,6 +5,7 @@
 const { isEdible, swingAt } = require('./util');
 const { hostilesNear } = require('./perception');
 const { goalsNear } = require('./primitives');
+const { abortRunning, runningScript, settleBody } = require('./running');
 
 // 相邻两次同一反应的冷却，避免抖动式重复触发
 const REACTION_COOLDOWN_MS = 800;
@@ -42,8 +43,7 @@ function createReactions(ctx) {
 
   /** 脚本占用身体。 */
   function scriptBusy() {
-    const current = ctx.tasks && ctx.tasks.current;
-    return Boolean(current && current.name === 'script');
+    return Boolean(runningScript(ctx));
   }
 
   /** 推一条 reaction，收尾说明身体做了什么。 */
@@ -127,10 +127,20 @@ function createReactions(ctx) {
     return armed || armored;
   }
 
+  /** 脚本在跑时也要立刻处置的项：会要命的那几种。 */
+  function fatalNow(bot) {
+    const inDanger = blockNameAt(null);
+    const above = blockNameAt([0, 1, 0]);
+    if (inDanger.includes('lava') || above.includes('lava')) return true;
+    if (bot.oxygenLevel !== undefined && bot.oxygenLevel <= 6
+        && (bot.entity.isInWater || inDanger.includes('water'))) return true;
+    return FIRE_BLOCKS.includes(inDanger) || FIRE_BLOCKS.includes(above);
+  }
+
   function react() {
     const bot = ctx.bot;
     if (!bot || !bot.entity || !ctx.state) return;
-    if (scriptBusy()) return;
+    if (scriptBusy() && !fatalNow(bot)) return;
     try {
       reactNow(bot);
     } catch (error) { /* 反应层出错不能拖停物理 tick */ }
@@ -144,7 +154,7 @@ function createReactions(ctx) {
 
     if (inDanger.includes('lava') || above.includes('lava')) {
       if (cooled('lava', now)) {
-        ctx.tasks.abort('掉进岩浆');
+        abortRunning(ctx, '掉进岩浆');
         rescueFromLava(bot);
         retreat(bot);
         report({
@@ -158,6 +168,7 @@ function createReactions(ctx) {
     if (bot.oxygenLevel !== undefined && bot.oxygenLevel <= 6
         && (bot.entity.isInWater || inDanger.includes('water'))) {
       if (cooled('drown', now)) {
+        abortRunning(ctx, '快溺水');
         surface(bot);
         report({
           headline: '快没气了', act: 'surface', urgent: true, key: 'reaction:drown',
@@ -170,7 +181,7 @@ function createReactions(ctx) {
 
     if (FIRE_BLOCKS.includes(inDanger) || FIRE_BLOCKS.includes(above)) {
       if (cooled('fire', now)) {
-        ctx.tasks.abort('踩到火');
+        abortRunning(ctx, '踩到火');
         stepAway(bot, 600);
         report({
           headline: `踩到${inDanger}`, act: 'escape_fire', key: 'reaction:fire',
@@ -181,7 +192,7 @@ function createReactions(ctx) {
 
     if (FALLING_BLOCKS.some((name) => above.includes(name))) {
       if (cooled('falling', now)) {
-        ctx.tasks.abort('头顶有落石');
+        settleBody(ctx);
         stepAway(bot, 500);
         report({
           headline: `头顶有${above}`, act: 'escape_falling', key: 'reaction:falling',
@@ -206,7 +217,7 @@ function createReactions(ctx) {
         try { return bot.autoBuff.hasItemForBuff(name, false); } catch (error) { return false; }
       });
       if (effect && cooled('potion', now)) {
-        ctx.tasks.abort('喝药');
+        settleBody(ctx);
         bot.autoBuff.applyEffectsToSelf(effect).catch(() => {});
         report({
           headline: `血量太低，背包里有${effect}`, act: 'potion', key: 'reaction:potion',
@@ -220,7 +231,7 @@ function createReactions(ctx) {
       const held = equippedItem();
       const edible = item || (held && isEdible(held) ? held : null);
       if (edible && cooled('eat', now)) {
-        ctx.tasks.abort('吃东西');
+        settleBody(ctx);
         const eat = held && held === edible
           ? bot.consume().catch(() => {})
           : bot.equip(edible, 'hand').then(() => bot.consume()).catch(() => {});
@@ -257,7 +268,7 @@ function createReactions(ctx) {
     const at = target.entity.position;
     if (defendGoal && defendGoal.distanceTo(at) < 2) return;
     defendGoal = at.clone();
-    ctx.tasks.abort('去帮主人');
+    settleBody(ctx);
     if (bot.pathfinder) bot.pathfinder.setGoal(goalsNear(at.x, at.y, at.z, 3));
     report({
       headline: `${ownerHurt.name} 在挨打，${target.name} 就在旁边`,

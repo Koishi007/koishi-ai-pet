@@ -37,6 +37,9 @@
 | `LLM_TOOL_MAX_ROUNDS` | int | 99 |  | 工具调用最大轮次（二十问等长流程游戏需要 ≥22 轮）（≥10, ≤99） |
 | `LLM_TOOL_PRESSURE_TOKENS` | int | 65536 |  | 工具循环的上下文压力上限（估算 token，含系统提示、历史、工具声明与输出预留）（≥16384, ≤262144） |
 | `LLM_FALLBACK_ENABLED` | bool | true |  | 调用报错或超时重试时自动切换到备选模型 |
+| `CONTEXT_HISTORY_ENTRIES` | int | 15 |  | 每轮注入上下文数量上限(同时也是候选池容量) |
+| `PLAYTOGETHER_CONTEXT_ENTRIES` | int | 50 |  | 一起玩上下文数量上限；作为弹性放大的基础条数，摘要触发线随之放大，游戏私有配置优先 |
+| `CONTEXT_SYSTEM_NOTE_MODE` | str | `"reminder"` |  | 历史中的系统消息与摘要的呈现方式：reminder 包装成 <system-reminder> 的用户消息原位保留，保住时序；merge 合并进系统提示词，兼容要求 system 唯一的后端（可选：reminder / merge） |
 
 ### 行为
 
@@ -44,9 +47,6 @@
 |---|---|---|---|---|
 | `SCHEDULER_MID_MS` | int | 300000 |  | 自主决策间隔(毫秒) |
 | `SCHEDULER_AUTO_START_MID` | bool | true |  | 自动启动 mid_tick(自主决策) |
-| `CONTEXT_HISTORY_ENTRIES` | int | 15 |  | 每轮注入上下文数量上限(同时也是候选池容量) |
-| `PLAYTOGETHER_CONTEXT_ENTRIES` | int | 50 |  | 一起玩上下文基础条数；注入上限与摘要触发按弹性比例放大，游戏私有配置优先 |
-| `CONTEXT_SYSTEM_NOTE_MODE` | str | `"reminder"` |  | 环境记录与历史摘要进历史的方式：reminder 原位保留为 <system-reminder> 的 user 消息，保住时序；merge 抽出并进主 system 的上下文备注，兼容要求 system 唯一的后端（可选：reminder / merge） |
 | `VISION_ENABLED` | bool | false |  | 启用视觉理解(需多模态模型支持) |
 | `VISION_SCALE` | float | 0.7 |  | 截图缩放比例(0.1~1.0) |
 | `SCREENSHOT_FORMAT` | str | `"jpeg"` |  | 截图编码格式（可选：jpeg / png） |
@@ -85,6 +85,7 @@
 | `SHOW_TRAY` | bool | true | 是 | 显示托盘图标 |
 | `NOTIFY_ENABLED` | bool | true |  | 允许发送通知（定时器、待办、来电等） |
 | `AUTO_START_ON_BOOT` | bool | false |  | 开机自动启动 |
+| `SESSION_PURGE_ON_SWITCH` | bool | true |  | 切到新会话时清空其他会话的事件日志 |
 | `GRAB_SWING_ENABLED` | bool | true |  | 拖拽时身体惯性摆动开关 |
 | `EDGE_DOCK_ENABLED` | bool | true |  | 贴边吸附总开关（拖拽松手或甩飞撞边时贴住屏幕左右边缘） |
 | `TERMINAL_ENABLED` | bool | true | 是 | 允许模型执行命令 |
@@ -203,4 +204,4 @@
 - `hidden`：`true` 表示不在界面显示，只能直接编辑 `settings.json`
 - `enum` / `minimum` / `maximum`：取值约束，会写进 `settings-schema.json`
 
-共 140 项（其中 72 项未在界面列出）。
+共 141 项（其中 72 项未在界面列出）。

@@ -14,7 +14,7 @@ from pet.brain.events import (ARTIFACT_INLINE_LIMIT, ASSISTANT_TEXT_LIMIT,
                               ASSISTANT_TURN_VERSION, EventStore, truncate_bytes)
 from pet.brain.output import sanitize_assistant_fields
 from pet.playtogether.desktop_yield import session_active as _playtogether_active
-from pet.playtogether.session_window import ACTIVE_KEY
+from pet.playtogether.session_window import ACTIVE_KEY, GAME_KEY, ROUND_KEY
 from pet.brain.history import build_history, context_budget
 from pet.brain.projection import elastic_cap
 from pet.brain.summary import next_batch
@@ -379,7 +379,11 @@ class BrainMixin:
         if self._events is not None and self._events.available:
             # 先切到新会话再删：在途请求的 append 落到新会话，不会复活已删的旧会话
             session_id = self._events.new_session()
-            self._events.purge_sessions(session_id)
+            if config.SESSION_PURGE_ON_SWITCH:
+                self._events.purge_sessions(session_id)
+            # 游戏会话 id 一并清掉，下一局重新开一条
+            self._events.meta_set(GAME_KEY, "")
+            self._events.meta_set(ROUND_KEY, "")
 
     def context_count(self) -> int:
         with self._ctx_lock:

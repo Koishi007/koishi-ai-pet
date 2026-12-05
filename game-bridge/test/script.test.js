@@ -133,7 +133,7 @@ test('单个值绑到第一个键', async () => {
 test('scriptable 为 false 的 op 不绑进沙箱', async () => {
   const code = `
     return [typeof bot.dig, typeof bot.script, typeof bot.voxel_snapshot,
-            typeof bot.cancel, typeof bot.script_result].join(',');
+            typeof bot.cancel, typeof bot.env_snapshot].join(',');
   `;
   const result = await run({}, { code }, { cancelled: false }, fakeCallOp({}).callOp);
   assert.strictEqual(result.data.result, 'function,undefined,undefined,undefined,undefined');
@@ -162,10 +162,7 @@ test('脚本借构造函数也拿不到文件读权限', async () => {
 test('循环里同签名的 op 调用在 steps 里只留一条', async () => {
   const { ScriptOp } = require('../src/games/minecraft/ops/scripting');
 
-  const ctx = {
-    bot: {}, settings: {}, state: {},
-    tasks: { snapshot: () => ({ op: 'script', state: 'done', queued: 0 }) },
-  };
+  const ctx = { bot: {}, settings: {}, state: {} };
   const script = new ScriptOp('script', ctx, {
     code: 'for (let i = 0; i < 5; i += 1) await bot.dig({ x: 1, y: 64, z: 2 });\nreturn "ok";',
   }, {

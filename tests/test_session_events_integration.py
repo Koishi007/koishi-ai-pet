@@ -14,6 +14,34 @@ def _brain(tmp_path) -> BrainMixin:
     return BrainMixin(str(tmp_path / "pet.db"))
 
 
+def test_clear_context_resets_game_session(tmp_path):
+    """开新会话时游戏会话一并作废，下一局重新开一条。"""
+    from pet.playtogether.session_window import GAME_KEY, enter_session
+
+    brain = _brain(tmp_path)
+    enter_session(brain._events)
+
+    brain.clear_context()
+
+    assert not brain._events.meta_get(GAME_KEY)
+
+
+def test_clear_context_keeps_events_when_purge_disabled(tmp_path, monkeypatch):
+    """关掉清空开关后，切到新会话只换 id，旧会话的事件留在库里。"""
+    from pet.config import config
+
+    monkeypatch.setattr(config, "SESSION_PURGE_ON_SWITCH", False)
+    brain = _brain(tmp_path)
+    brain.add_context("user", "旧会话")
+    old_session = brain._events.current_session_id()
+
+    brain.clear_context()
+
+    assert brain._events.current_session_id() != old_session
+    assert brain._events.count(session_id=old_session) == 1
+    assert brain.get_multi_turn_messages() == []
+
+
 class TestLegacyTables:
     def test_writes_only_go_to_session_events(self, tmp_path):
         db = tmp_path / "pet.db"

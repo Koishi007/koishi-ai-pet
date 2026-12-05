@@ -21,7 +21,7 @@ function fakeBot(overrides) {
 }
 
 function fakeCtx(bot) {
-  return { bot, tasks: { snapshot: () => ({ op: '', state: '' }) } };
+  return { bot };
 }
 
 test('快照读出血量、饱食度与背包计数', () => {

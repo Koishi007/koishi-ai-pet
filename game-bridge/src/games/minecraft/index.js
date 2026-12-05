@@ -3,12 +3,11 @@
 /** Minecraft 子包入口：连接生命周期、上下文装配与对协议暴露的五项。 */
 
 const { RuntimeContext } = require('../../runtime/context');
-const { TaskRunner } = require('../../runtime/tasks');
 const perception = require('./perception');
 const ops = require('./ops');
 const { createReactions } = require('./reactions');
 const { attachHandlers, EVENT_CLASS } = require('./events');
-const { haltPath } = require('./util');
+const { abortRunning } = require('./running');
 const { log } = require('../../log');
 
 let settings = {};
@@ -29,26 +28,12 @@ function emit(name, payload) {
   emitEvent(name, { ...payload, __event: name, __delivery: { cls, key } });
 }
 
-/** 上下文与任务执行器：第一次连接前建好，之后一直复用。 */
+/** 运行时上下文：第一次连接前建好，之后一直复用。 */
 function ensureContext() {
   if (ctx) return ctx;
-  const context = new RuntimeContext({ emit, settings });
-  context.tasks = new TaskRunner({
-    emit: (name, payload) => context.emit(name, payload),
-    onAbort: stopBody,
-  });
-  ctx = context;
+  ctx = new RuntimeContext({ emit, settings });
   reactions = createReactions(ctx);
   return ctx;
-}
-
-/** 打断时让身体停下；任务队列已经先一步清空。 */
-function stopBody() {
-  const bot = ctx && ctx.bot;
-  haltPath(bot);
-  if (bot) {
-    try { bot.clearControlStates(); } catch (error) { /* 未在控制 */ }
-  }
 }
 
 function scheduleReconnect() {
@@ -74,15 +59,15 @@ function scheduleReconnect() {
 
 /** 第三方插件表：顺序即注入顺序，pathfinder 必须先于 collectblock。 */
 const PLUGINS = [
-  { name: 'mineflayer-pathfinder', pick: (mod) => mod.pathfinder },
+  // pathfinder 默认 thinkTimeout 5 秒，复杂地形容易在搜索阶段用光，放宽到 10 秒
+  { name: 'mineflayer-pathfinder', pick: (mod) => mod.pathfinder,
+    setup: (bot) => { bot.pathfinder.thinkTimeout = 10000; } },
   { name: 'mineflayer-collectblock', pick: (mod) => mod.plugin },
   { name: 'mineflayer-tool', pick: (mod) => mod.plugin },
   { name: 'mineflayer-armor-manager', pick: (mod) => mod },
   // loader 只挂 bot.autoEat，自动进食另有开关
   { name: 'mineflayer-auto-eat', pick: (mod) => mod.loader,
     setup: (bot) => bot.autoEat.enableAuto() },
-  // 导出是工厂，必须先调用才能拿到注入函数
-  { name: 'mineflayer-bloodhound', pick: (mod) => mod(require('mineflayer')) },
   { name: 'mineflayer-totem-auto', pick: (mod) => mod },
   // 喝完药把原来的手持物换回来，免得下一个动作拿着药瓶
   { name: '@nxg-org/mineflayer-auto-buff', pick: (mod) => mod.default,
@@ -129,6 +114,7 @@ function reportConnectFailure(headline) {
 
 function detachBot() {
   if (!ctx || !ctx.bot) return;
+  abortRunning(ctx, '断线');
   reactions.stop();
   try { ctx.bot.removeAllListeners(); } catch (error) { /* 已经断开 */ }
   ctx.detach();
@@ -140,7 +126,7 @@ const hooks = {
   },
   onSpawn() {
     reconnectAttempts = 0;
-    ctx.tasks.reset();
+    abortRunning(ctx, '重置');
     reactions.start();
     const callback = onReadyCallback;
     onReadyCallback = null;
@@ -228,7 +214,7 @@ function disconnect() {
     try { bot.quit(); } catch (error) { /* 可能已经断开 */ }
   }
   if (ctx) {
-    ctx.tasks.reset();
+    abortRunning(ctx, '重置');
     ctx.state = null;
   }
   onReadyCallback = null;

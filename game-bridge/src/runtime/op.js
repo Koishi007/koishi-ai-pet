@@ -39,6 +39,8 @@ class Op {
     this.error = '';
     this.code = '';
     this.reason = '';
+    // 过程说明：技能里发现的事实，收尾时并进正文
+    this.notes = [];
     // 0 表示不设上限；异步动作的时长取决于世界，默认不拦
     this.timeoutMs = opts.timeoutMs || 0;
     this.needsBot = opts.needsBot !== false;
@@ -105,20 +107,22 @@ class Op {
     }
   }
 
-  /** 协议回执：同步查询直接用它，异步任务的 task_done 也从这里取文案。 */
+  /** 记一条过程说明，成功与失败的回执都会带上。 */
+  note(text) {
+    if (text) this.notes.push(String(text));
+  }
+
+  /** 协议回执：成功带数据，失败带原因与过程说明。 */
   toResult() {
     if (this.status === STATUS.FAILED || this.status === STATUS.CANCELLED) {
-      return { ok: false, code: this.code || this.status, reason: this.error || this.reason || '失败' };
+      const reason = [this.error || this.reason || '失败', ...this.notes].join('\n');
+      return { ok: false, code: this.code || this.status, reason };
     }
     const data = { ...this.data };
     if (this.headline) data.headline = this.headline;
-    if (this.body) data.body = this.body;
-    return { ok: true, data, body: this.body };
-  }
-
-  /** 被打断时回执里带的进度摘要；默认没有。 */
-  progress() {
-    return '';
+    const body = [this.body, ...this.notes].filter(Boolean).join('\n');
+    if (body) data.body = body;
+    return { ok: true, data, body };
   }
 
   /** 一步的一行：哪一步、什么结果、花了多久。 */

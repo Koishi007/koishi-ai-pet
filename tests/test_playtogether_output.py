@@ -1,4 +1,4 @@
-"""输出规范：标签解析、未知标签忽略、Goal 拼进 summary 后能被投影读回。"""
+"""输出规范：标签解析、未知标签忽略、落库字段能被投影读回。"""
 
 from pet.brain.events import EventStore
 from pet.brain.output import EMOTIONS, EMOTION_NAMES
@@ -13,13 +13,11 @@ class TestParse:
             "Summary: 去挖点木头\n"
             "Speech: 我先把这片树砍了\n"
             "Emotion: happy\n"
-            "Goal: 采满 64 个原木\n"
         )
         assert isinstance(out, PlaytogetherSessionOutput)
         assert out.summary == "去挖点木头"
         assert out.speech == "我先把这片树砍了"
         assert out.emotion == "happy"
-        assert out.goal == "采满 64 个原木"
 
     def test_multiline_field_keeps_following_lines(self):
         out = parse("Summary: 先看看周围\n再看有没有矿\n")
@@ -37,21 +35,13 @@ class TestParse:
         assert not hasattr(out, "actions")
         assert not hasattr(out, "mood_deltas")
 
-    def test_memory_line_is_kept_apart_from_summary(self):
-        out = parse("Summary: 挖矿\nMemory: user_preference 主人喜欢先挖铁 | keywords:铁 | importance:4\n")
-        assert out.summary == "挖矿"
-        assert "先挖铁" in out.memory
-        assert "先挖铁" not in out.summary
-        assert out.memory not in out.assistant_fields().values()
-
     def test_unlabeled_body_ignored(self):
         out = parse("我先去砍树了\nSummary: 砍树\n")
         assert out.summary == "砍树"
 
     def test_silence_markers_become_none(self):
-        out = parse("Summary: 挖矿\nSpeech: none\nGoal: 无\n")
+        out = parse("Summary: 挖矿\nSpeech: none\n")
         assert out.speech is None
-        assert out.goal is None
 
     def test_emotion_filtered_by_whitelist(self):
         out = parse("Summary: 挖矿\nEmotion: happy, 兴奋, crazy\n")
@@ -63,37 +53,28 @@ class TestParse:
         assert out.has_fields() is False
 
 
-class TestHistorySummary:
-    def test_goal_appended_to_summary(self):
-        out = parse("Summary: 挖矿收集木材\nGoal: 采满 64 个原木\n")
-        assert out.history_summary() == "挖矿收集木材 | 目标: 采满 64 个原木"
-
-    def test_no_goal_keeps_summary_alone(self):
-        out = parse("Summary: 挖矿收集木材\n")
-        assert out.history_summary() == "挖矿收集木材"
-
+class TestAssistantFields:
     def test_assistant_fields_only_uses_projection_whitelist(self):
-        out = parse("Summary: 挖矿\nGoal: 采满原木\nSpeech: 动手了\nEmotion: happy\n")
+        out = parse("Summary: 挖矿\nSpeech: 动手了\nEmotion: happy\n")
         fields = out.assistant_fields()
-        assert fields["summary"] == "挖矿 | 目标: 采满原木"
+        assert fields["summary"] == "挖矿"
         assert fields["emotion"] == "happy"
         assert fields["speech_parts"] == ["动手了"]
         assert set(fields) == {"v", "summary", "emotion", "speech_parts"}
 
-    def test_goal_survives_projection(self, tmp_path):
-        out = parse("Summary: 挖矿收集木材\nGoal: 采满 64 个原木\n")
+    def test_summary_survives_projection(self, tmp_path):
+        out = parse("Summary: 挖矿收集木材\n")
         store = EventStore(str(tmp_path / "pet.db"))
         store.append("assistant_turn", out.assistant_fields())
         messages = project(store.load(), Profile(), Budget())
         joined = "\n".join(str(message) for message in messages)
-        assert "采满 64 个原木" in joined
+        assert "挖矿收集木材" in joined
 
 
 class TestSystemPrompt:
     def test_contains_identity_and_output_spec(self):
         text = build_system_prompt("Minecraft")
-        assert "陪主人一起玩游戏" in text
-        assert "一起玩中：Minecraft" in text
+        assert "Minecraft" in text
         assert "Summary:" in text
         assert EMOTIONS[0] in text
 

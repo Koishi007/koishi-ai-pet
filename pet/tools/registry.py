@@ -3,6 +3,7 @@
 import logging
 import os
 import re
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable, Any, Optional
@@ -32,7 +33,7 @@ class ToolDef:
     methods: dict[str, ToolMethod] = field(default_factory=dict)
     menu_items: list[dict] = field(default_factory=list)
     file_actions: list[dict] = field(default_factory=list)
-    group: str = "default"
+    groups: frozenset[str] = frozenset({"default"})
     meta: bool = False  # 元工具：系统内置，不可禁用、不出现在工具管理列表
     side_effect: bool = False  # 是否对外产生副作用（点赞、写文件等），用于崩溃窗口判定
     serial: bool = False  # 同一轮内的调用有跨调用会话依赖，须按模型给出的顺序串行执行
@@ -61,7 +62,7 @@ class ToolCommand:
 
 _SEARCH_SPLIT = re.compile(r"[\s,，、;；/|+&]+")
 
-# 单次搜索最多返回的工具数：与文件/浏览/知识库的分页同一个思路，避免一次吐出全部定义
+# 单次搜索最多返回的工具数
 _MAX_SEARCH_RESULTS = 5
 
 _HEADLINE = {"type": "string", "x-role": "headline",
@@ -115,6 +116,12 @@ GROUPS_OUTPUT = {
     },
 }
 
+# 一起玩会话的工具分组名
+PLAYTOGETHER_TOOL_GROUP = "playtogether"
+
+# 桌面模式的工具发现与搜索都不列这些分组
+GROUP_NOT_TO_LIST = frozenset({PLAYTOGETHER_TOOL_GROUP})
+
 RECALL_OUTPUT = {
     "type": "object",
     "required": ["headline"],
@@ -124,6 +131,28 @@ RECALL_OUTPUT = {
         "pagination": {**PAGINATION_SCHEMA},
     },
 }
+
+MEMORIZE_OUTPUT = {
+    "type": "object",
+    "required": ["headline"],
+    "properties": {
+        "headline": _HEADLINE,
+        "body": {"type": "string", "x-role": "body", "description": "写进去的那条记忆"},
+    },
+}
+
+PLAN_OUTPUT = {
+    "type": "object",
+    "required": ["headline"],
+    "properties": {
+        "headline": _HEADLINE,
+        "items": {"type": "array", "x-role": "data", "description": "当前完整的步骤列表"},
+    },
+}
+
+# plan 工具的步骤状态与步数上限：参数声明与失败提示共用
+PLAN_STATUSES = ("pending", "in_progress", "completed")
+PLAN_MAX_ITEMS = 5
 
 TERMINAL_OUTPUT = {
     "type": "object",
@@ -172,6 +201,16 @@ def _search_normalize(text: str) -> str:
     return "".join((text or "").lower().split())
 
 
+def _groups_of(group) -> frozenset[str]:
+    """分组参数归一：单个名字或一组名字；缺省归到 default。"""
+    if not group:
+        return frozenset({"default"})
+    if isinstance(group, str):
+        return frozenset({group})
+    names = frozenset(str(name) for name in group if name)
+    return names or frozenset({"default"})
+
+
 def _search_terms(keyword: str) -> list[str]:
     """按空白与常见分隔符把关键词拆成词，归一化后丢弃空串。"""
     return [t for t in (_search_normalize(part) for part in _SEARCH_SPLIT.split(keyword or "")) if t]
@@ -179,7 +218,7 @@ def _search_terms(keyword: str) -> list[str]:
 
 def _tool_search_text(tool: "ToolDef") -> str:
     """工具的可搜索文本：名称、分组、描述，以及每个方法的短名与全名。"""
-    parts = [tool.name, tool.group, tool.description]
+    parts = [tool.name, *sorted(tool.groups), tool.description]
     for method in tool.methods.values():
         parts.append(method.name)
         # 全名也进索引
@@ -199,19 +238,26 @@ def _resolve_memory_command(arg: str) -> tuple[str, dict]:
 class ToolRegistry:
 
     def __init__(self):
+        self._lock = threading.RLock()
         self._tools: dict[str, ToolDef] = {}
         self._disabled: set[str] = set()
         self._commands: dict[str, tuple[str, ToolCommand]] = {}
         self._register_default_tools()
 
-    def register(self, tool_name: str, description: str, group: str = None,
+    def _tools_snapshot(self) -> list["ToolDef"]:
+        """当前已注册工具的列表快照。"""
+        with self._lock:
+            return list(self._tools.values())
+
+    def register(self, tool_name: str, description: str, group=None,
                  meta: bool = False, side_effect: bool = False,
                  serial: bool = False) -> "ToolDef":
+        """登记一个工具；`group` 收单个分组名，也收一组名字。"""
         tool = ToolDef(name=tool_name, description=description, meta=meta,
-                       side_effect=side_effect, serial=serial)
-        if group:
-            tool.group = group
-        self._tools[tool_name] = tool
+                       side_effect=side_effect, serial=serial,
+                       groups=_groups_of(group))
+        with self._lock:
+            self._tools[tool_name] = tool
         return tool
 
     def is_serial(self, full_name: str) -> bool:
@@ -231,12 +277,13 @@ class ToolRegistry:
         """注册方法；output 必填，缺失直接报错。"""
         if output is None:
             raise ValueError(f"{tool_name}__{method_name} 必须声明 output")
-        tool = self._tools[tool_name]
-        tool.methods[method_name] = ToolMethod(
-            name=method_name, description=description, output=output,
-            args=args or {}, handler=handler,
-            timeout=timeout if timeout is not None else 30.0,
-        )
+        with self._lock:
+            tool = self._tools[tool_name]
+            tool.methods[method_name] = ToolMethod(
+                name=method_name, description=description, output=output,
+                args=args or {}, handler=handler,
+                timeout=timeout if timeout is not None else 30.0,
+            )
 
     def add_menu_action(self, tool_name: str, label: str,
                         handler: Callable):
@@ -263,7 +310,7 @@ class ToolRegistry:
     def file_actions(self) -> list[dict]:
         """返回已注册且已启用的工具声明的文件动作。"""
         actions: list[dict] = []
-        for tool in self._tools.values():
+        for tool in self._tools_snapshot():
             if tool.file_actions and self.is_enabled(tool.name):
                 actions.extend(tool.file_actions)
         return actions
@@ -282,20 +329,23 @@ class ToolRegistry:
         命令不直接调工具内部实现：resolve 只把参数文本翻成方法名与参数，
         实际调用走 ToolExecutor。工具被关闭时命令不再出现。
         """
-        if tool_name not in self._tools:
-            raise KeyError(f"未注册的工具：{tool_name}")
-        if name in self._commands:
-            logger.warning(f"[ToolRegistry] 终端命令重名，忽略：{name}")
-            return
-        self._commands[name] = (tool_name, ToolCommand(
-            name=name, rows=rows, resolve=resolve,
-            words=tuple(words), paths=bool(paths), examples=tuple(examples),
-            aliases=tuple(aliases), flags=tuple(flags), values=dict(values or {})))
+        with self._lock:
+            if tool_name not in self._tools:
+                raise KeyError(f"未注册的工具：{tool_name}")
+            if name in self._commands:
+                logger.warning(f"[ToolRegistry] 终端命令重名，忽略：{name}")
+                return
+            self._commands[name] = (tool_name, ToolCommand(
+                name=name, rows=rows, resolve=resolve,
+                words=tuple(words), paths=bool(paths), examples=tuple(examples),
+                aliases=tuple(aliases), flags=tuple(flags), values=dict(values or {})))
         logger.info(f"[ToolRegistry] terminal command added: {name} ({tool_name})")
 
     def commands(self) -> list[tuple[str, "ToolCommand"]]:
         """已启用工具注册的终端命令，按注册顺序。"""
-        return [(tool, command) for tool, command in self._commands.values()
+        with self._lock:
+            entries = list(self._commands.values())
+        return [(tool, command) for tool, command in entries
                 if self.is_enabled(tool)]
 
     def get_tool(self, tool_name: str) -> "ToolDef | None":
@@ -321,11 +371,11 @@ class ToolRegistry:
 
     @property
     def enabled_tools(self) -> list["ToolDef"]:
-        return [t for t in self._tools.values() if self.is_enabled(t.name)]
+        return [t for t in self._tools_snapshot() if self.is_enabled(t.name)]
 
     @property
     def tool_names(self) -> list[str]:
-        return list(self._tools.keys())
+        return [tool.name for tool in self._tools_snapshot()]
 
     def is_enabled(self, tool_name: str) -> bool:
         return tool_name not in self._disabled
@@ -344,16 +394,20 @@ class ToolRegistry:
 
     def get_groups(self) -> list[str]:
         """返回所有已注册的分组名，去重排序。"""
-        return sorted(set(t.group for t in self._tools.values()))
+        return sorted({grp for tool in self._tools_snapshot() for grp in tool.groups})
 
     def get_tools_by_group(self, group: str) -> list["ToolDef"]:
-        """返回指定分组下的所有工具。"""
-        return [t for t in self._tools.values() if t.group == group]
+        """返回属于指定分组的工具；多分组工具在它所在的每个分组里都出现。"""
+        return [t for t in self._tools_snapshot() if group in t.groups]
 
     def get_tool_group(self, tool_name: str) -> str:
-        """返回工具所属分组名。"""
-        t = self._tools.get(tool_name)
-        return t.group if t else "default"
+        """返回工具的展示分组：有 default 就是 default，否则取排序第一个。"""
+        tool = self._tools.get(tool_name)
+        if tool is None:
+            return "default"
+        if "default" in tool.groups:
+            return "default"
+        return sorted(tool.groups)[0]
 
     def _register_default_tools(self):
         """注册内置元工具 tool_search（不可插拔，始终可用）。"""
@@ -397,6 +451,10 @@ class ToolRegistry:
         self._register_game_tools()
         # 记忆检索元工具
         self._register_recall_tools()
+        # 记忆写入元工具：只给一起玩会话用
+        self._register_memorize_tool()
+        # 计划元工具：只给一起玩会话用
+        self._register_plan_tool()
         # 终端工具
         if config.TERMINAL_ENABLED:
             self._register_terminal_tools()
@@ -516,7 +574,7 @@ class ToolRegistry:
             "系统每轮自动注入的记忆条数有限；当你感觉记忆不完整、想不起细节，"
             "或看到/听到的线索（画面里的人、物、地点、照片、应用，对话中的人名、事件、话题）"
             "与用户有关、而注入段中没有时，主动用此工具补齐。",
-            group="default", meta=True,
+            group=("default", PLAYTOGETHER_TOOL_GROUP), meta=True,
         )
         self.add_method(
             tool_name="recall",
@@ -528,7 +586,7 @@ class ToolRegistry:
                 "② 用户提到过去的人/事/地点，而注入的记忆段中没有；"
                 "③ 想不起细节，或用户问『你还记得…吗』『我之前说过什么』。"
                 "结果直接使用即可，同一话题无需重复检索；想起来的记忆本来就在库里，自然说出来就行，"
-                "不必再输出 Memory 行。"
+                "不必再写一遍。"
                 "没检索到就是你没有这段记忆，如实说想不起来，不要顺着话题编。"
             ),
             handler=self._recall_search,
@@ -595,6 +653,151 @@ class ToolRegistry:
             words=("search",),
             examples=(":memory search 项目名",),
         )
+
+    def _register_memorize_tool(self):
+        """注册记忆写入元工具。"""
+        self.register(
+            "memorize",
+            "一起玩时保存记忆的工具。",
+            group=PLAYTOGETHER_TOOL_GROUP, meta=True, side_effect=True,
+        )
+        self.add_method(
+            tool_name="memorize",
+            method_name="write",
+            description=(
+                "写一条长期记忆。用户说过的稳定事实与偏好、你们的约定，"
+                "以及自己在游戏里需要记下来的事。"
+            ),
+            handler=self._memorize_write,
+            args={
+                "content": {
+                    "type": "str",
+                    "required": True,
+                    "desc": "记忆内容，一句完整的话，例如「用户怕黑，天黑前先造床」"
+                            "或「河东岸自己搭过一间木屋，箱子里有石头」",
+                },
+                "category": {
+                    "type": "str",
+                    "required": False,
+                    "default": "event",
+                    "enum": ["user_fact", "user_preference", "conversation", "event"],
+                    "desc": "类别：user_fact 个人信息、user_preference 偏好、conversation 对话、event 事件与自己记下的地点",
+                },
+                "keywords": {
+                    "type": "str",
+                    "required": False,
+                    "default": "",
+                    "desc": "检索关键词，逗号分隔，例如「家,猫,城市」",
+                },
+                "importance": {
+                    "type": "int",
+                    "required": False,
+                    "default": 3,
+                    "desc": "重要度 1-5，5 为核心身份，3 为中长期，1 为闲聊",
+                },
+                "level": {
+                    "type": "str",
+                    "required": False,
+                    "default": "L2",
+                    "enum": ["L1", "L2", "L3"],
+                    "desc": "衰减层级：L1 事实不衰减、L2 情景慢衰减、L3 临时快衰减",
+                },
+            },
+            timeout=10.0,
+            output=ToolOutputDefinition(schema=MEMORIZE_OUTPUT),
+        )
+
+    def _memorize_write(self, content: str, category: str = "event", keywords: str = "",
+                        importance: int = 3, level: str = "L2", **_) -> dict:
+        """memorize__write 工具实现：按结构化参数写一条记忆。
+
+        **_ 接收模型多传的未声明参数。
+        """
+        text = (content or "").strip()
+        if not text:
+            return {"error": "记忆内容为空，写一句完整的话"}
+        categories = TOOL_CTX.provider("memory_categories") or ()
+        if category not in categories:
+            return {"error": f"类别只能是 {', '.join(categories)}"}
+        if level not in ("L1", "L2", "L3"):
+            return {"error": "层级只能是 L1、L2、L3"}
+        try:
+            score = int(importance)
+        except (TypeError, ValueError):
+            return {"error": "重要度是 1 到 5 的整数"}
+        if not 1 <= score <= 5:
+            return {"error": "重要度是 1 到 5 的整数"}
+        if isinstance(keywords, (list, tuple)):
+            words = [str(word).strip() for word in keywords if str(word).strip()]
+        else:
+            words = [word.strip() for word in str(keywords or "").split(",") if word.strip()]
+        TOOL_CTX.play_action_frame("write", 0)
+        store = TOOL_CTX.provider("memory")
+        if store is None:
+            return {"error": "记忆库不可用"}
+        store.save(category=category, content=text, keywords=words,
+                   importance=score, level=level)
+        return {
+            "headline": f"记住了：{text}",
+            "body": f"类别 {category}，重要度 {score}，层级 {level}"
+                    + (f"，关键词 {'、'.join(words)}" if words else ""),
+        }
+
+    def _register_plan_tool(self):
+        """注册计划元工具。"""
+        self.register(
+            "plan",
+            "计划：写下并更新当前要做的事",
+            group=PLAYTOGETHER_TOOL_GROUP, meta=True, serial=True,
+        )
+        self.add_method(
+            tool_name="plan",
+            method_name="set",
+            description=(
+                "写下或更新当前计划：items 整体覆盖，传空数组清空。要做多步的事先写计划；"
+                "每做完一步就把它标成 completed、把下一步标成 in_progress；"
+                "计划随时可以改，不用等这一轮结束。"
+            ),
+            handler=self._plan_set,
+            args={
+                "items": {
+                    "type": "list",
+                    "required": True,
+                    "desc": f"完整的步骤列表，每次整体覆盖，最多 {PLAN_MAX_ITEMS} 步；传空数组表示清空",
+                    "items": {
+                        "type": "object",
+                        "required": ["id", "text", "status"],
+                        "properties": {
+                            "id": {"type": "string", "description": "步骤编号，如 1、2"},
+                            "text": {"type": "string", "description": "这一步要做什么"},
+                            "status": {"type": "string", "enum": list(PLAN_STATUSES),
+                                       "description": "pending 待办 / in_progress 进行中 / completed 已完成"},
+                        },
+                    },
+                },
+            },
+            timeout=10.0,
+            output=ToolOutputDefinition(schema=PLAN_OUTPUT),
+        )
+
+    def _plan_set(self, items=None, **_) -> dict:
+        """plan__set 工具实现：整体覆盖当前计划；入参不合法时不改状态。
+
+        **_ 接收模型多传的未声明参数。
+        """
+        session = TOOL_CTX.provider("playtogether")
+        if session is None or not session.has_active_session():
+            return {"error": "一起玩会话没在跑，计划无处可写", "code": "plan_unavailable"}
+        error = session.set_plan(items)
+        if error:
+            hint = (f"按 items=[{{id, text, status}}] 整体重写，status 取 {' / '.join(PLAN_STATUSES)}，"
+                    f"最多 {PLAN_MAX_ITEMS} 步，同时最多一步 in_progress")
+            return {"error": error, "code": "plan_invalid", "hint": hint}
+        stored = session.plan_snapshot()
+        if not stored:
+            return {"headline": "计划已清空", "items": []}
+        running = sum(1 for item in stored if item["status"] == "in_progress")
+        return {"headline": f"计划已更新：{len(stored)} 步，{running} 步进行中", "items": stored}
 
     def _register_terminal_tools(self):
         """注册终端元工具（TERMINAL_ENABLED=True 时调用）。"""
@@ -687,16 +890,17 @@ class ToolRegistry:
     @staticmethod
     def _format_recall_memory(row: dict) -> str:
         """将记忆行渲染成一行可读文本。"""
-        # 模块级导入会经 pet.brain.__init__ → behavior 回指本模块成环，保持函数内导入
-        from pet.brain.memory import get_memory_store
-        time_str = get_memory_store().format_memory_time(row.get("created_at", ""))
+        store = TOOL_CTX.provider("memory")
+        time_str = store.format_memory_time(row.get("created_at", "")) if store is not None else ""
         level = row.get("level", "L2")
         return f"[{time_str}]（{level}）{row.get('content', '')}"
 
     def _recall_search(self, query: str, limit: int = 5) -> dict:
         """recall__search 工具实现。"""
         TOOL_CTX.play_action_frame("read", 0)
-        from pet.brain.memory import get_memory_store
+        store = TOOL_CTX.provider("memory")
+        if store is None:
+            return {"error": "记忆库不可用"}
         TOOL_CTX.speech_random(["让我想想…", "回忆一下…", "翻翻记忆…"])
         query = (query or "").strip()
         if not query:
@@ -705,7 +909,7 @@ class ToolRegistry:
             limit = max(1, min(int(limit), 10))
         except (TypeError, ValueError):
             limit = 5
-        results = get_memory_store().search_memories(query, limit=limit)
+        results = store.search_memories(query, limit=limit)
         if not results:
             return {"headline": f"没有想起与「{query}」相关的记忆"}
         return {
@@ -721,7 +925,9 @@ class ToolRegistry:
         handler，缺少它时一个多余参数就会让整次调用 TypeError 失败。
         """
         TOOL_CTX.play_action_frame("read", 0)
-        from pet.brain.memory import get_memory_store
+        store = TOOL_CTX.provider("memory")
+        if store is None:
+            return {"error": "记忆库不可用"}
         TOOL_CTX.speech_random(["翻翻记忆…", "看看都记了些什么…", "回忆一下…"])
         start_date, err = self._normalize_date(start_date, "start_date")
         if err:
@@ -740,7 +946,7 @@ class ToolRegistry:
             page = 1
         page_size = 10
         # list_memories 的 page 从 0 开始，工具入参从 1 开始
-        rows, total = get_memory_store().list_memories(
+        rows, total = store.list_memories(
             search=keyword, start_date=start_date, end_date=end_date,
             page=page - 1, page_size=page_size,
         )
@@ -754,7 +960,7 @@ class ToolRegistry:
         if not rows:
             if total == 0:
                 return {"headline": f"没有符合条件的记忆{filter_str}"}
-            # 页码越界：明确告知范围，避免模型误判为「没有记忆」
+            # 页码越界：返回有效范围
             return {
                 "headline": (f"第 {page} 页超出范围：共 {total} 条记忆，"
                              f"仅 {total_pages} 页{filter_str}"),
@@ -770,50 +976,60 @@ class ToolRegistry:
     def _game_list(self) -> dict:
         """game__list 工具实现。"""
         TOOL_CTX.play_action_frame("read", 0)
-        from pet.game.gamebase import GAME
-        return GAME.list_games()
+        game = TOOL_CTX.provider("game")
+        if game is None:
+            return {"error": "游戏管理不可用"}
+        return game.list_games()
 
     def _game_play(self, game_name: str, **params) -> dict:
         """game__play 工具实现。"""
-        from pet.game.gamebase import GAME
-        return GAME.play(game_name, **params)
+        game = TOOL_CTX.provider("game")
+        if game is None:
+            return {"error": "游戏管理不可用"}
+        return game.play(game_name, **params)
 
     def _game_init(self, game_name: str) -> dict:
         """game__init 工具实现。"""
         TOOL_CTX.play_action_frame("operate", 0)
-        from pet.game.gamebase import GAME
-        return GAME.init(game_name)
+        game = TOOL_CTX.provider("game")
+        if game is None:
+            return {"error": "游戏管理不可用"}
+        return game.init(game_name)
 
     def _game_stop(self, game_name: str) -> dict:
         """game__stop 工具实现。"""
         TOOL_CTX.play_action_frame("operate", 0)
-        from pet.game.gamebase import GAME
-        return GAME.stop(game_name)
+        game = TOOL_CTX.provider("game")
+        if game is None:
+            return {"error": "游戏管理不可用"}
+        return game.stop(game_name)
 
-    def _refresh_game_play_args(self):
-        """每次生成工具列表前，用当前已注册游戏动态刷新 game__play/init 的参数 schema。"""
+    def _game_play_args_schema(self) -> dict[str, dict]:
+        """当前已注册游戏的 game 工具参数 schema，按方法名索引。"""
         tool = self._tools.get("game")
-        if tool is None:
-            return
-        from pet.game.gamebase import GAME
-        play = tool.methods.get("play")
-        if play is not None:
-            play.args = GAME.play_args_schema()
-        init = tool.methods.get("init")
-        if init is not None:
-            init.args = {
+        game = TOOL_CTX.provider("game")
+        if tool is None or game is None:
+            return {}
+        schema = {}
+        if tool.methods.get("play") is not None:
+            schema["play"] = game.play_args_schema()
+        if tool.methods.get("init") is not None:
+            schema["init"] = {
                 "game_name": {
                     "type": "str",
                     "required": True,
                     "description": "要初始化/重新初始化的游戏名",
-                    "enum": GAME.names(),
+                    "enum": game.names(),
                 },
             }
+        return schema
 
     def _tool_search_list_groups(self) -> dict:
         TOOL_CTX.play_action_frame("read", 0)
         groups = []
         for grp in self.get_groups():
+            if grp in GROUP_NOT_TO_LIST:
+                continue
             tools = self.get_tools_by_group(grp)
             enabled = [t for t in tools if self.is_enabled(t.name)]
             groups.append({
@@ -831,7 +1047,7 @@ class ToolRegistry:
         """搜索结果里单个工具的展示结构。"""
         return {
             "name": tool.name,
-            "group": tool.group,
+            "group": "/".join(sorted(tool.groups)),
             "description": tool.description,
             "methods": [
                 {"name": f"{tool.name}__{method.name}", "description": method.description}
@@ -844,7 +1060,9 @@ class ToolRegistry:
         kw = (keyword or "").strip()
         phrase = _search_normalize(kw)
         terms = _search_terms(kw)
-        candidates = [tool for tool in self._tools.values() if tool.group != "default"]
+        candidates = [tool for tool in self._tools_snapshot()
+                      if "default" not in tool.groups
+                      and not tool.groups <= GROUP_NOT_TO_LIST]
         tools = [tool for tool in candidates if self.is_enabled(tool.name)]
         texts = {tool.name: _tool_search_text(tool) for tool in candidates}
 
@@ -902,7 +1120,8 @@ class ToolRegistry:
                      else self._format_entries(
                          [self._tool_search_entry(tool) for tool in matched])),
             "hint": hint or "",
-            "groups": sorted({tool.group for tool in matched if tool.group != "default"}),
+            "groups": sorted({grp for tool in matched for grp in tool.groups
+                              if grp != "default"}),
         }
 
     @staticmethod
@@ -910,7 +1129,9 @@ class ToolRegistry:
         """全量工具的分组清单：只给名称与描述，不含方法与参数。"""
         groups: dict[str, list] = {}
         for tool in tools:
-            groups.setdefault(tool.group, []).append(
+            # 桌面目录按展示分组归并：有 default 的归 default，其余按第一个分组
+            primary = "default" if "default" in tool.groups else sorted(tool.groups)[0]
+            groups.setdefault(primary, []).append(
                 {"name": tool.name, "description": tool.description})
         return [{"group": name, "tools": items} for name, items in groups.items()]
 
@@ -949,16 +1170,19 @@ class ToolRegistry:
         Args:
             groups: 指定分组集合，None 表示返回全部已启用工具。
         """
-        self._refresh_game_play_args()
+        game_args = self._game_play_args_schema()
         tools = []
         for tool in self.enabled_tools:
-            if groups is not None and tool.group not in groups:
+            if groups is not None and not (tool.groups & groups):
                 continue
-            for method_name, method in tool.methods.items():
+            with self._lock:
+                methods = list(tool.methods.items())
+            for method_name, method in methods:
+                args = game_args.get(method_name, method.args) if tool.name == "game" else method.args
                 properties = {}
                 required = []
-                for arg_name, spec in method.args.items():
-                    # available 为假时不下发该参数：模型看不到就不会去尝试
+                for arg_name, spec in args.items():
+                    # available 为假时不下发该参数
                     available = spec.get("available")
                     if available is not None and not available():
                         continue
@@ -978,7 +1202,7 @@ class ToolRegistry:
                     properties[arg_name] = prop
                     if spec.get("required"):
                         required.append(arg_name)
-                # 通用可选参数：模型调用工具时可带 aside，作为自言自语播出（不传给 handler）
+                # 通用可选参数：aside 不传给 handler
                 properties["aside"] = {
                     "type": "string",
                     "description": "（可选）调用此工具时的自言自语，按你的人格口吻说一句，只让用户理解你正在做什么，不会作为对用户的正式回复；不想说可不填",

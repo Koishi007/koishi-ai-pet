@@ -6,6 +6,7 @@ from pet.brain.events import EventStore
 from pet.brain.llm_types import Completion, ToolCall
 from pet.brain.projection import elastic_cap
 from pet.playtogether.minecraft.core import MinecraftAdapter
+from pet.playtogether.input_types import Delivery, lookup, register
 from pet.playtogether.turn import PlaytogetherTurn, history_messages, playtogether_budget
 
 
@@ -82,6 +83,14 @@ class TestToolRounds:
         game([], None)
         assert len(gateway.calls) == 3
 
+    def test_meta_tool_round_does_not_consume_budget(self):
+        call = ToolCall(id="c1", name="plan__set", arguments="{}")
+        game, gateway = turn([Completion(tool_calls=(call,)),
+                              Completion(tool_calls=(call,)),
+                              Completion(content="Summary: 好了\n")], max_rounds=1)
+        game([], None)
+        assert len(gateway.calls) == 3
+
     def test_speech_in_tool_round_is_narrated_before_tools_run(self):
         """工具轮次的台词必须先播，动作下发前主人已经听到。"""
         order = []
@@ -146,6 +155,13 @@ class TestMessages:
         current = gateway.calls[0][0][-1]["content"]
         assert "血量" in current and "2 件事" in current
 
+    def test_plan_reaches_state_block(self):
+        game, gateway = turn([Completion(content="Summary: ok\n")],
+                             plan=lambda: "当前计划：\n1. 进行中｜砍木头")
+        game([], None)
+        current = gateway.calls[0][0][-1]["content"]
+        assert "砍木头" in current
+
     def test_each_type_gets_its_own_block_with_hint(self):
         import pet.playtogether.minecraft as minecraft
         from pet.playtogether.input_queue import Entry
@@ -168,16 +184,20 @@ class TestMessages:
         """完成回执进 user 段的自驱块：结果句在标题之后、应对方向之前。"""
         import pet.playtogether.minecraft as minecraft
         from pet.playtogether.input_queue import Entry
-        from pet.playtogether.input_types import lookup
 
         minecraft._register_types()
+        try:
+            register("completion_probe", Delivery.STEER, always_urgent=True,
+                     owner="test", completion=True, label="动作回执", hint="接着做")
+        except ValueError:
+            pass
         game, gateway = turn([Completion(content="Summary: ok\n")])
-        game([Entry(seq=1, type="task_done", text="script 完成：挖了 10 个石头",
+        game([Entry(seq=1, type="completion_probe", text="挖了 10 个石头",
                     ts=0.0, urgent=True)], None)
         current = gateway.calls[0][0][-1]["content"]
-        spec = lookup("task_done")
+        spec = lookup("completion_probe")
         assert "## 你需要关注的信息" in current
-        assert current.index(spec.label) < current.index("script 完成：挖了 10 个石头") < current.index(spec.hint)
+        assert current.index(spec.label) < current.index("挖了 10 个石头") < current.index(spec.hint)
 
     def test_turn_steps_close_the_user_message(self):
         from pet.playtogether.turn import _TURN_STEPS

@@ -8,6 +8,7 @@ const perception = require('../perception');
 const { surveyOf } = perception;
 const { checkCommand, looksFailed } = require('../commands');
 const { waitReplies } = require('../primitives');
+const { abortRunning } = require('../running');
 const { Op } = require('../../../runtime/op');
 
 class StateOp extends Op {
@@ -15,79 +16,33 @@ class StateOp extends Op {
   
     const missing = requireBot(this.ctx);
     if (missing) return missing;
-    const result = perception.observe(this.ctx);
-    const tasks = this.ctx.tasks.snapshot();
-    result.data.task = tasks.op ? { op: tasks.op, state: tasks.state, queued: tasks.queued } : null;
-    result.data.event_pending = tasks.queued > 0;
-    return result;
-  }
-}
-
-class TaskOp extends Op {
-  async execute() {
-  
-    const snap = this.ctx.tasks.snapshot();
+    const bot = this.ctx.bot;
+    const equipment = (bot.entity && bot.entity.equipment) || {};
+    const held = bot.heldItem || null;
     return { ok: true, data: {
-      headline: snap.op ? `${snap.op} ${snap.state}` : '当前没有进行中的动作',
-      task: snap.op ? { op: snap.op, state: snap.state } : null,
-      queued: snap.queued,
+      name: bot.username,
+      position: vecOf(bot.entity),
+      health: bot.health,
+      food: bot.food,
+      saturation: typeof bot.foodSaturation === 'number' ? bot.foodSaturation : null,
+      oxygenLevel: typeof bot.oxygenLevel === 'number' ? bot.oxygenLevel : null,
+      experience: bot.experience
+        ? { level: bot.experience.level || 0, points: bot.experience.points || 0 } : null,
+      time: bot.time && typeof bot.time.timeOfDay === 'number'
+        ? { timeOfDay: bot.time.timeOfDay, isDay: bot.time.timeOfDay < 13000 } : null,
+      inventory: perception.snapshotInventory(bot),
+      empty_slots: bot.inventory && typeof bot.inventory.emptySlotCount === 'function'
+        ? bot.inventory.emptySlotCount() : null,
+      held_item: held ? { name: held.name, count: held.count } : null,
+      armor: {
+        head: equipment[1] ? equipment[1].name : null,
+        torso: equipment[2] ? equipment[2].name : null,
+        legs: equipment[3] ? equipment[3].name : null,
+        feet: equipment[4] ? equipment[4].name : null,
+      },
+      entities: perception.nearbyEntities(bot),
+      players_online: perception.onlinePlayers(bot),
     } };
-  }
-}
-
-const sleep = (ms) => new Promise((resolve) => {
-  const timer = setTimeout(resolve, ms);
-  if (timer.unref) timer.unref();
-});
-
-// 查结果时最多陪脚本等这么久，超时就返回当前进度
-const RESULT_WAIT_MS = 30000;
-
-class ScriptResultOp extends Op {
-  async execute() {
-    const script = this.ctx.script || null;
-    if (!script) {
-      return { ok: true, data: { headline: '还没有提交过脚本', script: null, steps: [] } };
-    }
-    if (script.status === 'running' || script.status === 'queued') {
-      await Promise.race([script.done, sleep(RESULT_WAIT_MS)]);
-    }
-    const queued = this.ctx.tasks.snapshot().queued;
-    if (script.status === 'queued') {
-      return { ok: true, data: {
-        headline: '脚本还在排队，尚未开始',
-        script: { state: 'queued', elapsed_ms: 0, steps: 0, calls: 0 },
-        steps: [], queued,
-      } };
-    }
-    const steps = script.steps.map((step) => step.describe());
-    const calls = script.calls || steps.length;
-    const seconds = Math.round((script.elapsedMs || 0) / 100) / 10;
-    const total = calls > steps.length ? `共调用 ${calls} 次、${steps.length} 类` : `已调用 ${calls} 个 op`;
-    const last = steps.length ? `；最近一步 ${steps[steps.length - 1]}` : '';
-    const rest = queued ? `，另有 ${queued} 个排队` : '';
-    const done = script.status === 'done';
-    let state;
-    if (script.status === 'running') {
-      state = `仍在执行，已跑 ${seconds} 秒`;
-    } else if (done) {
-      state = `已完成，用时 ${seconds} 秒：${script.headline || '没有返回值'}`;
-    } else if (script.status === 'cancelled') {
-      state = `已取消，用时 ${seconds} 秒`;
-    } else {
-      state = `失败，用时 ${seconds} 秒`;
-    }
-    const data = {
-      headline: `脚本${state}，${total}${last}${rest}`,
-      script: { state: script.status, elapsed_ms: script.elapsedMs, steps: steps.length, calls },
-      steps,
-      queued,
-    };
-    if (done) {
-      data.result = (script.data || {}).result;
-      data.logs = (script.data || {}).logs || [];
-    }
-    return { ok: true, data, body: done ? script.body : (script.failureText || '') };
   }
 }
 
@@ -116,6 +71,16 @@ class LookOp extends Op {
 }
 
 /** 转头看向玩家或生物的头部，或某个坐标点；有人说话后看他就用它。 */
+/** 位置参数按 args 顺序绑成 name/x/y；三个数字落在 name、x、y 上时还原成坐标。 */
+function shiftedPoint(args) {
+  const numeric = (value) => typeof value === 'number'
+    || /^-?\d+(\.\d+)?$/.test(String(value === undefined ? '' : value));
+  if (!numeric(args.name) || !numeric(args.x) || !numeric(args.y) || args.z !== undefined) {
+    return null;
+  }
+  return new Vec3(Number(args.name), Number(args.x), Number(args.y));
+}
+
 class LookAtOp extends Op {
   async execute() {
   
@@ -123,6 +88,12 @@ class LookAtOp extends Op {
     if (missing) return missing;
     const bot = this.ctx.bot;
     const wanted = String(this.args.name || '').trim();
+    // 位置参数按 args 顺序绑成 name/x/y；三个数字就是坐标
+    const shifted = shiftedPoint(this.args);
+    if (shifted) {
+      await bot.lookAt(shifted.offset(0, 1.6, 0), true);
+      return { ok: true, data: { headline: '转头看向指定坐标' } };
+    }
     if (wanted) {
       const lower = wanted.toLowerCase();
       const target = findPlayerEntity(bot, wanted)
@@ -286,11 +257,22 @@ class CommandOp extends Op {
 class CancelOp extends Op {
   async execute() {
   
-    const { current, dropped } = this.ctx.tasks.abort('取消');
-    const total = (current ? 1 : 0) + dropped;
+    const stopped = abortRunning(this.ctx, '取消');
     return { ok: true, data: {
-      headline: total ? `已取消 ${total} 个动作` : '当前没有动作可取消' } };
+      headline: stopped ? '已取消正在跑的脚本' : '当前没有动作可取消' } };
   }
 }
 
-module.exports = { StateOp, TaskOp, ScriptResultOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp, FindBlockOp, SurveyOp, ChatOp, CommandOp, CancelOp };
+/** 环境快照：八块结构化读数，供 Python 拼当前环境章节。 */
+class EnvSnapshotOp extends Op {
+  async execute() {
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    const { envSnapshot } = require('../snapshot');
+    const mode = ['lite', 'standard', 'full'].includes(String(this.args.mode))
+      ? String(this.args.mode) : 'standard';
+    return { ok: true, data: envSnapshot(this.ctx.bot, this.ctx, mode) };
+  }
+}
+
+module.exports = { StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp, FindBlockOp, SurveyOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp };

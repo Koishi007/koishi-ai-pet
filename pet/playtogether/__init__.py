@@ -2,6 +2,7 @@
 
 from pet.playtogether import desktop_yield
 from pet.playtogether.session import PlaytogetherSession
+from pet.tools.context import TOOL_CTX
 
 _session = None
 _host = None
@@ -25,6 +26,11 @@ def init_playtogether_session(session) -> None:
     desktop_yield.bind_session(session)
 
 
+def current_playtogether_session():
+    """取已装配的会话；未装配返回 None，不创建实例。"""
+    return _session
+
+
 def get_playtogether_host():
     """取宿主单例；未装配时为 None。"""
     return _host
@@ -41,3 +47,6 @@ def reset_playtogether_session() -> None:
     _session = None
     _host = None
     desktop_yield.bind_session(None)
+
+
+TOOL_CTX.register_provider("playtogether", current_playtogether_session)
