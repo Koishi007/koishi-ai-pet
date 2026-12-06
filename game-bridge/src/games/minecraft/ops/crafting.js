@@ -4,10 +4,12 @@
 
 const {
   requireBot, itemByName, findNearestBlock, waitForGoal, nameOf, vecOf,
+  pointOf, notFoundResult,
 } = require('../util');
 const perception = require('../perception');
 const recipes = require('../recipes');
 const { placeCraftingTable, goalsNear } = require('../primitives');
+const { walkNear } = require('../navigation');
 const { Op } = require('../../../runtime/op');
 
 // 产出槽轮询间隔
@@ -314,4 +316,148 @@ class RecipeOp extends Op {
   }
 }
 
-module.exports = { CraftOp, SmeltOp, RecipeOp };
+// 附魔台的搜索半径与走近判据
+const ENCHANT_SCAN = 32;
+const ENCHANT_APPROACH_MS = 10000;
+
+// 开界面后等三个选项同步出来的上限
+const ENCHANT_READY_MS = 4000;
+
+// 放进槽位后等服务器回包
+const ENCHANT_SETTLE_MS = 400;
+
+// 罗马数字只到 5，再高按阿拉伯数字写
+const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
+
+/** 附魔名与等级拼成一句话；id 认不出时只给等级。 */
+function enchantLabel(bot, expected) {
+  if (!expected || typeof expected.enchant !== 'number' || expected.enchant < 0) return '';
+  const table = (bot.registry && bot.registry.enchantments) || {};
+  const found = Object.values(table).find((entry) => entry && entry.id === expected.enchant);
+  const level = expected.level > 0 ? (ROMAN[expected.level] || String(expected.level)) : '';
+  if (!found) return level;
+  return `${found.name}${level ? ' ' + level : ''}`;
+}
+
+/** 等附魔选项同步完成；超时返回 false，交给调用方按经验或青金石不足处理。 */
+function waitEnchantReady(table, timeoutMs) {
+  const ready = () => (table.enchantments || []).every((slot) => slot.level >= 0);
+  if (ready()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let timer = null;
+    const done = (value) => {
+      if (timer) clearTimeout(timer);
+      table.removeListener('ready', onReady);
+      resolve(value);
+    };
+    const onReady = () => done(true);
+    timer = setTimeout(() => done(false), timeoutMs);
+    if (timer.unref) timer.unref();
+    table.once('ready', onReady);
+  });
+}
+
+/** 选哪一档：给了 choice 就按它的，否则挑等级最高的一档。 */
+function pickEnchantChoice(table, asked) {
+  const slots = table.enchantments || [];
+  if (asked !== undefined && asked !== null && asked !== '') {
+    const index = Number(asked);
+    if (!Number.isInteger(index) || index < 0 || index > 2) {
+      throw new Error(`choice 只能是 0、1、2，收到 ${JSON.stringify(asked)}`);
+    }
+    if (!slots[index] || slots[index].level < 0) {
+      throw new Error(`第 ${index + 1} 档用不了：经验等级不够或青金石不足`);
+    }
+    return index;
+  }
+  let best = -1;
+  slots.forEach((slot, index) => {
+    if (!slot || slot.level < 0) return;
+    if (best < 0 || slot.level > slots[best].level) best = index;
+  });
+  if (best < 0) throw new Error('三个附魔选项都用不了：经验等级不够或青金石不足');
+  return best;
+}
+
+class EnchantOp extends Op {
+  async execute() {
+
+    const bot = this.ctx.bot;
+    const missed = notFoundResult(this.args);
+    if (missed) return missed;
+    const table = this.findTable(bot);
+    await this.approach(bot, table);
+    const wanted = nameOf(this.args, ['item']);
+    const target = wanted ? itemByName(bot, wanted) : bot.heldItem;
+    if (!target) {
+      throw new Error(wanted ? `背包里没有 ${wanted}` : '手上没有要附魔的物品，用 equip 拿到手上或传 item');
+    }
+    const lapis = itemByName(bot, 'lapis_lazuli');
+    if (!lapis) throw new Error('背包里没有 lapis_lazuli，附魔要消耗青金石');
+    return this.runAtTable(bot, table, target, lapis);
+  }
+
+  /** 给了坐标就查那格，否则找 32 格内最近的附魔台。 */
+  findTable(bot) {
+    if (this.args.position !== undefined || this.args.x !== undefined) {
+      const dest = pointOf(this.args);
+      const block = bot.blockAt(dest);
+      if (!block) throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 不在已加载的区块里`);
+      if (block.name !== 'enchanting_table') {
+        throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 是 ${block.name}，不是附魔台`);
+      }
+      return block;
+    }
+    const found = findNearestBlock(bot, 'enchanting_table', ENCHANT_SCAN);
+    if (!found) {
+      throw new Error(`${ENCHANT_SCAN} 格内没有附魔台，先 craft({item:'enchanting_table'}) 放下`);
+    }
+    return found;
+  }
+
+  /** 走到附魔台 4.5 格内；走不到才报，带垂直诊断。 */
+  async approach(bot, table) {
+    if (bot.entity.position.distanceTo(table.position) <= 4.5) return;
+    const stopped = await walkNear(this.ctx, table.position, 3, this.within(ENCHANT_APPROACH_MS));
+    if (bot.entity.position.distanceTo(table.position) <= 4.5) return;
+    const spot = `${table.position.x}, ${table.position.y}, ${table.position.z}`;
+    const why = stopped && stopped.message ? stopped.message : '停在附近但还差一点';
+    throw new Error(`(${spot}) 的附魔台够不着：${why}`);
+  }
+
+  async runAtTable(bot, table, target, lapis) {
+    let window = null;
+    try {
+      window = await bot.openEnchantmentTable(table);
+      await window.putTargetItem(target);
+      await pause(ENCHANT_SETTLE_MS);
+      await window.putLapis(lapis);
+      const synced = await waitEnchantReady(window, Math.min(ENCHANT_READY_MS, this.remainingMs()));
+      const options = (window.enchantments || []).map((slot) => ({
+        level: slot.level,
+        enchant: enchantLabel(bot, slot.expected),
+      }));
+      if (!synced || options.every((slot) => slot.level < 0)) {
+        throw new Error('附魔选项没出来：经验等级不够，或附魔台周围书架不足，或青金石没放进去');
+      }
+      const choice = pickEnchantChoice(window, this.args.choice);
+      const enchanted = await window.enchant(choice);
+      await window.takeTargetItem();
+      return { ok: true, data: {
+        headline: `附魔 ${target.name}：第 ${choice + 1} 档，等级 ${options[choice].level}`
+          + `${options[choice].enchant ? '，' + options[choice].enchant : ''}`,
+        item: (enchanted && enchanted.name) || target.name,
+        choice,
+        level: options[choice].level,
+        enchantments: options,
+        position: vecOf(table),
+      } };
+    } finally {
+      if (window) {
+        try { window.close(); } catch (error) { /* 已经关了 */ }
+      }
+    }
+  }
+}
+
+module.exports = { CraftOp, SmeltOp, RecipeOp, EnchantOp };

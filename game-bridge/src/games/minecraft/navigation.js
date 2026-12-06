@@ -226,16 +226,20 @@ function withDiagnosis(bot, goal, error, seen) {
   return error;
 }
 
-/** 走到目标附近再动手：已经够近就不动，走不过去就停在原地。 */
+/**
+ * 走到目标附近再动手：已经够近就不动，走不过去就停在原地。
+ * 返回走不过去的原因，走通或本来就在范围内返回 null，够不够得着由调用方判断。
+ */
 async function walkNear(ctx, dest, range = 4, timeoutMs = 8000) {
   const bot = ctx.bot;
   const here = bot && bot.entity && bot.entity.position;
-  if (!here || here.distanceTo(dest) <= range) return;
+  if (!here || here.distanceTo(dest) <= range) return null;
   try {
     await walkTo(ctx, `走近 (${dest.x}, ${dest.y}, ${dest.z})`,
       goalsFor(bot, dest.x, dest.y, dest.z, Math.max(1, range - 1)), timeoutMs);
+    return null;
   } catch (error) {
-    // 走不过去就停手，够不够得着由调用方判断
+    return error;
   }
 }
 
@@ -274,6 +278,7 @@ function bearingName(angle) {
 
 module.exports = {
   positionOf, watchProgress, logPathStatus, walkTo, walkNear, blocksView, stepAside, bearingName,
+  VERTICAL_HINT_MIN, VERTICAL_HINT_FLAT,
   STALL_MS, STALL_EPSILON, AVOID_RETRY_MS, AVOID_RESUME_MS,
   EXPLORE_SEGMENT, EXPLORE_MAX, EXPLORE_SEGMENT_TIMEOUT_MS,
 };

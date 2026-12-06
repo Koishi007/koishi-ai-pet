@@ -27,4 +27,6 @@
 
 `fish` 找 5×5、深 2 的静止水域。在船上时水域在 4 格内可直接抛竿，太远报“船离合格水域 N 格，先划过去或下船”。
 
-猪和炽足兽要有鞍，马要先驯服，不满足时 3 秒后报“没能坐上”。当前载具看 `state.vehicle` 或 `env_snapshot.agent.vehicle`，未骑乘为 `null`。
+猪和炽足兽要有鞍，马要先驯服，不满足时 3 秒后报“没能坐上”。当前载具看 `state.vehicle`，未骑乘为 `null`。
+
+`goto`、`explore` 与 `follow` 的用法见 `travel`，鞍与工具的合成见 `craft`。

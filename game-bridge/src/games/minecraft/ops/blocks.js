@@ -6,7 +6,7 @@ const Vec3 = require('vec3');
 const { requireBot, itemByName, unknownBlock, haltPath, pointOf, nameOf, vecOf,
   notFoundResult, loneValue, ENTITY_KEYS, TREE_BLOCK, treeLike } = require('../util');
 const perception = require('../perception');
-const { walkNear, walkTo } = require('../navigation');
+const { walkNear, walkTo, VERTICAL_HINT_MIN } = require('../navigation');
 const {
   placeAt, hasSupport, bestBlock, waitForGround, pause, blocksSelf, goalsNear, goalsFor,
   relativeTo, collectWithin, pickupDrops, pickupFailure,
@@ -1093,8 +1093,8 @@ const USE_REACH = 4.5;
 const USE_APPROACH_RANGE = 3;
 const USE_APPROACH_MS = 6000;
 
-// 右键方块后实体与方块得在这么近才认
-const USE_ENTITY_SCAN = 8;
+// 右键实体时按名字找的半径；找到后由 approach 走近，找不到才报没有
+const USE_ENTITY_SCAN = 32;
 
 // 右键后等界面弹出来再收尾
 const USE_WINDOW_WAIT_MS = 400;
@@ -1162,13 +1162,23 @@ class UseOp extends Op {
 
   /** 对着实体右键：喂食、剪羊毛、交易、上船这类都走 activateEntity。 */
   async useEntity(bot, wanted) {
-    const here = bot.entity.position;
-    const target = Object.values(bot.entities || {})
+    const pick = () => Object.values(bot.entities || {})
       .filter((entity) => entity && entity.name === wanted && entity.position
-        && here.distanceTo(entity.position) <= USE_ENTITY_SCAN)
-      .sort((left, right) => here.distanceTo(left.position) - here.distanceTo(right.position))[0];
+        && bot.entity.position.distanceTo(entity.position) <= USE_ENTITY_SCAN)
+      .sort((left, right) => bot.entity.position.distanceTo(left.position)
+        - bot.entity.position.distanceTo(right.position))[0];
+    let target = pick();
     if (!target) throw new Error(`${USE_ENTITY_SCAN} 格内没有 ${wanted}`);
-    await this.approach(bot, target.position, wanted);
+    let stopped = null;
+    if (!this.inReach(bot, target.position)) {
+      stopped = await walkNear(this.ctx, target.position, USE_APPROACH_RANGE,
+        this.within(USE_APPROACH_MS));
+      // 动物会走动，按走完后的位置重新取最近的一只
+      target = pick() || target;
+    }
+    if (!this.inReach(bot, target.position)) {
+      throw new Error(this.unreachable(bot, target.position, wanted, stopped));
+    }
     await bot.lookAt(target.position.offset(0, (target.height || 1) * 0.5, 0), true);
     await bot.activateEntity(target);
     return { ok: true, data: {
@@ -1190,14 +1200,31 @@ class UseOp extends Op {
     } };
   }
 
-  /** 够不着就先走过去；走过去也不够就报出来，不去空等。 */
+  /** 目标是否已在右键范围内。 */
+  inReach(bot, dest) {
+    return bot.entity.position.distanceTo(dest) <= USE_REACH;
+  }
+
+  /** 够不着就先走过去；走不到才把原因报出来，带上下垂诊断。 */
   async approach(bot, dest, label) {
-    const near = () => bot.entity.position.distanceTo(dest) <= USE_REACH;
-    if (near()) return;
-    await walkNear(this.ctx, dest, USE_APPROACH_RANGE, this.within(USE_APPROACH_MS));
-    if (!near()) {
-      throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 的 ${label} 够不着，先 goto 过去`);
+    if (this.inReach(bot, dest)) return;
+    const stopped = await walkNear(this.ctx, dest, USE_APPROACH_RANGE,
+      this.within(USE_APPROACH_MS));
+    if (!this.inReach(bot, dest)) {
+      throw new Error(this.unreachable(bot, dest, label, stopped));
     }
+  }
+
+  /** 真的走不到时的说法：带上 walkTo 的诊断，坐标取整后模型才认得出是哪一格。 */
+  unreachable(bot, dest, label, stopped) {
+    // 实体位置是浮点，报错里取整
+    const spot = `${Math.floor(dest.x)}, ${Math.floor(dest.y)}, ${Math.floor(dest.z)}`;
+    const dy = Math.round(dest.y - bot.entity.position.y);
+    const why = stopped && stopped.message ? stopped.message : '停在附近但还差一点';
+    if (Math.abs(dy) < VERTICAL_HINT_MIN) return `(${spot}) 的 ${label} 够不着：${why}`;
+    const route = dy > 0 ? '用 pillar 垫高或分段 goto 升上去' : '先逐格挖通再分段 goto 降下去';
+    return `(${spot}) 的 ${label} 在${dy > 0 ? '上' : '下'}方 ${Math.abs(dy)} 格，`
+      + `这段走不过去：${route}`;
   }
 }
 

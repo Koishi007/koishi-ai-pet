@@ -47,3 +47,5 @@
 | “走不到 …… 附近” | 目标超出伸手距离 | `goto` 走近后再放 |
 
 `dig_area` 包含自身站位会掉进坑里。`place`、`fill` 和 `place_many` 撞上自身站格会先让开一格；周围无空位时，`place` 直接报错，`fill` 和 `place_many` 跳过该格并计入 `skipped`。
+
+选址判据与四种地形的做法见 `survive`，木板等建材的合成见 `craft`。

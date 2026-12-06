@@ -118,6 +118,19 @@ class TestSceneText:
         text = adapter.scene_text(adapter.observe())
         assert SNAPSHOT_UNAVAILABLE in text
 
+    def test_village_line_carries_center_and_distance(self):
+        def render(village):
+            adapter = make_adapter(FakeClient(dict(
+                SNAPSHOT, extras={**SNAPSHOT["extras"], "village": village})))
+            return adapter.scene_text(adapter.observe())
+
+        center = {"x": 12, "y": 64, "z": -8}
+        inside = render({"center": center, "radius": 18, "distance": 3, "inside": True})
+        assert "(12, 64, -8)" in inside
+        nearby = render({"center": center, "radius": 18, "distance": 31, "inside": False})
+        assert "(12, 64, -8)" in nearby and "31" in nearby
+        assert "(12, 64, -8)" not in render(None)
+
 
 class TestSystemPromptInsert:
     def test_guide_teaches_script_ops(self):
@@ -419,7 +432,7 @@ class TestGuidance:
         from pet.playtogether.minecraft import guidance
 
         assert {"script", "build", "mine", "farm", "store", "craft", "fight",
-                "travel", "night", "inventory", "state", "limits",
+                "travel", "survive", "inventory",
                 "theme"} <= set(guidance.topics())
 
     def test_theme_topic_is_reachable_by_display_name(self):

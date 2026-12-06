@@ -23,3 +23,5 @@
 | `skippedPut`、`skippedTake` | 存不下或取不出的物品，附未完成件数和原因 |
 
 `empty_slots` 为 0 时 `take` 不会执行，需先腾 1 个空位。传熔炉坐标调 `container` 可读 `burning`、`fuelSeconds`、`input` 和 `fuel`，但 `put` 只支持储物容器。
+
+换手、穿甲与丢弃的写法见 `inventory`；缺木板造箱子时先看 `craft`。

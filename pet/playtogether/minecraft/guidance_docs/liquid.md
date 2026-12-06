@@ -2,7 +2,7 @@
 
 ## 取液体
 
-`take_liquid({liquid:'water'})` 在 32 格内找水源装成 `water_bucket`，`liquid:'lava'` 装成 `lava_bucket`；省略 `liquid` 先找水再找岩浆。背包要有空桶 `bucket`。
+`take_liquid({liquid:'water'})` 在 32 格内找水源装成 `water_bucket`，`liquid:'lava'` 装成 `lava_bucket`；省略 `liquid` 先找水再找岩浆。背包要有空桶 `bucket`，桶的合成见 `craft`。
 
 已知坐标可传 `take_liquid({x:822, y:74, z:1383})`，也能直接把 `find_block` 结果整段传进去。
 

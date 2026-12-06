@@ -82,7 +82,8 @@ def attach_tools(client) -> None:
     TOOL_REGISTRY.add_method(
         TOOL_NAME, "view",
         "第一人称体素快照：把 bot 当前视角看到的方块轮廓渲染成图片，"
-        "看周围地形、建筑、洞穴用它；body 附颜色与方块名的对照图例",
+        "看周围地形、建筑、洞穴用它；渲染以当前视线为中心，用前先 `bot.look` 或 `bot.look_at` 把视角调到位，"
+        "body 附颜色与方块名的对照图例",
         handler=_view_handler(client),
         args={
             "radius": {"type": "int", "required": False,

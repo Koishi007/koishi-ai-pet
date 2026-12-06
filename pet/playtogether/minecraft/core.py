@@ -502,6 +502,17 @@ def _snapshot_lines(snapshot: dict) -> list[str]:
     if parts:
         lines.append("周边：" + "，".join(parts))
 
+    village = (snapshot.get("extras") or {}).get("village") or {}
+    center = village.get("center") or {}
+    if center:
+        spot = f"({center.get('x')}, {center.get('y')}, {center.get('z')})"
+        if village.get("inside"):
+            lines.append(f"村庄：当前正在村庄，中心 {spot}")
+        elif village.get("distance") is not None:
+            lines.append(f"村庄：{spot} 有村庄，距离 {village['distance']} 格")
+        else:
+            lines.append(f"村庄：{spot} 有村庄")
+
     inventory = snapshot.get("inventory") or {}
     parts = []
     held = inventory.get("held_item") or {}

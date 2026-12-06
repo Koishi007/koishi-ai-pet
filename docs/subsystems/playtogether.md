@@ -109,6 +109,27 @@ token 缓存与 `settings.json` 同目录（Windows 为 `%APPDATA%/KoishiAI/mine
 
 没人找她的时候由自驱开轮，见下节。
 
+## 版本支持
+
+`version` 留空时由 mineflayer 探测服务端版本，填了就按填的连。可用范围由代码里用到的方块 id 与协议字段决定：
+
+| 版本 | 结论 | 依据 |
+|---|---|---|
+| 1.12 及更早 | 不支持 | 方块名还是 `log`、`planks`、`grass` 这一套，脚本与指引里的 id 全部对不上 |
+| 1.13 | 基本可用 | 方块 id 已扁平化，采集、建造、合成、熔炼、交易可用；钟与职业站点方块 1.14 才有，村庄判定只认床与村民 |
+| 1.14 到 1.19.3 | 可用 | 村庄判定、交易、附魔、睡眠、钓鱼都齐；村民职业与等级取不到，回执里不出现 `profession` 与 `level` |
+| 1.19.4 到 26.1 | 完整可用 | 实体元数据带 `villager_data`，职业与等级可读 |
+
+上限来自 mineflayer 4.39 的 tested 列表，最高到 26.1，本仓代码没有版本分支。
+
+三条硬约束：
+
+- 方块 id 按 1.13 扁平化后的名字写，`grass_block`、`oak_log`、`*_planks` 这些。
+- 种地按 `grass_block` 与 `dirt` 找地。
+- 村民职业读的 `villager_data` 在 1.19.4 才有，索引随版本变，代码按 `metadataKeys` 查名字。
+
+这些结论来自代码路径与 `minecraft-data` 的实体表，没有在实服逐版本跑过。
+
 ## 决策节奏
 
 全部输入进同一个队列：用户对话、游戏事件、桥推送。队列按第一条控制条目划墙，
@@ -146,7 +167,7 @@ token 缓存与 `settings.json` 同目录（Windows 为 `%APPDATA%/KoishiAI/mine
 `return` 的值、`log()` 的日志、失败时的出错行与已跑步骤都在这一条回执里。
 
 模型的工具面由 Python 侧决定：`tools.py` 的 `SESSION_METHODS` 登记 `script`、`cancel`、`view`、`guidance` 四个入口。
-op 表共 50 条，能在脚本里调的有 46 条，写法是 `await bot.<op名>(参数)`；`script`、
+op 表共 51 条，能在脚本里调的有 47 条，写法是 `await bot.<op名>(参数)`；`script`、
 `cancel` 与体素数据源 `voxel_snapshot` 不进沙箱。桥交出的是全量词表：op 的名称、
 参数与用途经 `ready` 的 `catalog` 一并上报，逐轮写进系统提示的 `[Minecraft]` 段，
 模型不必先探名字再试参数。换一款游戏由那款游戏的子包交出词表与提示块，
@@ -179,7 +200,7 @@ op 表共 50 条，能在脚本里调的有 46 条，写法是 `await bot.<op名
 
 | 入口 | 类型 | 用途 |
 |---|---|---|
-| `script` | 同步 | 一段 JS，内部可调 45 个 op，整段跑完才回执；上一段没结束再提交会被拒 |
+| `script` | 同步 | 一段 JS，内部可调 49 个 op，整段跑完才回执；上一段没结束再提交会被拒 |
 | `cancel` | 同步 | 取消当前动作，包括正在跑的脚本 |
 | `guidance` | 同步 | 按主题取一份操作指引，不带 topic 返回主题清单；正文来自 `guidance_docs/` 下的 markdown，不进系统提示 |
 | `memorize__write` | 同步 | 写一条长期记忆：`content` 必填，另有 `category`、`keywords`、`importance`、`level` |
@@ -192,7 +213,8 @@ op 表共 50 条，能在脚本里调的有 46 条，写法是 `await bot.<op名
 `full` 扩大采样半径。模型需要在脚本里细查时调 `bot.state()`：它只返回能直接喂给动作 op 的原始字段，`position`、
 `entities[].position`、`inventory[].name`、`held_item.name` 这些可以直接传给下一个 op。
 `env_snapshot` 不挂在 `state` 上；节奏、挂起与紧急事项需要 `danger` 与 `time` 时，
-适配器自己读快照的 `extras`。
+适配器自己读快照的 `extras`。`extras` 里另有药水、Boss、农田、村庄与 48 格地带画像；
+村庄按床、村民、职业站点方块与铃铛聚类打分得出中心与是否身在村内，结果由适配器渲染成当前状态的一行。
 
 `script` 里可调的 op 按用途分类：
 
@@ -203,8 +225,8 @@ op 表共 50 条，能在脚本里调的有 46 条，写法是 `await bot.<op名
 | 采集 | `dig`、`collect`、`pickup`（捡地上的掉落物）、`harvest`、`fish` |
 | 农业 | `till`、`plant`、`sow`（找地、锄开、种下一次做完）、`bonemeal`（催熟，最多 16 个骨粉）、`breed` |
 | 建造 | `place`、`fill`（一次最多 32 格，`hollow` 只砌外壳，悬空格跳过并报数）、`dig_area`（清空一片，最多 32 格）、`place_many`（按坐标列表放，最多 24 格）、`pillar`（垫脚上升，最多 16 格）；`place`/`fill`/`dig_area`/`place_many` 都收 `rel: true` 的相对坐标 |
-| 物品 | `equip`、`toss`、`container`、`craft`、`smelt`、`eat`、`sleep` |
-| 交互 | `attack`、`look`、`look_at`（转头看人或坐标）、`chat`、`command`（需 OP 且面板打开） |
+| 物品 | `equip`、`toss`、`container`、`craft`、`smelt`、`enchant`、`eat`、`sleep` |
+| 交互 | `attack`、`use`、`trades`（看村民交易项与实际价格）、`trade`（按序号或目标物品成交）、`look`、`look_at`（转头看人或坐标）、`chat`、`command`（需 OP 且面板打开） |
 | 递交 | `give_to_player`（走到 1.5 格内丢到对方脚边） |
 | 姿态 | `sneak`、`jump`（各最多 10 次，用打招呼与庆祝） |
 
@@ -250,19 +272,20 @@ Python 侧另有一条通道：用户发言让当前轮作废时，会话调 `ca
 | topic | 解决什么 |
 |---|---|
 | `theme` | 一局的主旋律：推进线、计划怎么切、优先级、时间分配 |
-| `script` | 沙箱语法、失败语义、五个可照抄的脚本 |
+| `script` | 沙箱语法、失败语义、错误码、时限与中断、五个可照抄的脚本 |
 | `build` | 坐标与 `rel`、`fill hollow` 砌墙、`dig_area` 掏门窗、`place_many` 放轮廓、支撑与够不着 |
 | `mine` | 找矿、阶梯下挖、矿层、防岩浆与水 |
-| `farm` | 开垦、引水、播种、收割、繁殖、催熟 |
+| `liquid` | 取水、取岩浆与装桶 |
+| `farm` | 农田尺寸与逐格开垦、引水、播种收割、栅栏圈养与引动物入圈、剪毛挤奶、繁殖 |
 | `store` | 背包满的处置顺序、`container` 多物品写法 |
 | `craft` | 先查缺料再合成、熔炉、常见合成链 |
+| `enchant` | 附魔台与书架的 5×5 布置、材料清单、摆放脚本与附魔流程 |
+| `trade` | 村民在售项、按物品或序号成交、价格与剩余次数 |
 | `fight` | 打还是跑、挨打后的处理、回血 |
 | `travel` | 四种赶路方式的区别、卡住怎么办 |
 | `ride` | 上下载具、座位数、骑乘时哪些动作要先下车 |
-| `night` | 过夜方式的选择 |
+| `survive` | 过夜落脚点的选择、长期据点的选址判据与四种地形搭法 |
 | `inventory` | 换手、丢弃、捡取、箱子 |
-| `state` | `state` 字段能直接喂给哪个 op |
-| `limits` | 错误码、时限、格数上限、打断 |
 
 主题正文首次读盘后常驻内存；文件名即 topic。新增指引只要在目录里放一个
 `# 显示名：一句话说明` 开头的 markdown，系统提示的清单会自动带出来。

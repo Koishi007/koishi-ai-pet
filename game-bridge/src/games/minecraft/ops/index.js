@@ -11,5 +11,6 @@ module.exports = {
   ...require('./farming'),
   ...require('./life'),
   ...require('./scripting'),
+  ...require('./villagers'),
   ...require('./voxel'),
 };

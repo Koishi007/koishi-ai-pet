@@ -45,8 +45,9 @@ _OP_GROUPS = (
     ("采集", ("dig", "collect", "dig_area", "pickup", "harvest", "fish", "take_liquid")),
     ("建造", ("place", "fill", "place_many", "pillar")),
     ("农业", ("till", "plant", "sow", "bonemeal", "breed")),
-    ("物品", ("equip", "toss", "container", "craft", "smelt", "eat", "sleep")),
-    ("交互", ("attack", "use", "look", "look_at", "chat", "command", "give_to_player")),
+    ("物品", ("equip", "toss", "container", "craft", "smelt", "enchant", "eat", "sleep")),
+    ("交互", ("attack", "use", "trades", "trade", "look", "look_at", "chat", "command",
+              "give_to_player")),
     ("姿态", ("sneak", "jump", "wait")),
 )
 
@@ -132,9 +133,10 @@ def event_hint(type_id: str) -> tuple[str, str]:
 # 紧急事项的文案：事项在计算期间只带 key 与参数，组装时用这张表换成句子
 _EMERGENCY_TEXTS = {
     "escape": "先脱离环境危险：岩浆里浇水灭火，水里先浮上去",
-    "heal_near": "血低且附近有 {hostile}：先拉开距离脱身，再进食或喝药回血",
-    "heal_quiet": "血低：先找安全位置，再进食或喝药回血",
-    "feed": "肚子饿了，找点吃的；背包有熟食可直接吃",
+    "heal_near": "血低且附近有 {hostile}：先拉开距离脱身，再喝药，"
+                 "或把饱食度吃到 18 以上等自然回血",
+    "heal_quiet": "血低：先找安全位置，再喝药，或把饱食度吃到 18 以上等自然回血",
+    "feed": "肚子饿了，找点吃的；背包有熟食可直接吃，吃到饱食度 18 以上才会回血",
 }
 
 # 状态数值的括注：只在压线时出现，给出该往哪个方向处理

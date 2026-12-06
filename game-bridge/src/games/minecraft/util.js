@@ -295,10 +295,15 @@ function explainError(error) {
   return raw;
 }
 
+/** 1.9 及更早的实体名是 `Villager`，1.12 起才是 `villager`。 */
+function isVillager(entity) {
+  return Boolean(entity && String(entity.name || '').toLowerCase() === 'villager');
+}
+
 module.exports = {
   vecOf, pointOf, nameOf, argsOf, bindArgs, ENTITY_KEYS, ITEM_KEYS, requireBot,
   waitFor, waitForGoal, itemByName, findNearestBlock, findPlayerEntity, isEdible,
   unknownBlock, physicsStalled, haltPath, swingAt, LOW_OXYGEN, notFoundResult,
-  explainError, TREE_BLOCK, treeLike,
+  explainError, TREE_BLOCK, treeLike, isVillager,
   loneValue,
 };

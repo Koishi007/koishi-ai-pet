@@ -4,6 +4,7 @@
 
 const { isEdible, LOW_OXYGEN } = require('./util');
 const perception = require('./perception');
+const { villageOf } = require('./village');
 
 // 会主动打人的生物；与 reactions 的判定保持同一张名单
 const HOSTILE_NAMES = new Set((
@@ -492,6 +493,7 @@ function extrasOf(bot, ctx) {
     boss_bars: perception.bossBars(bot),
     chat: state && Array.isArray(state.chat) ? state.chat.slice(-5) : [],
     farm: perception.farmOf(bot),
+    village: villageOf(bot),
     wide: perception.surveyOf(bot, 48, 4),
     commands: {
       enabled: Boolean(ctx && ctx.settings && ctx.settings.allow_commands),

@@ -41,3 +41,5 @@
 ## 常见链
 
 原木 → `oak_planks` → `stick` → `crafting_table` → `wooden_pickaxe`、`stone_pickaxe` → `stone_axe`。
+
+矿石来源见 `mine`，做出来的东西怎么分装见 `store`。

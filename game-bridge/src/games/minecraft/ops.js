@@ -15,10 +15,10 @@ const {
   GotoOp, GotoBlockOp, ExploreOp, FollowOp, StopFollowOp, MountOp, DismountOp,
   DigOp, PlaceOp, CollectOp, FillOp, DigAreaOp, PlaceManyOp, PillarOp, PickupOp, EquipOp,
   TossOp, ContainerOp, UseOp,
-  CraftOp, SmeltOp, RecipeOp,
+  CraftOp, SmeltOp, RecipeOp, EnchantOp,
   TillOp, PlantOp, SowOp, HarvestOp, BonemealOp, BreedOp,
   SleepOp, FishOp, EatOp, AttackOp, GiveToPlayerOp, SneakOp, JumpOp, WaitOp,
-  ScriptOp, VoxelSnapshotOp, TakeLiquidOp,
+  ScriptOp, VoxelSnapshotOp, TakeLiquidOp, TradesOp, TradeOp,
 } = require('./ops/index');
 
 const OPS = {
@@ -50,7 +50,8 @@ const OPS = {
       + 'navigation:{status,goal,path:{available,active,remaining_nodes,next_position},'
       + 'can_move_forward,can_jump,can_swim}, '
       + 'hazards:{hazards:[{type,severity,source,distance}],safe_to_move,safe_to_combat}, '
-      + 'extras:{effects,boss_bars,chat,farm,wide,commands}}',
+      + 'extras:{effects,boss_bars,chat,farm,'
+      + 'village:{center,radius,distance,inside,score,members},wide,commands}}',
   },
   goto: {
     op: GotoOp, timeout: 10,
@@ -89,7 +90,7 @@ const OPS = {
     op: UseOp, timeout: 8,
     // 只传一个非数字值时 x 装的是实体名，与 look_at 同一套还原
     args: { x: 'number?', y: 'number?', z: 'number?', position: 'object?', name: 'string?' },
-    brief: '右键方块、实体或手上的物品：按钮、拉杆、门、工作台、喂食、交易都走这里',
+    brief: '右键方块、实体或手上的物品：门、奶牛、鸡蛋等',
     returns: "{action, target, position}",
   },
   attack: {
@@ -196,6 +197,29 @@ const OPS = {
     returns: "{position, window, items:[{name,count}], taken, stored, missingTake, missingPut, "
       + "skippedTake:[{name,count,reason}], skippedPut:[{name,count,reason}], empty, "
       + "burning, fuelSeconds, input, fuel}",
+  },
+  enchant: {
+    op: EnchantOp, timeout: 20,
+    args: { x: 'number?', y: 'number?', z: 'number?', position: 'object?',
+            item: 'string?', choice: 'number?' },
+    brief: '用附魔台给物品附魔，消耗青金石与经验等级；不传 choice 挑等级最高的一档',
+    returns: "{item, choice, level, enchantments:[{level,enchant}], position}",
+  },
+  trades: {
+    op: TradesOp, timeout: 12,
+    args: { x: 'number?', y: 'number?', z: 'number?', position: 'object?',
+            maxDistance: 'number?' },
+    brief: '看最近村民的交易项与实际价格',
+    returns: "{position, profession, level, trades:[{index, give:[{name,count}], "
+      + "get:{name,count}, uses, max, disabled}]}",
+  },
+  trade: {
+    op: TradeOp, timeout: 20,
+    args: { index: 'number?', want: 'string?', count: 'number?', x: 'number?', y: 'number?',
+            z: 'number?', position: 'object?', maxDistance: 'number?' },
+    brief: '和村民成交：给 index 序号或 want 想要的东西，count 默认 1',
+    returns: "{index, count, gave:[{name,count}], got:{name,count}, uses_left, "
+      + "profession, level, position}",
   },
   sleep: {
     op: SleepOp, timeout: 120, args: {},
