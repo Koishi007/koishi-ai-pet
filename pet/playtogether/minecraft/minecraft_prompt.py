@@ -40,12 +40,13 @@ def turn_steps(dialog: bool = False) -> str:
 
 # op 按用途分组，单行只留名字与参数；每条 op 的说明与返回结构在 guidance 各主题里
 _OP_GROUPS = (
-    ("查询", ("state", "players", "find_block", "recipe", "scoreboard", "read_sign")),
+    ("查询", ("state", "players", "find_blocks", "recipe", "scoreboard", "read_sign")),
     ("移动", ("goto", "goto_block", "explore", "follow", "stop_follow")),
     ("采集", ("dig", "collect", "dig_area", "pickup", "harvest", "fish", "take_liquid")),
     ("建造", ("place", "fill", "place_many", "pillar")),
     ("农业", ("till", "plant", "sow", "bonemeal", "breed")),
-    ("物品", ("equip", "toss", "container", "craft", "smelt", "enchant", "eat", "sleep")),
+    ("物品", ("equip", "toss", "container", "craft", "smelt", "enchant", "anvil", "smith",
+              "eat", "sleep")),
     ("交互", ("attack", "use", "trades", "trade", "look", "look_at", "chat", "command",
               "give_to_player")),
     ("姿态", ("sneak", "jump", "wait")),

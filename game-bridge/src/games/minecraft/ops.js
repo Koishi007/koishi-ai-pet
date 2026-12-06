@@ -11,14 +11,14 @@ const { requireBot, LOW_OXYGEN, loneValue, explainError } = require('./util');
 const { compile } = require('./wait');
 const {
   StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp,
-  FindBlockOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp,
+  FindBlocksOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp,
   GotoOp, GotoBlockOp, ExploreOp, FollowOp, StopFollowOp, MountOp, DismountOp,
   DigOp, PlaceOp, CollectOp, FillOp, DigAreaOp, PlaceManyOp, PillarOp, PickupOp, EquipOp,
   TossOp, ContainerOp, UseOp,
   CraftOp, SmeltOp, RecipeOp, EnchantOp,
   TillOp, PlantOp, SowOp, HarvestOp, BonemealOp, BreedOp,
   SleepOp, FishOp, EatOp, AttackOp, GiveToPlayerOp, SneakOp, JumpOp, WaitOp,
-  ScriptOp, VoxelSnapshotOp, TakeLiquidOp, TradesOp, TradeOp,
+  ScriptOp, VoxelSnapshotOp, TakeLiquidOp, TradesOp, TradeOp, AnvilOp, SmithOp,
 } = require('./ops/index');
 
 const OPS = {
@@ -97,13 +97,13 @@ const OPS = {
     op: AttackOp, timeout: 20,
     args: { name: 'string' },
     brief: '打 16 格内的目标，追近后持续攻击到目标倒下或到时限',
-    returns: "{target, hits, switched, position}",
+    returns: "{target, hits, switched, retreated, weapon, position}",
   },
-  find_block: {
-    op: FindBlockOp, timeout: 8,
-    args: { block: 'stringOrArray', maxDistance: 'number?' },
-    brief: '找最近的目标方块',
-    returns: "{found, item, position, skipped}",
+  find_blocks: {
+    op: FindBlocksOp, timeout: 8,
+    args: { block: 'stringOrArray', count: 'number?', maxDistance: 'number?' },
+    brief: '找最近的若干处目标方块，按距离升序',
+    returns: "{found, item, position, count, positions:[{name,position,distance}], skipped}",
   },
   voxel_snapshot: {
     op: VoxelSnapshotOp, timeout: 10,
@@ -162,7 +162,7 @@ const OPS = {
     op: CollectOp, timeout: 30,
     args: { block: 'string', count: 'number?', maxDistance: 'number?', timeoutMs: 'number?' },
     brief: '找、走过去、挖、捡，成批采一种方块',
-    returns: "{item, count, requested, timedOut}",
+    returns: "{item, count, requested, picked, left, timedOut}",
   },
   goto_block: {
     op: GotoBlockOp, timeout: 30,
@@ -194,7 +194,7 @@ const OPS = {
     args: { x: 'number', y: 'number', z: 'number', take: 'stringOrArray?',
             put: 'stringOrArray?', position: 'object?' },
     brief: '开箱子取放东西；开熔炉能看燃烧状态',
-    returns: "{position, window, items:[{name,count}], taken, stored, missingTake, missingPut, "
+    returns: "{position, window, items:[{name,count}], taken, stored, full, missingTake, missingPut, "
       + "skippedTake:[{name,count,reason}], skippedPut:[{name,count,reason}], empty, "
       + "burning, fuelSeconds, input, fuel}",
   },
@@ -204,6 +204,20 @@ const OPS = {
             item: 'string?', choice: 'number?' },
     brief: '用附魔台给物品附魔，消耗青金石与经验等级；不传 choice 挑等级最高的一档',
     returns: "{item, choice, level, enchantments:[{level,enchant}], position}",
+  },
+  anvil: {
+    op: AnvilOp, timeout: 20,
+    args: { item: 'string', with: 'string?', name: 'string?', x: 'number?', y: 'number?',
+            z: 'number?', position: 'object?' },
+    brief: '用铁砧修耐久、合并同名装备或改名，消耗经验等级',
+    returns: "{item, with, name, cost, levelLeft, position}",
+  },
+  smith: {
+    op: SmithOp, timeout: 20,
+    args: { item: 'string', material: 'string?', template: 'string?', x: 'number?',
+            y: 'number?', z: 'number?', position: 'object?' },
+    brief: '在锻造台上升级装备，默认钻石装备换下界合金，要模板与锭',
+    returns: "{item, from, material, position}",
   },
   trades: {
     op: TradesOp, timeout: 12,
@@ -302,7 +316,7 @@ const OPS = {
     op: HarvestOp, timeout: 30,
     args: { crop: 'string?', maxDistance: 'number?' },
     brief: '收成熟作物，掉落物一起捡',
-    returns: "{item, count}",
+    returns: "{item, count, picked, left}",
   },
   bonemeal: {
     op: BonemealOp, timeout: 15,
@@ -321,7 +335,7 @@ const OPS = {
     args: { x1: 'number', y1: 'number', z1: 'number', x2: 'number', y2: 'number',
             z2: 'number', block: 'string', hollow: 'boolean?', rel: 'boolean?' },
     brief: '填一片长方体，最多 32 格',
-    returns: "{item, count, placed, skipped}",
+    returns: "{item, count, placed, skipped, failed:[{x,y,z,reason}]}",
   },
   dig_area: {
     op: DigAreaOp, timeout: 40,

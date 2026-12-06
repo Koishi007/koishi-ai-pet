@@ -102,6 +102,12 @@ async function placeAt(bot, item, dest) {
     throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 压在自己身上，先让开再放`);
   }
   await bot.equip(item, 'hand');
+  // 拿着别的方块的技能：equip 会静默失败，placeBlock 只会回一句 must be holding an item
+  const held = bot.heldItem;
+  if (!held || held.name !== item.name) {
+    throw new Error(`拿不上 ${item.name}：手上现在是 ${held ? held.name : '空手'}，`
+      + '先 equip 到主手或腾出快捷栏');
+  }
   let lastError = null;
   let anchors = 0;
   for (const [dx, dy, dz] of _NEIGHBOURS) {
@@ -119,6 +125,33 @@ async function placeAt(bot, item, dest) {
     throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 四周没有可放置的参照块，先填旁边`);
   }
   throw lastError;
+}
+
+/** 把方块拿到主手：先 equip，没生效就按槽位重选一次快捷栏；都失败返回错误。 */
+async function ensureInHand(bot, name) {
+  const item = itemByName(bot, name);
+  if (!item) return { ok: false, code: 'item_missing', reason: `背包里没有 ${name}` };
+  try {
+    await bot.equip(item, 'hand');
+  } catch (error) {
+    return { ok: false, code: 'equip_failed',
+      reason: `拿不上 ${name}：${error && error.message ? error.message : '装备失败'}` };
+  }
+  if (bot.heldItem && bot.heldItem.name === name) return { ok: true, item };
+  // 选中格与服务端不同步时 equip 会早退，按物品槽位直接切一次快捷栏
+  const slot = Number(item.slot);
+  if (Number.isInteger(slot) && slot >= 36 && slot <= 44
+      && typeof bot.setQuickBarSlot === 'function') {
+    try { bot.setQuickBarSlot(slot - 36); } catch (error) { /* 已断开 */ }
+    if (bot.heldItem && bot.heldItem.name === name) return { ok: true, item };
+  }
+  return { ok: false, code: 'equip_failed',
+    reason: `拿不上 ${name}：手上现在是 ${bot.heldItem ? bot.heldItem.name : '空手'}` };
+}
+
+/** 放置类 op 的前置：背包里要有这种方块，并先装到主手；装不上就当场返回，不必一格一格白试。 */
+async function holdBlockForPlace(bot, name) {
+  return ensureInHand(bot, name);
 }
 
 /** 背包里最合适的建筑方块。 */
@@ -250,13 +283,27 @@ function collectWithin(bot, targets, timeoutMs) {
   });
 }
 
-/** 收尾捡一次附近的掉落物，names 限定种类，捡不到不算失败。 */
+/** 带超时的等待；超时后原 promise 的结果丢弃，不留下未处理的 rejection。 */
+function withDeadline(promise, timeoutMs, text) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(text)), Math.max(1, timeoutMs));
+    if (timer.unref) timer.unref();
+    promise.then((value) => {
+      clearTimeout(timer);
+      resolve(value);
+    }, (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+
+/** 收尾捡一次附近的掉落物，names 限定种类；返回捡到的件数与仍在地上的件数。 */
 async function pickupDrops(bot, radius, timeoutMs, names) {
-  if (!bot.collectBlock) return;
+  if (!bot.collectBlock) return { picked: 0, left: 0, error: '采集插件未加载' };
   const wanted = names && names.length ? new Set(names) : null;
-  // 刚挖掉的方块要等服务器把掉落物实体同步过来
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const drops = [];
+  const nearby = () => {
+    const out = [];
     for (const entity of Object.values(bot.entities || {})) {
       if (!entity || !entity.position || entity === bot.entity) continue;
       if (typeof entity.getDroppedItem !== 'function') continue;
@@ -264,16 +311,24 @@ async function pickupDrops(bot, radius, timeoutMs, names) {
       if (!dropped) continue;
       if (wanted && !wanted.has(dropped.name)) continue;
       if (bot.entity.position.distanceTo(entity.position) > radius) continue;
-      drops.push(entity);
+      out.push(entity);
     }
+    return out;
+  };
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    // 刚挖掉的方块要等服务器把掉落物实体同步过来
+    const drops = nearby();
     if (drops.length) {
       try {
         await collectWithin(bot, drops, timeoutMs);
-      } catch (error) { /* 捡不到留着 */ }
-      return;
+      } catch (error) { /* 捡不到留在原地，按重数的结果报数 */ }
+      // 插件带 ignoreNoPath，resolve 不代表走到了，只能按剩几个判成败
+      const left = nearby().length;
+      return { picked: Math.max(0, drops.length - left), left, error: '' };
     }
     if (attempt < 3) await pause(250);
   }
+  return { picked: 0, left: 0, error: '' };
 }
 
 /** 发一次下马交互并等 dismount 事件；返回是否已经离开载具。 */
@@ -425,7 +480,8 @@ function goalsFor(bot, x, y, z, range) {
 module.exports = {
   waitReplies, placeAt, blocksSelf, hasSupport, cropAge, bestBlock, waitForClear,
   waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear, goalsFor,
-  standableAt, collectWithin, pickupDrops, pickupFailure, dismountVehicle,
+  standableAt, collectWithin, pickupDrops, pickupFailure, dismountVehicle, withDeadline,
+  holdBlockForPlace, ensureInHand,
   relativeTo,
   MATURE_AGE, CROP_NAMES, CROP_DROPS, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE, MAX_DIG_AREA, MAX_PLACE_MANY,
   GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,

@@ -13,6 +13,6 @@
 | 递给玩家 | `give_to_player({name:'Steve', item:'bread', count:4})` | 走到 32 格内玩家脚边丢出 |
 | 存取箱子 | `container` | 见 `store` |
 
-穿戴结果以 `state.armor` 为准，胸甲键名为 `torso`；槽位被占或失败时 `equip` 返回 `equip_failed`。
-
-背包满时新物品挖不进也捡不起，见 `store`。`toss` 丢在脚下，站位太窄会重新捡回并报 `recollected`，走开两格再丢。
+穿戴结果以 `state.armor` 为准；槽位被占或失败时 `equip` 返回 `equip_failed`。
+`toss` 按当前朝向的水平方向丢出；撞墙弹回或紧接着调 `pickup` 都会把东西捡回来，回执报 `recollected`。
+存储管理见 `store`。

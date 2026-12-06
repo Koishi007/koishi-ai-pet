@@ -49,7 +49,7 @@ class GotoBlockOp extends Op {
     const bot = this.ctx.bot;
     const missed = notFoundResult(this.args);
     if (missed) return missed;
-    // 允许直接把 find_block 的结果传进来，省一次查找
+    // 允许直接把 find_blocks 的结果传进来，省一次查找
     if (this.args.position) {
       const target = pointOf(this.args);
       await walkTo(this.ctx, `goto_block (${target.x}, ${target.y}, ${target.z})`,

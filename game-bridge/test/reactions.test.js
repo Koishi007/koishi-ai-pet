@@ -133,7 +133,7 @@ test('主人身边没有敌对生物：不动', async () => {
   assert.equal(ctx.cancelled.length, 0);
 });
 
-test('只逃不打的怪：不动', async () => {
+test('苦力怕贴到主人身边也照样赶过去', async () => {
   const bot = makeBot();
   bot.players.KoiLull = { entity: { username: 'KoiLull', position: new Vec3(6, 64, 0) } };
   addEntity(bot, 7, 'creeper', new Vec3(8, 64, 0));
@@ -146,7 +146,9 @@ test('只逃不打的怪：不动', async () => {
   } finally {
     reactions.stop();
   }
-  assert.equal(ctx.cancelled.length, 0);
+  assert.ok(bot.pathfinder.goal, '应下发寻路目标');
+  const reaction = ctx.events.find((item) => item.payload.key === 'reaction:defend');
+  assert.ok(reaction, '应推 reaction 事件');
 });
 
 test('空手时不去送死：不动', async () => {

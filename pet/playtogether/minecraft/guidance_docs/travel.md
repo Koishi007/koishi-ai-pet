@@ -3,7 +3,7 @@
 | 目标 | op | 说明 |
 |---|---|---|
 | 已知坐标 | `goto({x, y, z})` | `range` 默认 1 格 |
-| 最近某种方块 | `goto_block({block:'crafting_table'})` | 默认搜 48 格，也可直接传 `find_block` 结果 |
+| 最近某种方块 | `goto_block({block:'crafting_table'})` | 默认搜 48 格，也可直接传 `find_blocks` 结果里的 `position` |
 | 不确定方向 | `explore({distance:64})` | `distance` 最大 128 格，`direction` 角度 0 度朝东 |
 | 跟着玩家 | `follow({name:'Steve'})` | `stop_follow` 结束跟随 |
 
@@ -20,5 +20,7 @@
 水面和岩浆面这类站不住的坐标只按水平距离寻路，垂直高度不用重合。取水时把水面坐标直接传给 `goto`，到岸边后由 `take_liquid` 操作。
 
 `follow` 会阻塞直到目标离开视野、跟丢或被取消。需要边跟边干活或改做别的事时，调用 `stop_follow` 结束。
+
+寻路过程中会自动打开木质门、栅栏门、活板门，铁质的无法打开。
 
 乘船、矿车或坐骑赶路的限制见 `ride`，挖通挡路方块的取法见 `mine`。

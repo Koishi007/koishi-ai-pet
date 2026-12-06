@@ -1,14 +1,12 @@
 'use strict';
 
-/** 合成类 op：合成、熔炼与配方查询。 */
+/** 工作方块类 op：合成、熔炼、附魔、铁砧与锻造台。 */
 
-const {
-  requireBot, itemByName, findNearestBlock, waitForGoal, nameOf, vecOf,
-  pointOf, notFoundResult,
-} = require('../util');
+const { requireBot, itemByName, findNearestBlock, waitForGoal, nameOf, vecOf, pointOf,
+  notFoundResult } = require('../util');
 const perception = require('../perception');
 const recipes = require('../recipes');
-const { placeCraftingTable, goalsNear } = require('../primitives');
+const { placeCraftingTable, goalsNear, withDeadline, pause } = require('../primitives');
 const { walkNear } = require('../navigation');
 const { Op } = require('../../../runtime/op');
 
@@ -33,6 +31,46 @@ const FUEL_ORDER = ['coal', 'charcoal', 'coal_block', 'blaze_rod', 'dried_kelp_b
 
 // 木板、原木、木头都能当燃料
 const WOOD_FUEL = /(_planks|_log|_wood)$/;
+
+// 开界面要走到这么近，找不到就走过去，走不到才报
+const WORK_SCAN = 32;
+const WORK_REACH = 4.5;
+const WORK_APPROACH_RANGE = 3;
+const APPROACH_MS = 10000;
+
+// 铁砧有三级损耗状态，三个都认
+const ANVIL_NAMES = ['anvil', 'chipped_anvil', 'damaged_anvil'];
+
+/** 给了坐标就验收那格，否则找 32 格内最近的一个。 */
+function findWorkstation(op, bot, names, label, hint) {
+  if (op.args.position !== undefined || op.args.x !== undefined) {
+    const dest = pointOf(op.args);
+    const block = bot.blockAt(dest);
+    if (!block) throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 不在已加载的区块里`);
+    if (!names.includes(block.name)) {
+      throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 是 ${block.name}，不是${label}`);
+    }
+    return block;
+  }
+  const found = bot.findBlocks({
+    matching: (block) => block && names.includes(block.name),
+    maxDistance: WORK_SCAN,
+    count: 1,
+  }) || [];
+  if (!found.length) throw new Error(`${WORK_SCAN} 格内没有${label}，先${hint}`);
+  return bot.blockAt(found[0]);
+}
+
+/** 走到能开界面的距离；走不到时报坐标与寻路给的原因。 */
+async function approachBlock(op, bot, block, label) {
+  if (bot.entity.position.distanceTo(block.position) <= WORK_REACH) return;
+  const stopped = await walkNear(op.ctx, block.position, WORK_APPROACH_RANGE,
+    op.within(APPROACH_MS));
+  if (bot.entity.position.distanceTo(block.position) <= WORK_REACH) return;
+  const spot = `${block.position.x}, ${block.position.y}, ${block.position.z}`;
+  const why = stopped && stopped.message ? stopped.message : '停在附近但还差一点';
+  throw new Error(`(${spot}) 的${label}够不着：${why}`);
+}
 
 /** 缺料方案里已备齐的比例，用来把最接近的配方排在前面。 */
 function missingRatio(rows) {
@@ -64,14 +102,16 @@ class CraftOp extends Op {
     });
     const usable = candidates.filter((item) => item.missing.length === 0);
     if (!usable.length) {
-      const plans = candidates
+      const ranked = candidates
         .map((item) => ({ missing: item.missing, ratio: missingRatio(item.missing) }))
-        .sort((left, right) => right.ratio - left.ratio)
-        .slice(0, 2)
+        .sort((left, right) => right.ratio - left.ratio);
+      const plans = ranked.slice(0, 3)
         .map((item) => item.missing
           .map((row) => `${row.name}×${row.need}（有 ${row.have}）`).join('、'))
         .filter(Boolean);
-      throw new Error(`合成 ${name} 缺少材料：${plans.join(' 或 ')}`);
+      const more = ranked.length > plans.length
+        ? `，另有 ${ranked.length - plans.length} 种配方` : '';
+      throw new Error(`合成 ${name} 缺少材料：${plans.join(' 或 ')}${more}`);
     }
     let done = 0;
     let lastError = null;
@@ -298,28 +338,6 @@ function fuelSecondsOf(name) {
   return 0;
 }
 
-class RecipeOp extends Op {
-  async execute() {
-  
-    const missing = requireBot(this.ctx);
-    if (missing) return missing;
-    const wanted = nameOf(this.args);
-    const count = Math.max(1, Number(this.args.count || 1));
-    const tree = recipes.buildRecipeTree(this.ctx.bot, wanted, count, 4);
-    if (!tree) {
-      return { ok: false, code: 'no_recipe', reason: `没有 ${wanted} 的配方，或它能直接采集` };
-    }
-    return { ok: true, data: {
-      headline: `做 ${count} 个 ${wanted}：${recipes.describeTree(tree)}`,
-      tree,
-    } };
-  }
-}
-
-// 附魔台的搜索半径与走近判据
-const ENCHANT_SCAN = 32;
-const ENCHANT_APPROACH_MS = 10000;
-
 // 开界面后等三个选项同步出来的上限
 const ENCHANT_READY_MS = 4000;
 
@@ -385,8 +403,9 @@ class EnchantOp extends Op {
     const bot = this.ctx.bot;
     const missed = notFoundResult(this.args);
     if (missed) return missed;
-    const table = this.findTable(bot);
-    await this.approach(bot, table);
+    const table = findWorkstation(this, bot, ['enchanting_table'], '附魔台',
+      "craft({item:'enchanting_table'}) 放下");
+    await approachBlock(this, bot, table, '附魔台');
     const wanted = nameOf(this.args, ['item']);
     const target = wanted ? itemByName(bot, wanted) : bot.heldItem;
     if (!target) {
@@ -395,34 +414,6 @@ class EnchantOp extends Op {
     const lapis = itemByName(bot, 'lapis_lazuli');
     if (!lapis) throw new Error('背包里没有 lapis_lazuli，附魔要消耗青金石');
     return this.runAtTable(bot, table, target, lapis);
-  }
-
-  /** 给了坐标就查那格，否则找 32 格内最近的附魔台。 */
-  findTable(bot) {
-    if (this.args.position !== undefined || this.args.x !== undefined) {
-      const dest = pointOf(this.args);
-      const block = bot.blockAt(dest);
-      if (!block) throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 不在已加载的区块里`);
-      if (block.name !== 'enchanting_table') {
-        throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 是 ${block.name}，不是附魔台`);
-      }
-      return block;
-    }
-    const found = findNearestBlock(bot, 'enchanting_table', ENCHANT_SCAN);
-    if (!found) {
-      throw new Error(`${ENCHANT_SCAN} 格内没有附魔台，先 craft({item:'enchanting_table'}) 放下`);
-    }
-    return found;
-  }
-
-  /** 走到附魔台 4.5 格内；走不到才报，带垂直诊断。 */
-  async approach(bot, table) {
-    if (bot.entity.position.distanceTo(table.position) <= 4.5) return;
-    const stopped = await walkNear(this.ctx, table.position, 3, this.within(ENCHANT_APPROACH_MS));
-    if (bot.entity.position.distanceTo(table.position) <= 4.5) return;
-    const spot = `${table.position.x}, ${table.position.y}, ${table.position.z}`;
-    const why = stopped && stopped.message ? stopped.message : '停在附近但还差一点';
-    throw new Error(`(${spot}) 的附魔台够不着：${why}`);
   }
 
   async runAtTable(bot, table, target, lapis) {
@@ -460,4 +451,182 @@ class EnchantOp extends Op {
   }
 }
 
-module.exports = { CraftOp, SmeltOp, RecipeOp, EnchantOp };
+// 开界面后等产出同步的上限
+const OPEN_MS = 3000;
+const OUTPUT_WAIT_MS = 2500;
+const OUTPUT_POLL_MS = 100;
+
+/** 背包里有没有这件东西，没有时给一句带名字的说法。 */
+function needItem(bot, name, what) {
+  const item = itemByName(bot, name);
+  if (!item) throw new Error(`背包里没有 ${name}${what ? `，${what}` : ''}`);
+  return item;
+}
+
+class AnvilOp extends Op {
+  async execute() {
+    const bot = this.ctx.bot;
+    const wanted = String(this.args.item || '').trim();
+    if (!wanted) throw new Error('anvil 缺少 item：要修、要合并或要改名的那件');
+    const block = findWorkstation(this, bot, ANVIL_NAMES, '铁砧',
+      "craft({item:'anvil'}) 放下");
+    await approachBlock(this, bot, block, '铁砧');
+    const main = needItem(bot, wanted);
+    const second = this.secondItem(bot, main);
+    const name = String(this.args.name || '').trim();
+    if (!second && !name) {
+      throw new Error(`${wanted} 没有可用的修补材料，也没有给 name；`
+        + `先备 ${this.materialName(bot, main) || '对应材料'}，或用 name 改名`);
+    }
+    const creative = Boolean(bot.game && bot.game.gameMode === 'creative');
+    const cost = this.xpCost(bot, main, second, name, creative);
+    const level = (bot.experience && bot.experience.level) || 0;
+    if (!creative && cost > level) {
+      throw new Error(`经验不够：这一步要 ${cost} 级，现在 ${level} 级`);
+    }
+    let window = null;
+    try {
+      window = await withDeadline(bot.openAnvil(block), Math.min(OPEN_MS, this.remainingMs()),
+        '打开铁砧界面超时');
+      if (second) await window.combine(main, second, name);
+      else await window.rename(main, name);
+      if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
+      return { ok: true, data: {
+        headline: second
+          ? `修好 ${wanted}，花 ${cost} 级经验`
+          : `把 ${wanted} 改名为 ${name}，花 ${cost} 级经验`,
+        item: wanted,
+        with: second ? second.name : '',
+        name,
+        cost,
+        levelLeft: (bot.experience && bot.experience.level) || 0,
+        position: vecOf(block),
+      } };
+    } catch (error) {
+      throw new Error(this.explain(bot, error, wanted));
+    } finally {
+      if (window) {
+        try { window.close(); } catch (error) { /* 已经关了 */ }
+      }
+    }
+  }
+
+  /** 给了坐标就查那格，否则找 32 格内最近的铁砧。 */
+  /** 第二件：显式给了 with 就用它，否则取这件装备的材料。 */
+  secondItem(bot, main) {
+    const asked = String(this.args.with || '').trim();
+    if (asked) return needItem(bot, asked);
+    const material = this.materialName(bot, main);
+    return material ? itemByName(bot, material) : null;
+  }
+
+  /** 数据表里的修补材料名，认不出返回空串。 */
+  materialName(bot, item) {
+    const def = bot.registry && bot.registry.itemsByName
+      && bot.registry.itemsByName[item.name];
+    const list = def && def.repairWith;
+    return Array.isArray(list) && list.length ? list[0] : '';
+  }
+
+  /** 这一步要几级经验；算不出时返回 0，交给插件自己判。 */
+  xpCost(bot, main, second, name, creative) {
+    try {
+      const Item = require('prismarine-item')(bot.registry);
+      const { xpCost } = Item.anvil(main, second || null, creative, name || '');
+      return Number(xpCost) || 0;
+    } catch (error) {
+      return 0;
+    }
+  }
+
+  /** 插件抛的是英文断言，换成能照着改的说法。 */
+  explain(bot, error, wanted) {
+    const text = String((error && error.message) || '');
+    if (/anvil-able/i.test(text)) {
+      return `${wanted} 和第二件合不了：同名装备才能合耐久与附魔，材料修补要对得上装备`;
+    }
+    if (/enough xp/i.test(text)) return '经验不够，先攒等级再来';
+    if (/Name is too long/i.test(text)) return '名字最多 35 个字符';
+    return text || '铁砧没做成';
+  }
+}
+
+class SmithOp extends Op {
+  async execute() {
+    const bot = this.ctx.bot;
+    const wanted = String(this.args.item || '').trim();
+    if (!wanted) throw new Error('smith 缺少 item：要升级的装备');
+    const block = findWorkstation(this, bot, ['smithing_table'], '锻造台',
+      "craft({item:'smithing_table'}) 放下");
+    await approachBlock(this, bot, block, '锻造台');
+    const base = needItem(bot, wanted);
+    const material = needItem(bot, String(this.args.material || 'netherite_ingot'),
+      '升级要一块下界合金锭');
+    let window = null;
+    try {
+      window = await withDeadline(bot.openBlock(block), Math.min(OPEN_MS, this.remainingMs()),
+        '打开锻造台界面超时');
+      const slots = smithSlots(window);
+      if (slots.template !== null) {
+        const template = needItem(bot, String(this.args.template
+          || 'netherite_upgrade_smithing_template'), '1.20 起升级要这块模板');
+        await putInto(bot, window, template, slots.template);
+      }
+      await putInto(bot, window, base, slots.base);
+      await putInto(bot, window, material, slots.addition);
+      const output = await waitForOutput(window, slots.output, this.within(OUTPUT_WAIT_MS));
+      if (!output) {
+        throw new Error('锻造台没有产出：确认装备能升级、模板与锭都对，且槽位没放错');
+      }
+      await bot.putAway(slots.output);
+      if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
+      return { ok: true, data: {
+        headline: `升级完成：${output.name}×${output.count}`,
+        item: output.name,
+        from: wanted,
+        material: material.name,
+        position: vecOf(block),
+      } };
+    } finally {
+      if (window) {
+        try { window.close(); } catch (error) { /* 已经关了 */ }
+      }
+    }
+  }
+}
+
+/** 槽位：1.20 起四个槽，模板、装备、材料、产出；更早三个槽，装备、材料、产出。 */
+function smithSlots(window) {
+  const start = Number(window.inventoryStart);
+  if (start >= 4) return { template: 0, base: 1, addition: 2, output: 3 };
+  return { template: null, base: 0, addition: 1, output: 2 };
+}
+
+/** 把一件物品放进指定槽位，从背包区取。 */
+function putInto(bot, window, item, slot) {
+  return bot.transfer({
+    window,
+    itemType: item.type,
+    metadata: item.metadata,
+    count: 1,
+    nbt: item.nbt,
+    sourceStart: window.inventoryStart,
+    sourceEnd: window.inventoryEnd,
+    destStart: slot,
+    destEnd: slot + 1,
+  });
+}
+
+/** 等产出槽出现东西；服务器算完才下发。 */
+async function waitForOutput(window, slot, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const item = (window.slots || [])[slot];
+    if (item) return item;
+    await pause(OUTPUT_POLL_MS);
+  }
+  const last = (window.slots || [])[slot];
+  return last || null;
+}
+
+module.exports = { CraftOp, SmeltOp, EnchantOp, AnvilOp, SmithOp };

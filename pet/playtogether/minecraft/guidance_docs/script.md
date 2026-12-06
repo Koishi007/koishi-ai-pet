@@ -42,17 +42,15 @@
 ## 示例：砍树与逐块挖取
 
 ```js
-const s = await bot.state({});
-const target = await bot.find_block({ block: 'oak_log', maxDistance: 32 });
-if (!target.found) return '附近没有树';
-await bot.goto(target);
-for (let i = 0; i < 3; i += 1) {
-  const near = await bot.find_block({ block: 'oak_log', maxDistance: 8 });
-  if (!near.found) break;
-  await bot.goto(near.position);
-  try { await bot.dig(near.position); } catch (e) { log('这块挖不动：' + e.message); }
+const found = await bot.find_blocks({ block: 'oak_log', count: 3, maxDistance: 32 });
+if (!found.found) return '附近没有树';
+let cut = 0;
+for (const spot of found.positions) {
+  await bot.goto(spot.position);
+  try { await bot.dig(spot.position); cut += 1; }
+  catch (e) { log(`${spot.position.x}, ${spot.position.z} 挖不动：${e.message}`); }
 }
-return '砍完了';
+return `砍了 ${cut} 棵`;
 ```
 
 ## 示例：配方、采集与合成

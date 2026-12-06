@@ -23,9 +23,9 @@
 | 平坦 | 当前状态「周边」行的 `可通行 N/M` | 可通行数占多数 |
 | 净空 | `view` 看立体轮廓 | 头顶 2 格空，不顶头 |
 | 无险 | 当前状态「风险」行 | 没有岩浆、火焰与伤害方块 |
-| 靠山 | `find_block({block:'stone'})` | 16 格内能找到石头，省料 |
-| 近水 | `find_block({block:'water'})` | 能找到水源，方便引水防火 |
-| 有树 | `find_block({block:['oak_log','spruce_log','birch_log']})` | 能找到树，方便砍木补墙 |
+| 靠山 | `find_blocks({block:'stone'})` | 16 格内能找到石头，省料 |
+| 近水 | `find_blocks({block:'water'})` | 能找到水源，方便引水防火 |
+| 有树 | `find_blocks({block:['oak_log','spruce_log','birch_log']})` | 能找到树，方便砍木补墙 |
 | 远离怪 | 当前状态「附近实体」行，带威胁标注 | 8 格内没有敌对生物 |
 
 「周边」行只覆盖周围 2 格。远处的候选点先 `goto` 过去，下一轮的当前状态就是那里的读数。
@@ -37,7 +37,7 @@
 | 山脚 | 邻近 `stone` 且净空够 | `dig_area` 往山体挖进 3 格，门口留 1×2 |
 | 平地 | 表面是 `grass_block` 或 `dirt` 且开阔 | `fill` 配 `hollow: true` 砌 3×3×3 外壳 |
 | 树上 | 树干粗且离地 4 格以上 | `place_many` 铺平台并加围栏 |
-| 水边 | 岸上有平地，`find_block({block:'water'})` 能找到水源 | 退后 2 格建，不贴水面 |
+| 水边 | 岸上有平地，`find_blocks({block:'water'})` 能找到水源 | 退后 2 格建，不贴水面 |
 
 ## 门口朝向与避坑
 

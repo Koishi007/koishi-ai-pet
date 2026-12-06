@@ -7,10 +7,10 @@ module.exports = {
   ...require('./movement'),
   ...require('./blocks'),
   ...require('./fluids'),
-  ...require('./crafting'),
   ...require('./farming'),
   ...require('./life'),
   ...require('./scripting'),
   ...require('./villagers'),
+  ...require('./workstations'),
   ...require('./voxel'),
 };

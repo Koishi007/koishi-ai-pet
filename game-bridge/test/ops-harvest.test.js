@@ -44,6 +44,21 @@ test('harvest 收完顺手捡起掉落的作物', async () => {
   assert.equal(result.data.count, 1);
   assert.equal(collected.length, 1);
   assert.deepEqual(collected[0], [drop]);
+  // 插件 resolve 不代表真走到了，掉落物还在地上就如实报数
+  assert.equal(result.data.picked, 0);
+  assert.equal(result.data.left, 1);
+});
+
+test('harvest 掉落物消失后才算捡到', async () => {
+  const drop = {
+    position: new Vec3(1, 64, 0),
+    getDroppedItem: () => ({ name: 'wheat', count: 1 }),
+  };
+  const { bot } = harvestBot(drop);
+  bot.collectBlock.collect = async () => { delete bot.entities[9]; };
+  const result = await call({ bot, state: {}, emit: () => {} }, 'harvest', { crop: 'wheat' });
+  assert.equal(result.data.picked, 1);
+  assert.equal(result.data.left, 0);
 });
 
 test('harvest 不捡别的作物掉落物', async () => {

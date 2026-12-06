@@ -49,7 +49,7 @@ return `开垦 ${done}/8 格`;
 |---|---|---|
 | 播种 | `plant({item:'wheat_seeds'})` | 4 格内有空耕地；也可传 `position` 指定坐标 |
 | 催熟 | `bonemeal` | 8 格内未熟作物，默认 3 个骨粉，单次最多 16 |
-| 收割 | `harvest` | 16 格内成熟或差一级熟的作物，收完自动捡掉落物 |
+| 收割 | `harvest` | 16 格内成熟或差一级熟的作物，收完自动捡掉落物；捡不起来时回执写明还剩几件 |
 
 `plant` 一次一格，支持 `wheat_seeds`、`carrot`、`potato`、`beetroot_seeds`，传作物方块名会自动换算成种子。
 

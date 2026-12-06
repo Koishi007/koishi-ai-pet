@@ -25,6 +25,42 @@ const ATTACK_RANGE = 16;
 const ATTACK_REACH = 4;
 const ATTACK_COOLDOWN_MS = 600;
 
+// 打不动的生物：近战贴身只会送命，直接拒绝并给出方向
+const UNMELEEABLE = {
+  warden: 'warden 有 500 点生命与被感知就追的攻击性，近战打不动；先离开它的感知范围',
+};
+
+// 近战武器的类别优先级，同类里比材质；材质顺序按各自的伤害排
+const WEAPON_KINDS = ['sword', 'axe', 'pickaxe', 'hoe', 'shovel'];
+const MATERIAL_RANK = ['netherite', 'diamond', 'iron', 'stone', 'golden', 'wooden'];
+
+// 爆炸类：挥完要退开等冷却，点燃后停手再退远
+const EXPLOSIVE = new Set(['creeper']);
+const BLAST_BACK_MS = 500;
+const BLAST_FLEE_MS = 900;
+
+/** 元数据里的布尔项；当前版本没有这个键时按 false。 */
+function metadataFlag(bot, entity, key) {
+  const table = (bot.registry && bot.registry.entitiesByName) || {};
+  const keys = (table[entity.name] || {}).metadataKeys;
+  const index = Array.isArray(keys) ? keys.indexOf(key) : -1;
+  if (index < 0) return false;
+  return Boolean((entity.metadata || {})[index]);
+}
+
+/** 朝目标反方向退一段，用控制状态，不走寻路。 */
+async function backAway(bot, ms) {
+  try {
+    bot.setControlState('sprint', true);
+    bot.setControlState('back', true);
+  } catch (error) { /* 控制状态不可用 */ }
+  await pause(ms);
+  try {
+    bot.setControlState('back', false);
+    bot.setControlState('sprint', false);
+  } catch (error) { /* 已断开 */ }
+}
+
 // 找床的扫描半径
 const BED_SCAN = 32;
 
@@ -281,16 +317,42 @@ function inRange(bot, target, range) {
     && bot.entity.position.distanceTo(target.position) <= range);
 }
 
+/** 背包里最适合近战的那件：剑优先，同类里挑材质最高的，材质顺序按伤害排。 */
+function bestWeapon(bot) {
+  const items = (bot.inventory && bot.inventory.items()) || [];
+  let best = null;
+  for (const item of items) {
+    const name = String(item.name || '');
+    const kind = WEAPON_KINDS.findIndex((candidate) => name.endsWith(`_${candidate}`));
+    if (kind < 0) continue;
+    const material = MATERIAL_RANK.findIndex((candidate) => name.startsWith(`${candidate}_`));
+    const rank = [kind, material < 0 ? MATERIAL_RANK.length : material];
+    if (!best || rank[0] < best.rank[0]
+        || (rank[0] === best.rank[0] && rank[1] < best.rank[1])) {
+      best = { item, rank };
+    }
+  }
+  return best ? best.item : null;
+}
+
 class AttackOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
     const wanted = nameOf(this.args, ENTITY_KEYS);
+    const weapon = bestWeapon(bot);
+    let equipped = '';
+    if (weapon && (!bot.heldItem || bot.heldItem.name !== weapon.name)) {
+      await bot.equip(weapon, 'hand');
+      equipped = weapon.name;
+    }
     // 玩家实体的 name 恒为 'player'，先按 username 找人，再退回实体类型名
     let target = findPlayerEntity(bot, wanted)
       || Object.values(bot.entities).find(
         (entity) => entity !== bot.entity && entity.name === wanted);
     if (!target) throw new Error(`附近没有 ${wanted}`);
+    const blocked = UNMELEEABLE[target.name];
+    if (blocked) throw new Error(blocked);
     let switched = false;
     // 目标一开始就不在或超出索敌范围：先找近处的同类
     if (!inRange(bot, target, ATTACK_RANGE)) {
@@ -312,6 +374,7 @@ class AttackOp extends Op {
     let hits = 0;
     let fallen = false;
     let chased = false;
+    let retreated = false;
     while (true) {
       if (this.cancelled) throw new Error('已取消');
       if (this.remainingMs() <= 0) break;
@@ -324,6 +387,12 @@ class AttackOp extends Op {
         }
         target = next;
         switched = true;
+      }
+      // 苦力怕已经点燃，留下只会挨炸，停手退开
+      if (EXPLOSIVE.has(target.name) && metadataFlag(bot, target, 'is_ignited')) {
+        await backAway(bot, BLAST_FLEE_MS);
+        retreated = true;
+        break;
       }
       // 在索敌范围内但够不着：走到近战距离
       if (!inRange(bot, target, ATTACK_REACH)) {
@@ -351,17 +420,31 @@ class AttackOp extends Op {
         switched = true;
         continue;
       }
+      // 苦力怕挥完就退，别站在爆炸半径里等冷却
+      if (EXPLOSIVE.has(target.name)) await backAway(bot, BLAST_BACK_MS);
       await pause(ATTACK_COOLDOWN_MS);
+    }
+    if (retreated) {
+      return { ok: true, data: {
+        headline: `${hits ? `打了 ${hits} 下，` : ''}苦力怕点燃了，退开了`,
+        target: String(target.name || wanted),
+        hits,
+        switched,
+        retreated: true,
+        weapon: equipped,
+        position: vecOf(bot.entity),
+      } };
     }
     if (!hits && !fallen) {
       throw new Error(chased ? `追不上 ${wanted}` : `没能攻击 ${wanted}`);
     }
     return { ok: true, data: {
       headline: `${switched ? '换目标，' : ''}攻击 ${wanted} ${hits} 下`
-        + `${fallen ? '，目标倒下' : ''}`,
+        + `${fallen ? '，目标倒下' : ''}${equipped ? `，换上了 ${equipped}` : ''}`,
       target: String(target.name || wanted),
       hits,
       switched,
+      weapon: equipped,
       position: vecOf(bot.entity),
     } };
   }

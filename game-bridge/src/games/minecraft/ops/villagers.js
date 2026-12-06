@@ -4,6 +4,7 @@
 
 const { vecOf, pointOf, isVillager } = require('../util');
 const { walkNear } = require('../navigation');
+const { withDeadline } = require('../primitives');
 const perception = require('../perception');
 const { Op } = require('../../../runtime/op');
 
@@ -15,21 +16,6 @@ const VILLAGER_APPROACH_MS = 10000;
 const TRADE_READY_MS = 5000;
 // 给了坐标时认多近的村民是目标
 const VILLAGER_PICK = 4;
-
-/** 带超时的等待；超时后原 promise 的结果丢弃，不留下未处理的 rejection。 */
-function withDeadline(promise, timeoutMs, text) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(text)), Math.max(1, timeoutMs));
-    if (timer.unref) timer.unref();
-    promise.then((value) => {
-      clearTimeout(timer);
-      resolve(value);
-    }, (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-  });
-}
 
 /** 最近的村民；给了坐标就取那附近的。游商实体类型不同，openVillager 不接受。 */
 function findVillager(bot, args) {

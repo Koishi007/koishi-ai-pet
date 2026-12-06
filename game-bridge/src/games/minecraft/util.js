@@ -76,7 +76,7 @@ function nameOf(args, ...rest) {
   return '';
 }
 
-/** 传进来的是 find_block 的返回值且没找到时，给统一的失败结果；否则返回 null。 */
+/** 传进来的是 find_blocks 的返回值且没找到时，给统一的失败结果；否则返回 null。 */
 function notFoundResult(args, hint) {
   const source = args || {};
   if (source.found !== false) return null;

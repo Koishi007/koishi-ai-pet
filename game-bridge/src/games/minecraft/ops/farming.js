@@ -218,12 +218,15 @@ class HarvestOp extends Op {
     if (!mature.length) throw new Error(`${distance} 格内没有成熟的作物`);
     let done = 0;
     let expired = false;
+    let attempted = 0;
+    let lastError = null;
     const harvested = new Map();
     for (const target of mature) {
       if (this.cancelled) throw new Error('已取消');
       if (this.remainingMs() <= 0) { expired = true; break; }
       const live = bot.blockAt(target.position);
       if (!live || live.name !== target.name) continue;
+      attempted += 1;
       try {
         if (bot.entity.position.distanceTo(live.position) > 4) {
           bot.pathfinder.setGoal(goalsNear(live.position.x, live.position.y, live.position.z, 2));
@@ -232,19 +235,33 @@ class HarvestOp extends Op {
         await bot.dig(live, true);
         done += 1;
         harvested.set(live.name, (harvested.get(live.name) || 0) + 1);
-      } catch (error) { /* 单个作物够不着不算整次失败 */ }
+      } catch (error) {
+        lastError = error;
+      }
     }
-    if (!done && !expired) throw new Error(`找到 ${mature.length} 株成熟作物，一株也没收下来`);
+    if (!done && !expired) {
+      if (!attempted) throw new Error(`找到 ${mature.length} 株成熟作物，动手前都已经没了`);
+      const why = lastError && lastError.message ? `：${lastError.message}` : '';
+      throw new Error(`找到 ${attempted} 株成熟作物，一株也没收下来${why}`);
+    }
     // 自动捡起掉落物
     const drops = [...harvested.keys()].flatMap((name) => CROP_DROPS[name] || [name]);
-    await pickupDrops(bot, HARVEST_PICKUP_RADIUS, this.within(8000), drops);
+    const pickup = await pickupDrops(bot, HARVEST_PICKUP_RADIUS, this.within(8000), drops);
     if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
     const items = [...harvested.entries()].map(([name, count]) => ({ name, count }));
     const detail = items.map((one) => `${one.name}×${one.count}`).join('、');
+    const bagFull = typeof bot.inventory.emptySlotCount === 'function'
+      && bot.inventory.emptySlotCount() === 0;
+    const pickedNote = pickup.picked ? `，捡起 ${pickup.picked} 件掉落物` : '';
+    const leftNote = pickup.left
+      ? `，还有 ${pickup.left} 件没捡起${bagFull ? '：背包没有空位' : '：走过去也够不着'}`
+      : '';
     return { ok: true, data: {
       headline: `收了 ${done} 株作物${detail ? `：${detail}` : ''}`
-        + `${expired ? '（到时限）' : ''}，掉落物已捡起`,
+        + `${expired ? '（到时限）' : ''}${pickedNote}${leftNote}`,
       count: done,
+      picked: pickup.picked,
+      left: pickup.left,
       item: crop || (items[0] ? items[0].name : ''),
       items,
       timedOut: expired,

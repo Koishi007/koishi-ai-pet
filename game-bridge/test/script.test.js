@@ -24,11 +24,11 @@ test('脚本返回值进 headline', async () => {
 
 test('循环里能拿到 op 的 data 并带参数继续调', async () => {
   const { callOp, calls } = fakeCallOp({
-    find_block: () => ({ ok: true, data: { found: true, position: { x: 10, y: 64, z: 5 } } }),
+    find_blocks: () => ({ ok: true, data: { found: true, position: { x: 10, y: 64, z: 5 } } }),
     dig: () => ({ ok: true, data: { headline: '挖开' } }),
   });
   const code = `
-    const hit = await bot.find_block({ name: 'stone' });
+    const hit = await bot.find_blocks({ name: 'stone' });
     if (!hit.found) return '没找到';
     for (let i = 0; i < 3; i += 1) {
       await bot.dig({ x: hit.position.x, y: hit.position.y, z: hit.position.z });

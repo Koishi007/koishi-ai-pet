@@ -200,7 +200,7 @@ op 表共 51 条，能在脚本里调的有 47 条，写法是 `await bot.<op名
 
 | 入口 | 类型 | 用途 |
 |---|---|---|
-| `script` | 同步 | 一段 JS，内部可调 49 个 op，整段跑完才回执；上一段没结束再提交会被拒 |
+| `script` | 同步 | 一段 JS，内部可调 51 个 op，整段跑完才回执；上一段没结束再提交会被拒 |
 | `cancel` | 同步 | 取消当前动作，包括正在跑的脚本 |
 | `guidance` | 同步 | 按主题取一份操作指引，不带 topic 返回主题清单；正文来自 `guidance_docs/` 下的 markdown，不进系统提示 |
 | `memorize__write` | 同步 | 写一条长期记忆：`content` 必填，另有 `category`、`keywords`、`importance`、`level` |
@@ -220,12 +220,12 @@ op 表共 51 条，能在脚本里调的有 47 条，写法是 `await bot.<op名
 
 | 类别 | op |
 |---|---|
-| 查询 | `state`、`players`、`find_block`、`recipe`、`scoreboard`、`read_sign` |
+| 查询 | `state`、`players`、`find_blocks`、`recipe`、`scoreboard`、`read_sign` |
 | 移动 | `goto`、`goto_block`、`explore`（朝指定或随机方向走 16 到 128 格）、`follow`（挡在主人视线前方 2 格内会挪到身后）、`stop_follow` |
 | 采集 | `dig`、`collect`、`pickup`（捡地上的掉落物）、`harvest`、`fish` |
 | 农业 | `till`、`plant`、`sow`（找地、锄开、种下一次做完）、`bonemeal`（催熟，最多 16 个骨粉）、`breed` |
 | 建造 | `place`、`fill`（一次最多 32 格，`hollow` 只砌外壳，悬空格跳过并报数）、`dig_area`（清空一片，最多 32 格）、`place_many`（按坐标列表放，最多 24 格）、`pillar`（垫脚上升，最多 16 格）；`place`/`fill`/`dig_area`/`place_many` 都收 `rel: true` 的相对坐标 |
-| 物品 | `equip`、`toss`、`container`、`craft`、`smelt`、`enchant`、`eat`、`sleep` |
+| 物品 | `equip`、`toss`、`container`、`craft`、`smelt`、`enchant`、`anvil`（材料修补、合并同名装备、改名）、`smith`（锻造台升级下界合金）、`eat`、`sleep` |
 | 交互 | `attack`、`use`、`trades`（看村民交易项与实际价格）、`trade`（按序号或目标物品成交）、`look`、`look_at`（转头看人或坐标）、`chat`、`command`（需 OP 且面板打开） |
 | 递交 | `give_to_player`（走到 1.5 格内丢到对方脚边） |
 | 姿态 | `sneak`、`jump`（各最多 10 次，用打招呼与庆祝） |
@@ -281,6 +281,7 @@ Python 侧另有一条通道：用户发言让当前轮作废时，会话调 `ca
 | `craft` | 先查缺料再合成、熔炉、常见合成链 |
 | `enchant` | 附魔台与书架的 5×5 布置、材料清单、摆放脚本与附魔流程 |
 | `trade` | 村民在售项、按物品或序号成交、价格与剩余次数 |
+| `social` | 跟随与递物、回话方式、手势示意、读牌看榜与指令白名单 |
 | `fight` | 打还是跑、挨打后的处理、回血 |
 | `travel` | 四种赶路方式的区别、卡住怎么办 |
 | `ride` | 上下载具、座位数、骑乘时哪些动作要先下车 |
@@ -302,7 +303,7 @@ Python 侧另有一条通道：用户发言让当前轮作废时，会话调 `ca
 | 近处 | 12 到 16 格 | 附近实体、`danger` 段、`farm` 段 | `danger` 每次 `state`，`farm` 5 秒缓存 |
 | 广域 | 48 格 | `wide` 段：按步长 4 采样，给主要方块、水、岩浆、树、矿、农田 | 20 秒缓存 |
 
-代价参考（真服实测）：`findBlocks` 单类型全量扫描 16 格 7ms、32 格 40ms、48 格 114ms；`wide` 采样 48 格步长 4 只要 25ms；`state` 两段缓存都过期时峰值约 200ms、命中时 1ms。所以范围不是不能放大，而是别放大「每次 `state` 都要重扫」的那部分：先靠采样与缓存压住成本，再按需要给具体动作加大搜索半径（`find_block` 默认 32、`harvest` 24、`collect`/`goto_block` 48）。这层保持 JS 实现，不引入原生模块。
+代价参考（真服实测）：`findBlocks` 单类型全量扫描 16 格 7ms、32 格 40ms、48 格 114ms；`wide` 采样 48 格步长 4 只要 25ms；`state` 两段缓存都过期时峰值约 200ms、命中时 1ms。所以范围不是不能放大，而是别放大「每次 `state` 都要重扫」的那部分：先靠采样与缓存压住成本，再按需要给具体动作加大搜索半径（`find_blocks` 默认 32、`harvest` 24、`collect`/`goto_block` 48）。这层保持 JS 实现，不引入原生模块。
 
 模型每轮看到的场面里带一行「周围地带：stone、sandstone、sand（有矿）」，用于判断周围地形。
 

@@ -9,7 +9,7 @@ const perception = require('../perception');
 const { walkNear, walkTo, VERTICAL_HINT_MIN } = require('../navigation');
 const {
   placeAt, hasSupport, bestBlock, waitForGround, pause, blocksSelf, goalsNear, goalsFor,
-  relativeTo, collectWithin, pickupDrops, pickupFailure,
+  relativeTo, collectWithin, pickupDrops, pickupFailure, holdBlockForPlace, ensureInHand,
   MAX_FILL, MAX_DIG_AREA, MAX_PLACE_MANY,
   PICKUP_RADIUS, PICKUP_TIMEOUT_MS, TOSS_SETTLE_MS,
 } = require('../primitives');
@@ -34,6 +34,9 @@ const WINDOW_BLOCKS = new Set([...CONTAINER_BLOCKS,
 
 // 不传坐标时找最近容器的扫描半径
 const CONTAINER_SCAN = 24;
+
+// 一片都放不上时，连续试这么多格就收手
+const FILL_GIVE_UP = 3;
 
 // 挖完等一下再确认方块是否真的消失
 const DIG_CONFIRM_MS = 200;
@@ -274,11 +277,12 @@ class PlaceOp extends Op {
     if (missed) return missed;
     let dest = pointOf(this.args);
     if (this.args.rel) dest = relativeTo(bot, dest);
-    // block 是要放的方块；item 是 find_block 返回值里的被找到方块，两处不能共用一个键
+    // block 是要放的方块；item 是 find_blocks 返回值里的被找到方块，两处不能共用一个键
     const wanted = String(this.args.block || '').trim();
     if (!wanted) throw new Error('place 缺少 block 参数');
-    const item = itemByName(bot, wanted);
-    if (!item) throw new Error(`背包里没有 ${wanted}`);
+    const ready = await holdBlockForPlace(bot, wanted);
+    if (!ready.ok) return ready;
+    const item = ready.item;
     await walkNear(this.ctx, dest, 4, this.within(8000));
     if (bot.entity && bot.entity.position.distanceTo(dest) > 4.5) {
       throw new Error(`走不到 (${dest.x}, ${dest.y}, ${dest.z}) 附近，够不着`);
@@ -353,25 +357,33 @@ class CollectOp extends Op {
       }
     }
     const tail = this.remainingMs();
+    let pickup = { picked: 0, left: 0, error: '' };
     if (!timedOut && tail > 0) {
-      await pickupDrops(bot, PICKUP_RADIUS, Math.min(PICKUP_TIMEOUT_MS, tail));
+      pickup = await pickupDrops(bot, PICKUP_RADIUS, Math.min(PICKUP_TIMEOUT_MS, tail));
     }
     if (!done && !timedOut) throw lastError || new Error(`没采到 ${name}`);
     if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
     // 一个也没采到就是失败，别和「采了一些但没采够」混在一起
     if (!done) {
+      const first = targets[0];
+      const dy = Math.round(first.position.y - bot.entity.position.y);
+      const where = Math.abs(dy) >= 4 ? `，目标在${dy > 0 ? '上' : '下'}方 ${Math.abs(dy)} 格` : '';
+      const why = lastError && lastError.message ? `；最后报错：${lastError.message}` : '';
       return { ok: false, code: 'collect_timeout',
-        reason: `一个 ${name} 也没采到，${targets.length} 个目标都没走通或来不及` };
+        reason: `一个 ${name} 也没采到：${targets.length} 个目标都没走通${where}${why}` };
     }
     const notes = [];
     if (timedOut) notes.push('到时限');
     const skipped = targets.length - done;
     if (skipped > 0 && !timedOut) notes.push(`${skipped} 个走不过去`);
+    if (pickup.left) notes.push(`还有 ${pickup.left} 件掉落物没捡起`);
     return { ok: true, data: {
       headline: `采集 ${done} 个 ${name}${notes.length ? `（${notes.join('，')}）` : ''}`,
       item: name,
       count: done,
       requested: wanted,
+      picked: pickup.picked,
+      left: pickup.left,
       timedOut,
     } };
   }
@@ -382,7 +394,8 @@ class FillOp extends Op {
   
     const bot = this.ctx.bot;
     const wanted = String(this.args.block || '').trim();
-    if (!itemByName(bot, wanted)) throw new Error(`背包里没有 ${wanted}`);
+    const ready = await holdBlockForPlace(bot, wanted);
+    if (!ready.ok) return ready;
     let from = pointOf(this.args, 'x1', 'y1', 'z1');
     let to = pointOf(this.args, 'x2', 'y2', 'z2');
     if (this.args.rel) {
@@ -424,7 +437,18 @@ class FillOp extends Op {
     let placed = 0;
     let skipped = 0;
     let expired = false;
+    const failed = [];
     const deferred = [];
+    const noteFail = (dest, reason) => {
+      if (failed.length < 3) {
+        failed.push({ x: dest.x, y: dest.y, z: dest.z, reason });
+      }
+    };
+    // 一格都没放上还连续失败，说明整片都放不了，不必空跑剩下的格子
+    const giveUp = () => {
+      if (placed || skipped < FILL_GIVE_UP) return;
+      throw new Error(`一格也没填上：${failed[0] ? failed[0].reason : '这些格子都放不了'}`);
+    };
     for (const dest of targets) {
       if (this.cancelled) throw new Error('已取消');
       if (this.remainingMs() <= 0) { expired = true; break; }
@@ -436,10 +460,15 @@ class FillOp extends Op {
       }
       try {
         if (await placeCell(item, dest)) placed += 1;
-        else skipped += 1;
+        else {
+          skipped += 1;
+          noteFail(dest, '这格是自己站的位置，周围没有能站的空位');
+        }
       } catch (error) {
         skipped += 1;
+        noteFail(dest, error && error.message ? error.message : '没放上');
       }
+      giveUp();
     }
     // 第一遍没支撑的，等下层填好后补一遍；还不行才算跳过
     if (!expired) {
@@ -450,14 +479,21 @@ class FillOp extends Op {
         if (!item) break;
         if (!hasSupport(bot, dest)) {
           skipped += 1;
+          noteFail(dest, '四周没有能倚靠的方块');
+          giveUp();
           continue;
         }
         try {
           if (await placeCell(item, dest)) placed += 1;
-          else skipped += 1;
+          else {
+            skipped += 1;
+            noteFail(dest, '这格是自己站的位置，周围没有能站的空位');
+          }
         } catch (error) {
           skipped += 1;
+          noteFail(dest, error && error.message ? error.message : '没放上');
         }
+        giveUp();
       }
     }
     const note = expired ? '（到时限）' : (skipped ? `，${skipped} 格没放上` : '');
@@ -465,7 +501,7 @@ class FillOp extends Op {
       headline: `填了 ${placed}/${targets.length} 格 ${wanted}${note}`,
       item: wanted,
       count: placed,
-      placed, skipped, timedOut: expired,
+      placed, skipped, failed, timedOut: expired,
     } };
   }
 }
@@ -533,7 +569,8 @@ class PlaceManyOp extends Op {
 
     const bot = this.ctx.bot;
     const wanted = String(this.args.block || '').trim();
-    if (!itemByName(bot, wanted)) throw new Error(`背包里没有 ${wanted}`);
+    const ready = await holdBlockForPlace(bot, wanted);
+    if (!ready.ok) return ready;
     const raw = Array.isArray(this.args.points) ? this.args.points : [];
     if (!raw.length) throw new Error('points 为空');
     if (raw.length > MAX_PLACE_MANY) {
@@ -582,10 +619,16 @@ class PillarOp extends Op {
     const count = Math.min(16, Math.max(1, Number(this.args.count || 3)));
     const wanted = String(this.args.block || '').trim();
     const chosen = wanted ? itemByName(bot, wanted) : bestBlock(bot);
-    if (!chosen) throw new Error(wanted ? `背包里没有 ${wanted}` : '背包里没有能垫脚的方块');
+    if (!chosen) {
+      return wanted
+        ? { ok: false, code: 'item_missing', reason: `背包里没有 ${wanted}` }
+        : { ok: false, code: 'item_missing', reason: '背包里没有能垫脚的方块' };
+    }
     if (!(bot.registry && bot.registry.blocksByName && bot.registry.blocksByName[chosen.name])) {
       throw new Error(`${chosen.name} 不是方块，垫不了`);
     }
+    const ready = await holdBlockForPlace(bot, chosen.name);
+    if (!ready.ok) return ready;
     const startY = bot.entity.position.y;
     let placed = 0;
     let stopReason = '';
@@ -594,8 +637,11 @@ class PillarOp extends Op {
       if (this.remainingMs() <= 0) { stopReason = '到时限'; break; }
       const item = itemByName(bot, chosen.name);
       if (!item) { stopReason = `方块用完了：${chosen.name}`; break; }
+      // 主手的堆用完后换下一堆；前置已经验过装得上
+      if (!bot.heldItem || bot.heldItem.name !== chosen.name) {
+        await bot.equip(item, 'hand');
+      }
       await waitForGround(bot, 2000);
-      await bot.equip(item, 'hand');
       // 脚踩在耕地、台阶这类非整格方块上时，按脚下实心块算目标格
       const standing = bot.blockAt(bot.entity.position.offset(0, -0.1, 0));
       if (!standing || standing.boundingBox === 'empty') {
@@ -803,15 +849,24 @@ class EquipOp extends Op {
       return { ok: false, code: 'item_missing', reason: `背包里没有 ${nameOf(this.args)}` };
     }
     const slot = String(this.args.slot || '').trim() || equipSlotFor(item);
+    if (slot === 'hand') {
+      const ready = await ensureInHand(bot, item.name);
+      if (!ready.ok) return ready;
+      return { ok: true, data: {
+        headline: `把 ${item.name} 拿到手上`,
+        item: item.name,
+        slot,
+      } };
+    }
     await bot.equip(item, SLOT_DESTINATIONS[slot] || slot);
     // 等背包同步一次再读槽位
     await pause(EQUIP_CONFIRM_MS);
     if (equippedName(bot, SLOT_DESTINATIONS[slot] || slot) !== item.name) {
       return { ok: false, code: 'equip_failed',
-        reason: `${item.name} 没进 ${slot === 'hand' ? '手上' : `${slot} 槽位`}，槽位可能被别的物品占着` };
+        reason: `${item.name} 没进 ${slot} 槽位，该格被别的物品占着` };
     }
     return { ok: true, data: {
-      headline: slot === 'hand' ? `把 ${item.name} 拿到手上` : `穿上 ${item.name}`,
+      headline: `穿上 ${item.name}`,
       item: item.name,
       slot,
     } };
@@ -829,6 +884,10 @@ class TossOp extends Op {
     const wanted = Number(this.args.count || 0);
     const count = wanted > 0 ? Math.min(wanted, item.count) : item.count;
     const before = itemCount(bot, item.name);
+    // 仰角放平，按当前朝向的水平方向丢，物品才飞得出去；朝向本身不动
+    if (bot.entity && typeof bot.look === 'function') {
+      await bot.look(bot.entity.yaw, 0, true);
+    }
     await bot.toss(item.type, null, count);
     await pause(TOSS_SETTLE_MS);
     const left = itemCount(bot, item.name);
@@ -836,8 +895,8 @@ class TossOp extends Op {
     // 丢在脚下会重新捡回，数量不减说明没丢出去
     if (left > before - count) {
       return { ok: false, code: 'recollected',
-        reason: `丢出的 ${item.name} 又被自己捡回来了（现有 ${left}，应有 ${before - count}）：`
-          + '站得太窄，走开两格再丢' };
+        reason: `丢出的 ${item.name} 又被捡回来了（现有 ${left}，应有 ${before - count}）：`
+          + '撞墙弹回，或随后又调了 pickup；换个朝向或走开两格再丢' };
     }
     return { ok: true, data: {
       headline: `丢出 ${item.name}×${count}`,
@@ -1066,15 +1125,19 @@ class ContainerOp extends Op {
       const movedNote = moved ? `；${moved.replace(/；$/, '')}` : '';
       const burn = state.burning === undefined ? ''
         : (state.burning ? `；在烧，燃料还剩 ${state.fuelSeconds} 秒` : '；炉子没在烧');
+      // 要存却一件没存进去，直接给结论，别让模型从逐项原因里拼
+      const full = wantsPut && stored === 0 && skippedPut.length > 0;
+      const head = full
+        ? `${block.name} 满了，一件也没存进去，换一个容器或先放新箱子`
+        : `打开${block.name}：${items.length} 种物品`;
       return {
         ok: true,
         data: {
-          headline: `打开${block.name}：${items.length} 种物品${burn}`
-            + `${movedNote}${blocked ? `；${blocked}` : ''}${note}`,
+          headline: `${head}${burn}${movedNote}${blocked ? `；${blocked}` : ''}${note}`,
           position: vecOf(block),
           window: box.type || '',
           items,
-          taken, stored,
+          taken, stored, full,
           missingTake, missingPut, skippedTake, skippedPut,
           empty: missing.length > 0,
           ...state,

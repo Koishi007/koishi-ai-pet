@@ -61,14 +61,15 @@ test('读不到的邻格按没有支撑处理', () => {
 
 function placeBot(solid, placeError) {
   const set = new Set(solid.map(([x, y, z]) => `${x},${y},${z}`));
-  return {
+  const bot = {
     entity: { position: new Vec3(0.5, 64, 0.5) },
     blockAt: (pos) => (set.has(`${pos.x},${pos.y},${pos.z}`)
       ? { name: 'stone', boundingBox: 'block' }
       : { name: 'air', boundingBox: 'empty' }),
-    equip: async () => {},
+    equip: async (item) => { bot.heldItem = item; },
     placeBlock: async () => { if (placeError) throw placeError; },
   };
+  return bot;
 }
 
 test('placeAt 拦住压在自己身上的格子', async () => {
@@ -90,7 +91,7 @@ test('placeAt 有参照块但服务器拒绝时带出原话', async () => {
 function tableBot(items, blocks, recipes) {
   const placed = new Map();
   const keyOf = (position) => `${position.x},${position.y},${position.z}`;
-  return {
+  const bot = {
     entity: { position: new Vec3(0.5, 64, 0.5) },
     inventory: { items: () => items.slice() },
     registry: { itemsByName: { crafting_table: { id: 1 } } },
@@ -102,12 +103,13 @@ function tableBot(items, blocks, recipes) {
       const name = blocks[key] || 'air';
       return { name, boundingBox: name === 'air' ? 'empty' : 'block', position };
     },
-    equip: async () => {},
+    equip: async (item) => { bot.heldItem = item; },
     placeBlock: async (ref, face) => {
       const key = keyOf(ref.position.plus(face));
       placed.set(key, { name: 'crafting_table', boundingBox: 'block' });
     },
   };
+  return bot;
 }
 
 test('没有台子也没有木板：说明材料不够，不返回 null', async () => {

@@ -29,7 +29,7 @@ const SAFE_WHEN_LOW = new Set([
   // 进食与恢复
   'eat',
   // 纯查询与喊话，不改变身体状态，判断处境与求救要用
-  'state', 'players', 'find_block', 'scoreboard', 'read_sign', 'wait', 'look', 'look_at',
+  'state', 'players', 'find_blocks', 'scoreboard', 'read_sign', 'wait', 'look', 'look_at',
   'chat',
 ]);
 

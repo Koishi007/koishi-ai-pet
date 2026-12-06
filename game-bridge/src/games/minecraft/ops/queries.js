@@ -5,6 +5,7 @@
 const { requireBot, unknownBlock, pointOf, nameOf, vecOf, findPlayerEntity,
   notFoundResult, loneValue, TREE_BLOCK, treeLike } = require('../util');
 const perception = require('../perception');
+const recipes = require('../recipes');
 const { checkCommand, looksFailed } = require('../commands');
 const { waitReplies, pause } = require('../primitives');
 const { abortRunning } = require('../running');
@@ -179,7 +180,8 @@ function nameList(value) {
   return String(value || '').split(/[,，\s]+/).filter(Boolean);
 }
 
-class FindBlockOp extends Op {
+/** 一次查多处同种方块：按距离升序给出前 count 个坐标。 */
+class FindBlocksOp extends Op {
   async execute() {
   
     const missing = requireBot(this.ctx);
@@ -187,7 +189,7 @@ class FindBlockOp extends Op {
     const bot = this.ctx.bot;
     const names = nameList(this.args.block);
     if (!names.length) {
-      return { ok: false, code: 'bad_args', reason: 'find_block 缺少方块名' };
+      return { ok: false, code: 'bad_args', reason: 'find_blocks 缺少方块名' };
     }
     // 未知的名字跳过，剩下能查的照常查；全不认识才报错
     const known = [];
@@ -201,48 +203,62 @@ class FindBlockOp extends Op {
         reason: `${skipped.join('、')} 都不是方块名` };
     }
     const distance = Number(this.args.maxDistance || 32);
-    let block = bot.findBlock({
-      matching: (candidate) => candidate && known.includes(candidate.name),
-      maxDistance: distance,
-    });
-    if (block && TREE_BLOCK.test(block.name)) {
-      // 建筑也用同名木头，没有树叶或连续树干就不算树
-      const positions = bot.findBlocks({
-        matching: (candidate) => candidate && known.includes(candidate.name),
-        maxDistance: distance,
-        count: 32,
-      }) || [];
-      const tree = positions.map((position) => bot.blockAt(position))
-        .find((candidate) => candidate && treeLike(bot, candidate));
-      if (!tree) {
-        return { ok: true, data: {
-          headline: `${distance} 格内没有树`,
-          found: false,
-          item: block.name,
-          position: null,
-          skipped,
-        } };
-      }
-      block = tree;
-    }
+    const count = Math.min(32, Math.max(1, Number(this.args.count) || 5));
     const label = known.join('、');
     const skipNote = skipped.length ? `，跳过了不认识的 ${skipped.join('、')}` : '';
-    if (!block) {
+    // 多取几倍候选：建筑也用同名木头，先把没有树叶与树干的滤掉
+    const positions = bot.findBlocks({
+      matching: (candidate) => candidate && known.includes(candidate.name),
+      maxDistance: distance,
+      count: Math.max(count * 4, 16),
+    }) || [];
+    const rows = positions
+      .map((position) => bot.blockAt(position))
+      .filter((block) => block && (!TREE_BLOCK.test(block.name) || treeLike(bot, block)))
+      .map((block) => ({
+        name: block.name,
+        position: vecOf(block),
+        distance: Math.round(bot.entity.position.distanceTo(block.position) * 10) / 10,
+      }))
+      .sort((left, right) => left.distance - right.distance)
+      .slice(0, count);
+    if (!rows.length) {
       return { ok: true, data: {
         headline: `${distance} 格内没找到 ${label}${skipNote}`,
         found: false,
         item: label,
         position: null,
+        count: 0,
+        positions: [],
         skipped,
       } };
     }
     return { ok: true, data: {
-      headline: `最近的 ${block.name} 在 ${vecOf(block).x}, `
-        + `${Math.round(block.position.y)}, ${Math.round(block.position.z)}${skipNote}`,
+      headline: `${distance} 格内找到 ${rows.length} 处 ${label}${skipNote}`,
       found: true,
-      item: block.name,
-      position: vecOf(block),
+      item: rows[0].name,
+      position: rows[0].position,
+      count: rows.length,
+      positions: rows,
       skipped,
+    } };
+  }
+}
+
+class RecipeOp extends Op {
+  async execute() {
+
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    const wanted = nameOf(this.args);
+    const count = Math.max(1, Number(this.args.count || 1));
+    const tree = recipes.buildRecipeTree(this.ctx.bot, wanted, count, 4);
+    if (!tree) {
+      return { ok: false, code: 'no_recipe', reason: `没有 ${wanted} 的配方，或它能直接采集` };
+    }
+    return { ok: true, data: {
+      headline: `做 ${count} 个 ${wanted}：${recipes.describeTree(tree)}`,
+      tree,
     } };
   }
 }
@@ -323,4 +339,4 @@ class EnvSnapshotOp extends Op {
   }
 }
 
-module.exports = { StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp, FindBlockOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp };
+module.exports = { StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp, FindBlocksOp, RecipeOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp };

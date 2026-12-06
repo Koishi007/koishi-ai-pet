@@ -28,8 +28,6 @@ const SURFACE_STALL_MS = 2500;
 const SHORE_INLAND_MIN = 1;
 const SHORE_INLAND_MAX = 2;
 
-const FLEE_ONLY = new Set(['creeper', 'warden', 'ravager', 'ghast', 'blaze']);
-
 // 手里的武器与身上的护甲决定迎战还是撤
 const WEAPON = /_(sword|axe)$/;
 
@@ -241,9 +239,8 @@ function createReactions(ctx) {
     } catch (error) { /* 控制状态在断开后不可用 */ }
   }
 
-  /** 有武器或护甲、血够、不是爆炸类怪，才在本地还手。 */
-  function canFight(bot, name) {
-    if (FLEE_ONLY.has(name)) return false;
+  /** 有武器或护甲、血够，才在本地还手；难缠的生物由 attack 自己特判。 */
+  function canFight(bot) {
     if ((bot.health || 0) <= 8) return false;
     const hand = bot.heldItem;
     const armed = Boolean(hand && WEAPON.test(hand.name || ''));
@@ -327,7 +324,7 @@ function createReactions(ctx) {
 
     // 怪贴脸：先逃开火与落石，再谈还手；打不过不动，怎么处理由模型决定
     if (close && (bot.health || 0) > 8) {
-      if (canFight(bot, close.name) && cooled('hostile', now)) {
+      if (canFight(bot) && cooled('hostile', now)) {
         swingAt(bot, close.entity).catch(() => {});
         report({
           headline: `${close.name} 靠过来了`, act: 'fight', key: 'reaction:fight',
@@ -386,7 +383,7 @@ function createReactions(ctx) {
     if (!ownerEntity || !ownerEntity.position) return;
     const target = hostilesNear(bot, 5, ownerEntity)[0];
     if (!target || !target.entity.position) return;
-    if (!canFight(bot, target.name)) return;
+    if (!canFight(bot)) return;
     if (!cooled('defend', now, DEFEND_COOLDOWN_MS)) return;
     const at = target.entity.position;
     if (defendGoal && defendGoal.distanceTo(at) < 2) return;

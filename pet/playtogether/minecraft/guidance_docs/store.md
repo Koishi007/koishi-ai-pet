@@ -10,7 +10,9 @@
 | 附近没有箱子 | `place({block:'chest'})` 配 `container` | 目标格与站位同列时，`place` 会先让开一格再放 |
 | 没有造箱材料 | `toss` 丢弃明确无用的杂物 | 如腐肉、多余泥土或沙子，腾出 2 个～3 个空位 |
 
-`toss` 丢在脚下，站位太窄会重新捡回并报 `recollected`，走开两格再丢。
+`toss` 按当前朝向的水平方向丢出。
+
+多个箱子要分仓时，先 `find_blocks({block:['chest','barrel'], count:8})` 拿全部坐标，再按 `positions` 逐个 `container({position:{x,y,z}, put:'...'})` 存。
 
 ## 容器读写与回执
 
