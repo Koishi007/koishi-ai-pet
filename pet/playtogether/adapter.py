@@ -45,11 +45,15 @@ class PlaytogetherAdapter:
         return ""
 
     def feeling_text(self, observation: dict) -> str:
-        """身体状态的感受描述：把数值翻译成身体现在什么感觉，空串表示没有。"""
+        """身体状态的感受描述，没有则返回空串。"""
         return ""
 
     def prompt_guide(self) -> str:
         """本游戏的系统提示块；注入位置紧跟人格段，逐轮不变的空串表示没有。"""
+        return ""
+
+    def turn_steps(self, types=()) -> str:
+        """本轮 user 段末尾的行动步骤；哪些类型算玩家话语由各游戏自己定。"""
         return ""
 
     def bridge_settings(self, settings: dict) -> dict:
@@ -71,7 +75,7 @@ class PlaytogetherAdapter:
         return self.client.call("state", {}) or {}
 
     def hold_note(self, rhythm: dict | None) -> str:
-        """现在能不能动手：返回一句话即挂起，返回空串表示能动；None 表示这一轮没读到状态。"""
+        """返回一句话即挂起，空串表示能动，None 表示没读到状态。"""
         return ""
 
     def next_delay(self, rhythm: dict) -> float:
@@ -87,14 +91,11 @@ class PlaytogetherAdapter:
         return 120.0
 
     def self_start_ready(self, rhythm: dict) -> bool:
-        """现在适不适合自发行动；活着、空闲、没在跑动作才算。"""
+        """是否适合自发行动：活着、空闲、没在跑动作。"""
         return True
 
     def self_start_wishes(self, rhythm: dict) -> list[dict]:
-        """这一轮适合做的心愿：`key`/`kind`/`text`/`priority`/`ttl_s`，会话并入心愿表。
-
-        文案可用 `text_key` 与 `params` 表达，句子由 `wish_text()` 在并入时生成。
-        """
+        """这一轮适合做的心愿，字段 key、kind、text、priority、ttl_s；文案用 text_key 与 params 表达。"""
         return []
 
     def wish_text(self, item: dict) -> str:

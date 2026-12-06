@@ -286,7 +286,7 @@ class MinecraftPanel(QWidget):
         account.setPlaceholderText("留空为离线登录")
         self._connection_inputs["auth_account"] = account
         owners = QLineEdit("，".join(self._game_config.get("owner_names") or []))
-        owners.setPlaceholderText("留空则回应所有人")
+        owners.setPlaceholderText("留空则不回应任何人")
         self._connection_inputs["owner_names"] = owners
 
         form.addRow("服务器地址", self._with_help(
@@ -301,8 +301,8 @@ class MinecraftPanel(QWidget):
             version, "服务器版本；留空由桥自动探测，连不上时再手动填，如 1.20.4"))
         form.addRow("回应玩家名单", self._with_help(
             owners,
-            "只回应这些玩家，多个用逗号分隔；留空则回应所有人。"
-            "名单外的发言只作旁听，不叫醒她。公共服建议填写"))
+            "只回应这些玩家，多个用逗号分隔；留空则不回应任何人。"
+            "名单外的发言只作旁听，不叫醒她；玩家进出仍会上报。公共服建议填写"))
         self._login_btn = QPushButton("登录")
         self._login_btn.setStyleSheet(style.BUTTON_QSS)
         self._login_btn.clicked.connect(self._on_login_btn)

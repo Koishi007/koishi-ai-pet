@@ -10,6 +10,9 @@ const EDIBLE_NAMES = new Set(('apple golden_apple bread carrot potato baked_pota
   + 'honey_bottle cookie cake pumpkin_pie mushroom_stew rabbit_stew '
   + 'suspicious_stew chorus_fruit').split(' '));
 
+// 气泡数低于这个值算快溺水：反应层据此上浮，风险列表据此报警
+const LOW_OXYGEN = 6;
+
 function vecOf(entity) {
   if (!entity || !entity.position) return null;
   const { x, y, z } = entity.position;
@@ -39,6 +42,19 @@ function pointOf(args, a = 'x', b = 'y', c = 'z') {
 }
 
 /**
+ * `look_at` 摊开传参时只剩一个给 `x` 的值：是数字就是 x 坐标，不是数字就是玩家名。
+ * 命中返回这个值，用来判断该按名字还是按坐标解释。
+ */
+function loneValue(args) {
+  const source = args || {};
+  if (source.name !== undefined || source.y !== undefined || source.z !== undefined
+      || source.position !== undefined) {
+    return undefined;
+  }
+  return source.x;
+}
+
+/**
  * 取名字类参数。`keys` 里给的键按顺序优先；都没命中时只在 `fallback` 范围内找同义词。
  * `fallback` 默认是方块/物品的同义词 `name`、`item`、`block`；
  * 收实体名的 op 传 `ENTITY_KEYS`，避免把物品名当成玩家名。
@@ -60,6 +76,16 @@ function nameOf(args, ...rest) {
   return '';
 }
 
+/** 传进来的是 find_block 的返回值且没找到时，给统一的失败结果；否则返回 null。 */
+function notFoundResult(args, hint) {
+  const source = args || {};
+  if (source.found !== false) return null;
+  // place、container 的 item 是物品名不是方块名，这两处传自己的说法
+  if (hint) return { ok: false, code: 'not_found', reason: `${hint}没有找到` };
+  return { ok: false, code: 'not_found',
+    reason: `没有找到 ${String(source.item || '目标方块').trim()}` };
+}
+
 /** 未连上时的统一错误码，op 实现的第一句都调它。 */
 function requireBot(ctx) {
   if (!ctx.bot || !ctx.bot.entity) {
@@ -68,7 +94,7 @@ function requireBot(ctx) {
   return null;
 }
 
-/** 停下寻路：stop() 只置内部标记，补一次 setGoal(null) 消费掉，否则之后寻路原地不动。 */
+/** 停下寻路：stop() 只置内部标记，补一次 setGoal(null) 消费掉。 */
 function haltPath(bot) {
   if (!bot || !bot.pathfinder) return;
   try {
@@ -196,15 +222,16 @@ function isEdible(item) {
 }
 
 /** 按 keys 顺序绑定位置参数，键名末尾的 `?` 是可选标记，绑定时去掉。 */
+/** 按 keys 顺序绑定位置参数，键名末尾的 `?` 是可选标记；多出来的值挂在 __extra 上报。 */
 function bindArgs(values, keys) {
   const list = keys || [];
-  if (!list.length) return {};
   const out = {};
   for (let index = 0; index < list.length; index += 1) {
     const value = values[index];
     if (value === undefined) break;
     out[list[index].replace(/\?$/, '')] = value;
   }
+  if (values.length > list.length) out.__extra = values.slice(list.length);
   return out;
 }
 
@@ -216,8 +243,37 @@ function argsOf(args, keys) {
   return bindArgs([args], keys);
 }
 
+// mineflayer 的英文错误换成一句中文说明，怎么改交给 hint
+const KNOWN_ERRORS = [
+  [/Food is full/i, '不饿，吃不下'],
+  [/Consuming cancelled/i, '进食被打断'],
+  [/No item is equiped|No item is equipped/i, '手上没拿东西'],
+  [/not enough items|missing ingredient/i, '材料不够'],
+  [/Chest is full|NoChests/i, '容器已满'],
+  [/did not find any blocks|No blocks found/i, '附近没有这种方块'],
+  [/Goal was changed|goal_moved/i, '目标被新指令改掉'],
+  [/Took too long|timed out|timeout/i, '超时'],
+  [/not connected|socket closed|Connection reset/i, '与服务器断开'],
+];
+
+/**
+ * 把底层抛出的错误换成给模型看的说法；认不出的保留原话，不吞信息。
+ * 参数错误不在这里处理：那类问题由参数校验当场报出。
+ */
+function explainError(error) {
+  const raw = String((error && error.message) || '').trim()
+    || String(error || '').trim();
+  if (!raw || raw === 'Error') return '动作失败';
+  for (const [pattern, text] of KNOWN_ERRORS) {
+    if (pattern.test(raw)) return text;
+  }
+  return raw;
+}
+
 module.exports = {
   vecOf, pointOf, nameOf, argsOf, bindArgs, ENTITY_KEYS, ITEM_KEYS, requireBot,
   waitFor, waitForGoal, itemByName, findNearestBlock, findPlayerEntity, isEdible,
-  unknownBlock, physicsStalled, haltPath, swingAt,
+  unknownBlock, physicsStalled, haltPath, swingAt, LOW_OXYGEN, notFoundResult,
+  explainError,
+  loneValue,
 };

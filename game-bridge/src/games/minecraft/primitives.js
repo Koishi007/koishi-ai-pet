@@ -18,6 +18,14 @@ const MATURE_AGE = { wheat: 7, carrots: 7, potatoes: 7, beetroots: 3 };
 const CROP_NAMES = Object.keys(MATURE_AGE);
 const HOE = /_hoe$/;
 
+// 作物方块名 → 收获时掉落的物品：种子名与方块名不同源，不能按名字拼
+const CROP_DROPS = {
+  wheat: ['wheat', 'wheat_seeds'],
+  carrots: ['carrot'],
+  potatoes: ['potato'],
+  beetroots: ['beetroot', 'beetroot_seeds'],
+};
+
 // 动物与它们的繁殖食物
 const ANIMAL_FOOD = {
   cow: 'wheat', sheep: 'wheat', pig: 'carrot', chicken: 'wheat_seeds',
@@ -43,6 +51,9 @@ const MAX_GESTURE_COUNT = 10;
 // 捡掉落物：默认半径与单个物品的等待上限
 const PICKUP_RADIUS = 16;
 const PICKUP_TIMEOUT_MS = 10000;
+
+// 收割后捡取掉落物的半径
+const HARVEST_PICKUP_RADIUS = 8;
 
 // 丢出的物品有约 2 秒拾取延迟，过了这段才可能被自己捡回去
 const TOSS_SETTLE_MS = 2500;
@@ -110,24 +121,6 @@ async function placeAt(bot, item, dest) {
   throw lastError;
 }
 
-/** dest 附近的空位：先看本格上一层，再看同层相邻格；没有可用位置返回 null。 */
-function freeSpotNear(bot, dest, radius = 1) {
-  for (let dy = 0; dy <= 1; dy += 1) {
-    for (let dx = -radius; dx <= radius; dx += 1) {
-      for (let dz = -radius; dz <= radius; dz += 1) {
-        if (dx === 0 && dz === 0 && dy === 0) continue;
-        const spot = dest.offset(dx, dy, dz);
-        const block = bot.blockAt(spot);
-        if (!block || block.boundingBox !== 'empty') continue;
-        if (!hasSupport(bot, spot)) continue;
-        if (blocksSelf(bot, spot)) continue;
-        return spot;
-      }
-    }
-  }
-  return null;
-}
-
 /** 背包里最合适的建筑方块。 */
 function bestBlock(bot) {
   const items = (bot.inventory && bot.inventory.items()) || [];
@@ -141,7 +134,7 @@ function bestBlock(bot) {
   return blocks[0];
 }
 
-/** 等身体离开目标格：脚抬到格子以上大半格，身体才不再占着它。 */
+/** 等身体离开目标格：脚抬过格子大半格。 */
 function waitForClear(bot, destY, timeoutMs) {
   return new Promise((resolve) => {
     let done = false;
@@ -216,6 +209,67 @@ function pause(ms) {
   });
 }
 
+/** 背包满时 mineflayer-collectblock 会先找箱子倒空，没配箱子就抛 NoChests。 */
+function pickupFailure(error) {
+  if (error && error.code === 'NoChests') {
+    return new Error('背包已满，捡起来的东西没地方放：先存进箱子或丢掉多余物品，再来捡');
+  }
+  return error;
+}
+
+/** 让采集插件在时限内干活，到点取消插件任务并抛 collect_timeout。 */
+function collectWithin(bot, targets, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        const stop = bot.collectBlock.cancelTask();
+        if (stop && typeof stop.catch === 'function') stop.catch(() => {});
+      } catch (error) { /* 任务已结束 */ }
+      const error = new Error('采集超时');
+      error.code = 'collect_timeout';
+      reject(error);
+    }, Math.max(1, timeoutMs));
+    if (timer.unref) timer.unref();
+    bot.collectBlock.collect(targets, { ignoreNoPath: true }).then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+/** 收尾捡一次附近的掉落物，names 限定种类，捡不到不算失败。 */
+async function pickupDrops(bot, radius, timeoutMs, names) {
+  if (!bot.collectBlock) return;
+  const wanted = names && names.length ? new Set(names) : null;
+  const drops = [];
+  for (const entity of Object.values(bot.entities || {})) {
+    if (!entity || !entity.position || entity === bot.entity) continue;
+    if (typeof entity.getDroppedItem !== 'function') continue;
+    const dropped = entity.getDroppedItem();
+    if (!dropped) continue;
+    if (wanted && !wanted.has(dropped.name)) continue;
+    if (bot.entity.position.distanceTo(entity.position) > radius) continue;
+    drops.push(entity);
+  }
+  if (!drops.length) return;
+  try {
+    await collectWithin(bot, drops, timeoutMs);
+  } catch (error) { /* 捡不到留着 */ }
+}
+
 /** 目标格是否压着身体：同列且占着脚下或头顶那两格。 */
 function blocksSelf(bot, dest) {
   const position = bot && bot.entity && bot.entity.position;
@@ -285,17 +339,44 @@ async function placeCraftingTable(bot) {
   throw lastError || new Error('脚边四格都放不下工作台');
 }
 
-/** 目标点：寻路用，延迟取 pathfinder 以便缺插件时给出可读错误。 */
+/** 目标点：寻路用；pathfinder 延迟到调用时取。 */
 function goalsNear(x, y, z, range) {
   const { goals } = require('mineflayer-pathfinder');
   return new goals.GoalNear(x, y, z, range);
 }
 
+// 踏不上去的液体方块：水面、岩浆面都不能当落脚点
+const LIQUID_BLOCK = /^(water|lava)/;
+
+/** 这一格能不能站人：脚下实心非液体，本身与头顶都不挡路。 */
+function standableAt(bot, point) {
+  const below = bot.blockAt(point.offset(0, -1, 0));
+  if (!below || below.boundingBox === 'empty' || LIQUID_BLOCK.test(below.name)) return false;
+  for (const dy of [0, 1]) {
+    const cell = bot.blockAt(point.offset(0, dy, 0));
+    // 未加载的区块按站不住处理，交给水平寻路兜住
+    if (!cell) return false;
+    if (cell.boundingBox !== 'empty' || LIQUID_BLOCK.test(cell.name)) return false;
+  }
+  return true;
+}
+
+/**
+ * 到某点的寻路目标：能站人时按三维距离走，水面、悬空这类站不住的点只按水平距离。
+ */
+function goalsFor(bot, x, y, z, range) {
+  const { goals } = require('mineflayer-pathfinder');
+  const point = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
+  if (standableAt(bot, point)) return new goals.GoalNear(x, y, z, range);
+  return new goals.GoalNearXZ(x, z, range);
+}
+
 module.exports = {
   waitReplies, placeAt, blocksSelf, hasSupport, cropAge, bestBlock, waitForClear,
-  waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear, freeSpotNear,
+  waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear, goalsFor,
+  standableAt, collectWithin, pickupDrops, pickupFailure,
   relativeTo,
-  MATURE_AGE, CROP_NAMES, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE, MAX_DIG_AREA, MAX_PLACE_MANY,
+  MATURE_AGE, CROP_NAMES, CROP_DROPS, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE, MAX_DIG_AREA, MAX_PLACE_MANY,
   GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,
-  TOSS_SETTLE_MS,
+  TOSS_SETTLE_MS, HARVEST_PICKUP_RADIUS,
 };

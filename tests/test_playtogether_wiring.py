@@ -245,7 +245,7 @@ class TestEndToEnd:
         host.wiring.mark_started()
         session.start()
 
-        session.on_bridge_event("chat", {"headline": "有人在吗", "urgent": True})
+        session.on_bridge_event("minecraft_chat", {"headline": "有人在吗", "urgent": True})
         drain(host)
 
         turns = [e for e in store.load(session_id=playtogether_id) if e.type == "assistant_turn"]

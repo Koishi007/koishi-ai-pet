@@ -44,10 +44,7 @@ def find_playtogether(playtogether_id: str) -> PlaytogetherEntry | None:
 
 
 def load_playtogethers() -> list[str]:
-    """导入并登记本目录下的游戏子包，返回 playtogether_id 清单；重复调用无副作用。
-
-    子包在自己的 `register()` 里完成登记，与工具目录的发现方式同形。
-    """
+    """导入并登记本目录下的游戏子包，返回 playtogether_id 清单；重复调用无副作用。"""
     package_dir = Path(__file__).resolve().parent
     loaded = []
     for sub_dir in sorted(package_dir.iterdir()):

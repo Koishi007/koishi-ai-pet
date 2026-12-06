@@ -3,31 +3,29 @@
 /** op 注册表：名称、参数、返回结构、超时与用途；实现是 ./ops/ 下继承 Op 的类。
  *  scriptable 为 false 的 op 不进脚本沙箱，也不进脚本 op 目录；缺省为 true。 */
 
-// 返回结构的常用形状：脚本里按这些字段取值，不必猜
 const POS = '{x,y,z}';
 const R_POS = `{found, item, position:${POS}}`;
 const R_ACT = `{item, count, position:${POS}}`;
 
-const { requireBot } = require('./util');
+const { requireBot, LOW_OXYGEN, loneValue, explainError } = require('./util');
+const { compile } = require('./wait');
 const {
   StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp,
-  FindBlockOp, SurveyOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp,
+  FindBlockOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp,
   GotoOp, GotoBlockOp, ExploreOp, FollowOp, StopFollowOp,
   DigOp, PlaceOp, CollectOp, FillOp, DigAreaOp, PlaceManyOp, PillarOp, PickupOp, EquipOp,
   TossOp, ContainerOp,
   CraftOp, SmeltOp, RecipeOp,
   TillOp, PlantOp, SowOp, HarvestOp, BonemealOp, BreedOp,
   SleepOp, FishOp, EatOp, AttackOp, GiveToPlayerOp, SneakOp, JumpOp, WaitOp,
-  ScriptOp, VoxelSnapshotOp,
+  ScriptOp, VoxelSnapshotOp, TakeLiquidOp,
 } = require('./ops/index');
 
 const OPS = {
   state: {
     op: StateOp, timeout: 5, args: {}, needsBot: false,
-    desc: '脚本查询：字段可直接传给其它 op，position 传 goto/look_at，'
-        + 'entities[].name 传 attack/follow，inventory[].name 传 equip/craft/toss，'
-        + 'players_online[].position 传 goto；empty_slots 为 0 表示背包已满',
-    returns: '{position:{x,y,z}, health, food, saturation, oxygenLevel, experience, '
+    brief: '看坐标、血量、饥饿、身上的护甲、背包、附近实体',
+    returns: '{position:{x,y,z}, health, food, saturation, experience, '
       + 'time:{timeOfDay,isDay}, inventory:[{name,count,slot}], empty_slots, '
       + 'held_item:{name,count}|null, '
       + 'armor:{head,torso,legs,feet}, entities:[{name,kind,distance,position}], '
@@ -36,10 +34,10 @@ const OPS = {
   env_snapshot: {
     op: EnvSnapshotOp, timeout: 5, args: { mode: 'string?' },
     scriptable: false,
-    desc: '环境快照：自身、世界、附近实体、周边方块、背包、交互、导航与风险八块',
+    brief: '八块结构化环境读数，普通脚本用不到',
     returns: '{meta:{snapshot_id,captured_at,world_tick,dimension,completeness,mode}, '
       + 'agent:{position,velocity,yaw,pitch,onGround,isInWater,isInLava,health,food,'
-      + 'saturation,oxygenLevel,experience,gameMode,movement_state,ground_distance}, '
+      + 'saturation,experience,gameMode,movement_state,ground_distance}, '
       + 'world:{dimension,time,weather,gameMode,difficulty}, '
       + 'entities:[{id,type,name,position,relative_position,distance,velocity,health,'
       + 'isHostile,threat_level,isAlive,visible}], '
@@ -55,298 +53,345 @@ const OPS = {
   },
   goto: {
     op: GotoOp, timeout: 10,
-    args: { x: 'number', y: 'number', z: 'number', range: 'number?', timeoutMs: 'number?' },
-    desc: '寻路到坐标，await 到走完',
+    args: { x: 'number', y: 'number', z: 'number', range: 'number?', timeoutMs: 'number?',
+            position: 'object?' },
+    brief: '走到坐标旁',
     returns: "{position:{x,y,z}}",
   },
   dig: {
     op: DigOp, timeout: 10,
-    args: { x: 'number', y: 'number', z: 'number' },
-    desc: '挖掉指定坐标的方块，await 到挖完',
-    returns: "{item, position}",
+    args: { x: 'number', y: 'number', z: 'number', position: 'object?' },
+    brief: '挖掉一格',
+    returns: "{item, attempts, position}",
   },
   place: {
-    op: PlaceOp, timeout: 15,
-    args: { x: 'number', y: 'number', z: 'number', item: 'string', rel: 'boolean?' },
-    desc: '在指定坐标放置背包里的物品，会自己走到够得着的位置；目标格放不下时换最近的空位；'
-        + 'rel 为真时坐标相对自己',
-    returns: "{item, position}",
+    op: PlaceOp, timeout: 25,
+    args: { x: 'number', y: 'number', z: 'number', block: 'string',
+            rel: 'boolean?', position: 'object?' },
+    brief: '放方块；目标格有东西会先挖掉',
+    returns: "{item, position, replaced}",
   },
   equip: {
     op: EquipOp, timeout: 8,
-    args: { item: 'string' },
-    desc: '把背包里的物品装备到手上',
-    returns: "{item}",
+    args: { item: 'string', slot: 'string?' },
+    brief: '穿护甲或拿到手上；slot 可选 head、chest、legs、feet、hand、off-hand',
+    returns: "{item, slot}",
+  },
+  take_liquid: {
+    op: TakeLiquidOp, timeout: 15,
+    args: { liquid: 'string?', maxDistance: 'number?', item: 'string?',
+            x: 'number?', y: 'number?', z: 'number?', position: 'object?' },
+    brief: '就近装满一桶水或岩浆',
+    returns: "{item, count, liquid, position:{x,y,z}}",
   },
   attack: {
     op: AttackOp, timeout: 10,
     args: { name: 'string' },
-    desc: '攻击最近的同名实体',
-    returns: "{target, position}",
+    brief: '打最近的同名目标，死了换同类继续',
+    returns: "{target, position, switched}",
   },
   find_block: {
     op: FindBlockOp, timeout: 8,
-    args: { name: 'string', maxDistance: 'number?' },
-    desc: '查找最近的指定方块，返回坐标；结果直接喂给 goto/dig',
-    returns: "{found, item, position}",
-  },
-  survey: {
-    op: SurveyOp, timeout: 10,
-    args: { radius: 'number?', step: 'number?' },
-    desc: '广域粗看周围地带：主要方块、水、岩浆、树、矿与农田的概况；radius 默认 48',
-    returns: "{shape:{top:[{name,count}], ores:[{name,count}], trees, water, lava, crops, farmland, air_ratio}}",
+    args: { block: 'stringOrArray', maxDistance: 'number?' },
+    brief: '找最近的目标方块',
+    returns: "{found, item, position, skipped}",
   },
   voxel_snapshot: {
     op: VoxelSnapshotOp, timeout: 10,
     args: { radius: 'number?', height: 'number?' },
     // 返回体素 base64 体积大，只由 Python 端 view 的 handler 调用并渲染成图
     scriptable: false,
-    desc: '采样 bot 周围方块区域为体素数组，供渲染第一人称视图',
+    brief: '体素视图，只有 view 工具用',
     returns: '{origin:{x,y,z}, size:{x,y,z}, palette:[名字], voxels:base64, '
       + 'camera:{position:{x,y,z}, view:{x,y,z}}}',
   },
   players: {
     op: PlayersOp, timeout: 5, args: {},
-    desc: '列出服务器内在线玩家',
+    brief: '列出在线玩家',
     returns: "{count, players:[名字]}",
   },
   look: {
     op: LookOp, timeout: 5,
     args: { yaw: 'number', pitch: 'number' },
-    desc: '转向指定角度',
+    brief: '按角度转向',
     returns: "{}",
   },
   look_at: {
     op: LookAtOp, timeout: 5,
-    args: { name: 'string?', x: 'number?', y: 'number?', z: 'number?' },
-    desc: '转头看向某个玩家或生物（name），或某个坐标点；三个数字按 x/y/z 传也认',
+    // 坐标排在前面：摊开写 look_at(822, 74, -1383) 时按 x/y/z 自然对齐；
+    // 只传一个玩家名时落到 x 上，由 LookAtOp 还原成 name
+    args: { x: 'number?', y: 'number?', z: 'number?', name: 'string?', position: 'object?' },
+    brief: '看向玩家或坐标',
     returns: "{}",
   },
   cancel: {
     op: CancelOp, timeout: 5, args: {}, needsBot: false,
     scriptable: false,
-    desc: '中止正在跑的脚本，只在怀疑脚本卡死时用',
+    brief: '中止正在跑的脚本',
     returns: "{}",
   },
   script: {
     op: ScriptOp, timeout: 300,
     args: { code: 'string', timeout: 'number?' },
     scriptable: false,
-    desc: '写一段 JS 按顺序做几件事，跑完才回执：await bot.<op名>(参数) 拿返回值，log() 记日志，sleep(毫秒) 等待，return 的值进回执。参数可传对象、按 args 顺序写值，或把坐标摊开：bot.goto({x,y,z})、bot.goto(100,64,-200)。例：const hit = await bot.find_block({name:"stone"}); if (!hit.found) return "附近没石头"; await bot.goto(hit.position); for (let i = 0; i < 10; i += 1) await bot.dig(hit.position); return "挖了 10 个石头"。默认 120 秒上限，timeout 可改，最长 300 秒',
+    brief: '写一段 JS 顺序做完多件事',
     returns: "{result, logs:[string]}",
   },
   chat: {
     op: ChatOp, timeout: 5,
     args: { text: 'string' },
-    desc: '发一句游戏内聊天',
+    brief: '发一句游戏内聊天',
     returns: "{}",
   },
   command: {
     op: CommandOp, timeout: 10,
     args: { text: 'string' },
-    desc: '以自己身份执行服务器指令（需 OP，且配置里打开 allow_commands）：白名单 give / tp / time / weather / summon / locate / effect / enchant / setblock / list / seed；带 @ 的选择器与 fill / kill / gamerule 会被拒',
+    brief: '执行服务器指令',
     returns: "{command, reply, replies:[string]}",
   },
   collect: {
     op: CollectOp, timeout: 30,
     args: { block: 'string', count: 'number?', maxDistance: 'number?', timeoutMs: 'number?' },
-    desc: '采集指定方块若干个：自己找、走过去、挖掉、捡起',
-    returns: "{item, count, requested}",
+    brief: '找、走过去、挖、捡，成批采一种方块',
+    returns: "{item, count, requested, timedOut}",
   },
   goto_block: {
     op: GotoBlockOp, timeout: 30,
-    args: { block: 'string', maxDistance: 'number?', timeoutMs: 'number?' },
-    desc: '走到最近的指定方块旁边',
+    args: { block: 'string?', maxDistance: 'number?', timeoutMs: 'number?',
+            position: 'object?' },
+    brief: '走到最近的某种方块旁',
     returns: "{item, position}",
   },
   explore: {
-    op: ExploreOp, timeout: 15,
+    op: ExploreOp, timeout: 120,
     args: { distance: 'number?', direction: 'number?' },
-    desc: '朝一个方向走一段看看：distance 默认 64、最多 128，direction 是角度（0 东、90 南），省略就随机；走不到会说明停在哪',
+    brief: '朝一个方向走一段找地方',
     returns: "{travelled, position, bearing}",
   },
   craft: {
     op: CraftOp, timeout: 20,
     args: { item: 'string', count: 'number?' },
-    desc: '合成指定物品若干个：自动选配方、走到工作台（需要时）再合成',
+    brief: '合成物品，需要工作台会自己解决',
     returns: "{item, count}",
   },
   smelt: {
     op: SmeltOp, timeout: 30,
     args: { item: 'string', count: 'number?', fuel: 'string?' },
-    desc: '熔炼：找最近的熔炉，放入物品与燃料，等出料后取回',
-    returns: "{item, position, items:[{name,count,slot}]}",
+    brief: '烧炼，燃料不够会在回执里说明',
+    returns: "{item, taken, remaining, stopped, cleared, fuel, fuelSource, fuelLeft, position}",
   },
   container: {
     op: ContainerOp, timeout: 15,
-    args: { x: 'number', y: 'number', z: 'number', take: 'string?', put: 'string?' },
-    desc: '打开指定坐标的箱子：列出内容；take、put 可传逗号分隔的多个物品名',
-    returns: "{position, items:[{name,count}], taken, stored}",
+    args: { x: 'number', y: 'number', z: 'number', take: 'stringOrArray?',
+            put: 'stringOrArray?', position: 'object?' },
+    brief: '开箱子取放东西；开熔炉能看燃烧状态',
+    returns: "{position, window, items:[{name,count}], taken, stored, missingTake, missingPut, empty, "
+      + "burning, fuelSeconds, input, fuel}",
   },
   sleep: {
     op: SleepOp, timeout: 25, args: {},
-    desc: '找最近的床并睡下，跳过夜晚；白天或没有床会失败',
-    returns: "{position}",
+    brief: '找空床过夜，床边有怪会先清掉',
+    returns: "{position, cleared}",
   },
   fish: {
     op: FishOp, timeout: 20, args: {},
-    desc: '手持鱼竿钓鱼一次，钓到或超时即返回',
+    brief: '钓一次鱼',
     returns: "{item, count}",
   },
   toss: {
     op: TossOp, timeout: 8,
     args: { item: 'string', count: 'number?' },
-    desc: '把背包里的物品丢到脚下，给对方东西或清背包都用它；count 省略即全丢',
+    brief: '把东西丢在脚下',
     returns: "{item, count}",
   },
   eat: {
     op: EatOp, timeout: 10, args: {},
-    desc: '吃背包里的食物恢复饥饿值',
+    brief: '吃东西回饥饿',
     returns: "{item, food}",
   },
   read_sign: {
     op: ReadSignOp, timeout: 8,
-    args: { x: 'number', y: 'number', z: 'number' },
-    desc: '读指定坐标告示牌上的文字',
+    args: { x: 'number', y: 'number', z: 'number', position: 'object?' },
+    brief: '读告示牌文字',
     returns: "{position, lines:[string]}",
   },
   scoreboard: {
     op: ScoreboardOp, timeout: 5, args: {},
-    desc: '读服务器计分板：当前目标与各行分数',
+    brief: '读计分板',
     returns: "{sidebar:[{name,value}], rows:[{board,name,value}]}",
   },
   follow: {
-    op: FollowOp, timeout: 10,
+    op: FollowOp, timeout: 0,
     args: { name: 'string', range: 'number?' },
-    desc: '持续跟随某个玩家，直到 stop_follow 或对方离开视野；range 默认 3 格，越小贴得越近',
+    brief: '持续跟着玩家走',
     returns: "{target, position}",
   },
   stop_follow: {
     op: StopFollowOp, timeout: 5, args: {}, needsBot: false,
-    desc: '停止跟随，停在原地',
+    brief: '停止跟随',
     returns: "{target, position}",
   },
   recipe: {
     op: RecipeOp, timeout: 8,
     args: { item: 'string', count: 'number?' },
-    desc: '查合成树：做这件东西要哪些原料、各多少，含中间产物与工作台要求',
+    brief: '查做这件东西要哪些原料',
     returns: "{tree}",
   },
   till: {
     op: TillOp, timeout: 15, args: {},
-    desc: '把 4 格内的草方块或土开垦成耕地，需要手持锄头',
+    brief: '把 4 格内的草方块或土锄成耕地',
     returns: "{position}",
   },
   plant: {
     op: PlantOp, timeout: 15,
     args: { item: 'string' },
-    desc: '在 4 格内的耕地上种下种子或作物：wheat_seeds、carrot、potato、beetroot_seeds',
+    brief: '在 4 格内的空耕地上播种',
     returns: "{item, position}",
   },
   sow: {
     op: SowOp, timeout: 30,
     args: { seed: 'string?', maxDistance: 'number?' },
-    desc: '找一块能开垦的地：走过去锄开再种下种子；seed 省略就用背包里任意种子',
+    brief: '找地、锄开、种下，一步到位',
     returns: "{item, position}",
   },
   harvest: {
     op: HarvestOp, timeout: 30,
     args: { crop: 'string?', maxDistance: 'number?' },
-    desc: '收割附近成熟的作物，会自己走过去挖；crop 省略就收小麦、胡萝卜、土豆、甜菜根',
+    brief: '收成熟作物，掉落物一起捡',
     returns: "{item, count}",
   },
   bonemeal: {
     op: BonemealOp, timeout: 15,
     args: { count: 'number?' },
-    desc: '用骨粉催熟 8 格内没熟的作物，一株催完换下一株；count 是骨粉上限，默认 3',
+    brief: '用骨粉催熟作物',
     returns: "{count, used, grown}",
   },
   breed: {
     op: BreedOp, timeout: 15,
     args: { animal: 'string?', item: 'string?' },
-    desc: '喂两只同类动物促成繁殖：默认 cow 配 wheat；鸡用 wheat_seeds、猪用 carrot',
+    brief: '喂两只同类动物繁殖',
     returns: "{target, item, count}",
   },
   fill: {
     op: FillOp, timeout: 30,
     args: { x1: 'number', y1: 'number', z1: 'number', x2: 'number', y2: 'number',
-            z2: 'number', item: 'string', hollow: 'boolean?', rel: 'boolean?' },
-    desc: '用背包方块填一片长方体，一次最多 32 格；hollow 只放外壳，用来砌墙和屋顶；'
-        + 'rel 为真时坐标相对自己',
+            z2: 'number', block: 'string', hollow: 'boolean?', rel: 'boolean?' },
+    brief: '填一片长方体，最多 32 格',
     returns: "{item, count, placed, skipped}",
   },
   dig_area: {
     op: DigAreaOp, timeout: 40,
     args: { x1: 'number', y1: 'number', z1: 'number', x2: 'number', y2: 'number',
             z2: 'number', rel: 'boolean?' },
-    desc: '清空一片长方体：拆掉旧墙、挖出房间、开门窗洞都用它，一次最多 32 格；rel 为真时坐标相对自己',
+    brief: '清空一片长方体，最多 32 格',
     returns: "{dug, skipped, volume, failed:[{x,y,z,reason}]}",
   },
   place_many: {
     op: PlaceManyOp, timeout: 40,
-    args: { item: 'string', points: 'array', rel: 'boolean?' },
-    desc: '按一串坐标放同一件方块：形状自己算好一次交给它，一次最多 24 格；rel 为真时坐标相对自己',
+    args: { block: 'string', points: 'array', rel: 'boolean?' },
+    brief: '按坐标列表放方块，最多 24 格',
     returns: "{item, placed, skipped, failed:[{x,y,z,reason}]}",
   },
   pillar: {
     op: PillarOp, timeout: 20,
-    args: { count: 'number?', item: 'string?' },
-    desc: '垫脚上升：边跳边往脚下放方块，默认 3 格、最多 16 格；头顶不能有阻挡',
+    args: { count: 'number?', block: 'string?' },
+    brief: '边跳边垫脚往上走',
     returns: "{item, count, placed, height}",
   },
   pickup: {
     op: PickupOp, timeout: 20,
     args: { item: 'string?', maxDistance: 'number?' },
-    desc: '捡地上的掉落物：自己走到物品上拾取；item 省略就捡最近的，maxDistance 默认 16 格',
+    brief: '捡地上的掉落物，背包满会先丢杂物',
     returns: "{item, count, picked, items:[{name,count}]}",
   },
   give_to_player: {
     op: GiveToPlayerOp, timeout: 30,
     args: { name: 'string', item: 'string', count: 'number?' },
-    desc: '把背包里的东西递给玩家：走到 1.5 格内丢在他脚边；count 省略就全给',
+    brief: '走到玩家身边把东西丢给他',
     returns: "{target, item, count, remaining}",
   },
   sneak: {
     op: SneakOp, timeout: 15,
     args: { count: 'number?' },
-    desc: '原地蹲下再站起若干次，用来打招呼或回应；count 默认 3，最多 10',
+    brief: '原地蹲起，用来打招呼',
     returns: "{count, position}",
   },
   jump: {
     op: JumpOp, timeout: 15,
     args: { count: 'number?' },
-    desc: '原地跳若干次，用来庆祝或引起注意；count 默认 3，最多 10',
+    brief: '原地跳，用来庆祝或引起注意',
     returns: "{count, position}",
   },
   wait: {
     op: WaitOp, timeout: 25,
     args: { until: 'array', mode: 'string?', timeoutMs: 'number?', intervalMs: 'number?' },
-    desc: '等条件成立再往下走：until 是要等的条件，任一成立即返回（mode:"all" 则要全部）；'
-        + '默认 15000 毫秒超时、200 毫秒轮询。条件两种写法：'
-        + '枚举 {type:"health",min:16}、{type:"food",min:14}、{type:"item",name,count}、'
-        + '{type:"drop",name?,maxDistance?}、{type:"player",name,maxDistance?}、'
-        + '{type:"hostile",name?,maxDistance?}、{type:"clear",maxDistance?}、'
-        + '{type:"daytime",value:true}、{type:"effect",name}；'
-        + '表达式 {path:"health",op:"gte",value:16}，path 可用 '
-        + 'health/food/oxygen/time.daytime/drops.count/players.count/hostiles.count、'
-        + 'inventory.<名字>、players.<名字>.distance，op 可用 gte/lte/gt/lt/eq/ne',
+    brief: '等某个条件成立再往下走',
     returns: "{met:[string], wanted, health, food, position}",
   },
 };
+
+// 参数类型的缩写：数字是常态，省掉不写，其余标出来
+const TYPE_ABBR = {
+  string: 'str', boolean: 'bool', object: 'obj', array: 'arr', stringOrArray: 'str|arr',
+};
+
+/**
+ * 参数签名：相邻同类型合并成一组，`str?:name,item` 表示两个都可选字符串。
+ * `number` 不标类型，省下的字用来放别的信息；可选数字标 `num?:`。
+ */
+function signatureOf(args) {
+  const groups = [];
+  for (const [key, declared] of Object.entries(args || {})) {
+    if (key === 'timeoutMs') continue;
+    const base = String(declared || '').replace(/\?$/, '');
+    const optional = String(declared).endsWith('?');
+    const label = base === 'number' && !optional
+      ? '' : `${TYPE_ABBR[base] || 'num'}${optional ? '?' : ''}`;
+    const last = groups[groups.length - 1];
+    if (last && last.label === label) last.keys.push(key);
+    else groups.push({ label, keys: [key] });
+  }
+  return groups
+    .map(({ label, keys }) => (label ? `${label}:${keys.join(',')}` : keys.join(',')))
+    .join(' ');
+}
+
+/** 返回结构的字段名：只列前几个，多的用 +N 交代，细节查 guidance。 */
+function returnsOf(returns, limit = 5) {
+  const text = String(returns || '').trim();
+  const keys = [];
+  const inner = text.startsWith('{') ? text.slice(1, text.lastIndexOf('}')) : '';
+  let depth = 0;
+  let buf = '';
+  for (const ch of inner) {
+    if (ch === '{' || ch === '[') depth += 1;
+    if (ch === '}' || ch === ']') depth -= 1;
+    if (ch === ',' && depth === 0) { keys.push(buf); buf = ''; continue; }
+    buf += ch;
+  }
+  if (buf) keys.push(buf);
+  const names = keys.map((row) => row.trim().split(/[:\s|]/)[0].replace(/[{}[\]]/g, ''))
+    .filter(Boolean);
+  if (!names.length) return '';
+  if (names.length <= limit) return names.join(',');
+  return `${names.slice(0, limit).join(',')},+${names.length - limit}`;
+}
 
 /** 全量 op 清单：脚本里可调的每个 op 的名称、参数、返回结构与用途，供模型逐轮查阅。 */
 function catalog() {
   return Object.entries(OPS).map(([name, entry]) => ({
     name,
-    args: entry.args || {},
+    args: { ...(entry.args || {}), timeoutMs: 'number?' },
     returns: entry.returns || '',
-    desc: entry.desc || '',
+    signature: signatureOf(entry.args),
+    ret: returnsOf(entry.returns),
+    brief: entry.brief || '',
     scriptable: entry.scriptable !== false,
     timeout: entry.timeout || 0,
   }));
 }
 
-// 参数名的通用范围：坐标、数量这类越界值当场挡掉，别让它在游戏里静默失效
+// 参数名的通用范围：越界值当场挡掉
 const ARG_LIMITS = {
   x: [-30000000, 30000000], y: [-64, 320], z: [-30000000, 30000000],
   x1: [-30000000, 30000000], y1: [-64, 320], z1: [-30000000, 30000000],
@@ -355,23 +400,97 @@ const ARG_LIMITS = {
   radius: [1, 64], height: [1, 64], step: [1, 32], timeoutMs: [1, 600000],
 };
 
-/** 调 op 前的参数校验：不认识的键与越界的数字都报出来，模型才好改。 */
+// 声明类型的实际检查；数字也收能转成数字的字符串
+const TYPE_CHECKS = {
+  number: (value) => typeof value === 'number'
+    || (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))),
+  string: (value) => typeof value === 'string',
+  boolean: (value) => typeof value === 'boolean',
+  array: (value) => Array.isArray(value) || (value !== null && typeof value === 'object'),
+  object: (value) => value !== null && typeof value === 'object' && !Array.isArray(value),
+  stringOrArray: (value) => typeof value === 'string'
+    || (Array.isArray(value) && value.every((item) => typeof item === 'string')),
+};
+const TYPE_NAMES = {
+  number: '数字', string: '字符串', boolean: '布尔值', array: '数组或对象', object: '对象',
+  stringOrArray: '字符串或字符串数组',
+};
+
+// 取值固定几个的枚举参数
+const ENUM_ARGS = {
+  wait: { mode: ['any', 'all'] },
+  equip: { slot: ['head', 'chest', 'legs', 'feet', 'hand', 'off-hand'] },
+};
+
+// 整段传上一个 op 的返回结构时，这些只读字段放行
+const RESULT_FIELDS = ['found', 'item', 'headline', 'count', 'skipped'];
+
+// 所有 op 都认的超时参数：毫秒，覆盖声明的 timeout
+const UNIVERSAL_ARGS = ['timeoutMs'];
+
+/** 调 op 前的参数校验：不认识的键、类型不对与越界的数字都报出来。 */
 function validateArgs(name, args) {
   const entry = OPS[name];
   if (!entry) return null;
-  const declared = Object.keys(entry.args || {});
+  const declaredArgs = { ...(entry.args || {}) };
+  for (const key of UNIVERSAL_ARGS) {
+    if (!(key in declaredArgs)) declaredArgs[key] = 'number?';
+  }
+  const declared = Object.keys(declaredArgs);
+  // 位置传参多出来的值：这些值没有参数名可绑，直接拒掉
+  const extra = Array.isArray(args && args.__extra) ? args.__extra : [];
+  if (extra.length) {
+    return { ok: false, code: 'bad_args',
+      reason: `${name} 只收 ${declared.join('、')}，多给了 ${extra.map((item) => JSON.stringify(item)).join('、')}` };
+  }
   const given = Object.keys(args || {});
-  const unknown = given.filter((key) => key !== 'aside' && !declared.includes(key));
+  const acceptsResult = declared.includes('position');
+  const unknown = given.filter((key) => key !== 'aside' && key !== '__extra'
+    && !declared.includes(key)
+    && !(acceptsResult && RESULT_FIELDS.includes(key)));
   if (unknown.length) {
     return { ok: false, code: 'bad_args',
       reason: `${name} 没有参数 ${unknown.join('、')}；可用参数：${declared.join('、') || '无'}` };
   }
+  // look_at 摊开只传一个非数字值时，x 装的是玩家名
+  const lone = name === 'look_at' ? loneValue(args) : undefined;
+  const loneIsName = lone !== undefined && !Number.isFinite(Number(lone));
   for (const [key, value] of Object.entries(args || {})) {
-    const limit = ARG_LIMITS[key];
-    if (!limit || typeof value !== 'number') continue;
-    if (value < limit[0] || value > limit[1]) {
+    if (key === 'aside' || key === '__extra' || value === undefined || value === null) continue;
+    const declaredType = loneIsName && key === 'x' ? 'string' : declaredArgs[key];
+    const type = String(declaredType || '').replace(/\?$/, '');
+    const check = TYPE_CHECKS[type];
+    if (check && !check(value)) {
       return { ok: false, code: 'bad_args',
-        reason: `${name} 的 ${key} 超出范围：${limit[0]} 到 ${limit[1]}，收到 ${value}` };
+        reason: `${name} 的 ${key} 要是${TYPE_NAMES[type]}，收到 ${JSON.stringify(value)}` };
+    }
+    const limit = ARG_LIMITS[key];
+    const numeric = typeof value === 'number' ? value : Number(value);
+    if (limit && Number.isFinite(numeric)
+        && (numeric < limit[0] || numeric > limit[1])) {
+      return { ok: false, code: 'bad_args',
+        reason: `${name} 的 ${key} 超出范围：${limit[0]} 到 ${limit[1]}，收到 ${numeric}` };
+    }
+  }
+  const enums = ENUM_ARGS[name] || {};
+  for (const [key, allowed] of Object.entries(enums)) {
+    const value = (args || {})[key];
+    if (value !== undefined && !allowed.includes(value)) {
+      return { ok: false, code: 'bad_args',
+        reason: `${name} 的 ${key} 只支持 ${allowed.join('/')}，收到 ${JSON.stringify(value)}` };
+    }
+  }
+  // wait 的条件在提交时先编译一遍，类型与路径的错误当场报出
+  if (name === 'wait') {
+    const until = (args || {}).until;
+    const list = Array.isArray(until) ? until : (until ? [until] : []);
+    if (!list.length) {
+      return { ok: false, code: 'bad_args',
+        reason: 'wait 要至少给一个条件：until: [{type:"daytime", value:true}]' };
+    }
+    for (const condition of list) {
+      const one = compile(condition);
+      if (!one.ok) return { ok: false, code: 'bad_args', reason: one.reason };
     }
   }
   return null;
@@ -382,8 +501,11 @@ function createOp(name, ctx, args, options) {
   const entry = OPS[name];
   if (!entry) return null;
   const opts = options || {};
-  // 脚本里的单步不设时限，整段由 script 的预算管；直接调用按表里的 timeout
-  const timeoutMs = opts.timeoutMs !== undefined ? opts.timeoutMs : 0;
+  // 预算的唯一来源：调用方显式给的 > 模型传的 timeoutMs > 声明的 timeout
+  const asked = Number(args && args.timeoutMs);
+  const declared = entry.timeout ? entry.timeout * 1000 : 0;
+  const timeoutMs = opts.timeoutMs !== undefined ? opts.timeoutMs
+    : (Number.isFinite(asked) && asked > 0 ? asked : declared);
   const instance = new entry.op(name, ctx, args, {
     ...opts,
     timeoutMs,
@@ -396,13 +518,7 @@ function createOp(name, ctx, args, options) {
 /** 一次调用：当场执行并返回结果。 */
 async function call(ctx, op, args, options) {
   const opts = options || {};
-  const entry = OPS[op];
-  const instance = createOp(op, ctx, args, {
-    ...opts,
-    timeoutMs: opts.timeoutMs !== undefined
-      ? opts.timeoutMs
-      : ((entry && entry.timeout ? entry.timeout : 0) * 1000),
-  });
+  const instance = createOp(op, ctx, args, opts);
   if (!instance) return { ok: false, code: 'unknown_op', reason: op };
   if (instance.needsBot) {
     const missing = requireBot(ctx);
@@ -413,7 +529,10 @@ async function call(ctx, op, args, options) {
   const bad = instance.validate ? instance.validate() : null;
   if (bad) return bad;
   await instance.run();
-  return instance.toResult();
+  const result = instance.toResult();
+  // 底层抛的英文错误换成说得清的提示；参数错误已在上面拦掉，不受影响
+  if (result.ok === false) result.reason = explainError(result.reason);
+  return result;
 }
 
 module.exports = { OPS, catalog, createOp, call, validateArgs };

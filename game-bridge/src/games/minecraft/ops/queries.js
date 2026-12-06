@@ -2,14 +2,36 @@
 
 /** 查询与轻交互类 op：类内自实现，生命周期在基类。 */
 
-const Vec3 = require('vec3');
-const { requireBot, unknownBlock, pointOf, nameOf, vecOf, findPlayerEntity } = require('../util');
+const { requireBot, unknownBlock, pointOf, nameOf, vecOf, findPlayerEntity,
+  notFoundResult, loneValue } = require('../util');
 const perception = require('../perception');
-const { surveyOf } = perception;
 const { checkCommand, looksFailed } = require('../commands');
-const { waitReplies } = require('../primitives');
+const { waitReplies, pause } = require('../primitives');
 const { abortRunning } = require('../running');
 const { Op } = require('../../../runtime/op');
+
+// 服务器单行聊天上限，超出的部分会被截掉
+const CHAT_LIMIT = 256;
+// 切段发送的间隔，太密会被服务器当刷屏
+const CHAT_GAP_MS = 300;
+
+/** 按上限把长文本切成几段，优先在句读处断开，切不动就硬切。 */
+function splitChat(text) {
+  const value = String(text || '');
+  if (value.length <= CHAT_LIMIT) return [value];
+  const parts = [];
+  let rest = value;
+  while (rest.length > CHAT_LIMIT) {
+    const window = rest.slice(0, CHAT_LIMIT);
+    const cut = Math.max(window.lastIndexOf('。'), window.lastIndexOf('！'),
+      window.lastIndexOf('？'), window.lastIndexOf('\n'), window.lastIndexOf('，'));
+    const at = cut > CHAT_LIMIT / 2 ? cut + 1 : CHAT_LIMIT;
+    parts.push(rest.slice(0, at));
+    rest = rest.slice(at);
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}
 
 class StateOp extends Op {
   async execute() {
@@ -17,7 +39,6 @@ class StateOp extends Op {
     const missing = requireBot(this.ctx);
     if (missing) return missing;
     const bot = this.ctx.bot;
-    const equipment = (bot.entity && bot.entity.equipment) || {};
     const held = bot.heldItem || null;
     return { ok: true, data: {
       name: bot.username,
@@ -25,7 +46,8 @@ class StateOp extends Op {
       health: bot.health,
       food: bot.food,
       saturation: typeof bot.foodSaturation === 'number' ? bot.foodSaturation : null,
-      oxygenLevel: typeof bot.oxygenLevel === 'number' ? bot.oxygenLevel : null,
+      // 陆地上没有氧气条，这个字段省掉
+      ...(typeof bot.oxygenLevel === 'number' ? { oxygenLevel: bot.oxygenLevel } : {}),
       experience: bot.experience
         ? { level: bot.experience.level || 0, points: bot.experience.points || 0 } : null,
       time: bot.time && typeof bot.time.timeOfDay === 'number'
@@ -34,12 +56,7 @@ class StateOp extends Op {
       empty_slots: bot.inventory && typeof bot.inventory.emptySlotCount === 'function'
         ? bot.inventory.emptySlotCount() : null,
       held_item: held ? { name: held.name, count: held.count } : null,
-      armor: {
-        head: equipment[1] ? equipment[1].name : null,
-        torso: equipment[2] ? equipment[2].name : null,
-        legs: equipment[3] ? equipment[3].name : null,
-        feet: equipment[4] ? equipment[4].name : null,
-      },
+      armor: perception.armorState(bot),
       entities: perception.nearbyEntities(bot),
       players_online: perception.onlinePlayers(bot),
     } };
@@ -71,29 +88,17 @@ class LookOp extends Op {
 }
 
 /** 转头看向玩家或生物的头部，或某个坐标点；有人说话后看他就用它。 */
-/** 位置参数按 args 顺序绑成 name/x/y；三个数字落在 name、x、y 上时还原成坐标。 */
-function shiftedPoint(args) {
-  const numeric = (value) => typeof value === 'number'
-    || /^-?\d+(\.\d+)?$/.test(String(value === undefined ? '' : value));
-  if (!numeric(args.name) || !numeric(args.x) || !numeric(args.y) || args.z !== undefined) {
-    return null;
-  }
-  return new Vec3(Number(args.name), Number(args.x), Number(args.y));
-}
-
 class LookAtOp extends Op {
   async execute() {
   
     const missing = requireBot(this.ctx);
     if (missing) return missing;
     const bot = this.ctx.bot;
-    const wanted = String(this.args.name || '').trim();
-    // 位置参数按 args 顺序绑成 name/x/y；三个数字就是坐标
-    const shifted = shiftedPoint(this.args);
-    if (shifted) {
-      await bot.lookAt(shifted.offset(0, 1.6, 0), true);
-      return { ok: true, data: { headline: '转头看向指定坐标' } };
-    }
+    const args = this.args || {};
+    // 只传一个非数字值时按位置绑定会落到 x 上，那里装的是玩家名
+    const lone = loneValue(args);
+    const wanted = String(lone !== undefined && !Number.isFinite(Number(lone))
+      ? lone : (args.name || '')).trim();
     if (wanted) {
       const lower = wanted.toLowerCase();
       const target = findPlayerEntity(bot, wanted)
@@ -106,7 +111,9 @@ class LookAtOp extends Op {
       await bot.lookAt(target.position.offset(0, target.height || 1.6, 0), true);
       return { ok: true, data: { headline: `转头看向 ${wanted}` } };
     }
-    const point = pointOf(this.args);
+    const missed = notFoundResult(args);
+    if (missed) return missed;
+    const point = pointOf(args);
     await bot.lookAt(point, true);
     return { ok: true, data: { headline: '转头看向指定坐标' } };
   }
@@ -143,6 +150,8 @@ class ReadSignOp extends Op {
   
     const missing = requireBot(this.ctx);
     if (missing) return missing;
+    const missed = notFoundResult(this.args);
+    if (missed) return missed;
     const position = pointOf(this.args);
     const block = this.ctx.bot.blockAt(position);
     if (!block) return { ok: false, code: 'no_block', reason: '该坐标没有方块' };
@@ -161,55 +170,56 @@ class ReadSignOp extends Op {
   }
 }
 
+/** 一个或多个名字：数组、逗号或空白分隔的字符串都收。 */
+function nameList(value) {
+  if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
+  return String(value || '').split(/[,，\s]+/).filter(Boolean);
+}
+
 class FindBlockOp extends Op {
   async execute() {
   
     const missing = requireBot(this.ctx);
     if (missing) return missing;
-    const bad = unknownBlock(this.ctx.bot, nameOf(this.args));
-    if (bad) return { ok: false, code: 'unknown_block', reason: bad };
+    const bot = this.ctx.bot;
+    const names = nameList(this.args.block);
+    if (!names.length) {
+      return { ok: false, code: 'bad_args', reason: 'find_block 缺少方块名' };
+    }
+    // 未知的名字跳过，剩下能查的照常查；全不认识才报错
+    const known = [];
+    const skipped = [];
+    for (const name of names) {
+      if (unknownBlock(bot, name)) skipped.push(name);
+      else known.push(name);
+    }
+    if (!known.length) {
+      return { ok: false, code: 'unknown_block',
+        reason: `${skipped.join('、')} 都不是方块名` };
+    }
     const distance = Number(this.args.maxDistance || 32);
-    const block = this.ctx.bot.findBlock({
-      matching: (candidate) => candidate && candidate.name === nameOf(this.args),
+    const block = bot.findBlock({
+      matching: (candidate) => candidate && known.includes(candidate.name),
       maxDistance: distance,
     });
+    const label = known.join('、');
+    const skipNote = skipped.length ? `，跳过了不认识的 ${skipped.join('、')}` : '';
     if (!block) {
       return { ok: true, data: {
-        headline: `${distance} 格内没找到 ${nameOf(this.args)}`,
+        headline: `${distance} 格内没找到 ${label}${skipNote}`,
         found: false,
-        item: nameOf(this.args),
+        item: label,
         position: null,
+        skipped,
       } };
     }
     return { ok: true, data: {
-      headline: `最近的 ${nameOf(this.args)} 在 ${vecOf(block).x}, `
-        + `${Math.round(block.position.y)}, ${Math.round(block.position.z)}`,
+      headline: `最近的 ${block.name} 在 ${vecOf(block).x}, `
+        + `${Math.round(block.position.y)}, ${Math.round(block.position.z)}${skipNote}`,
       found: true,
       item: block.name,
       position: vecOf(block),
-    } };
-  }
-}
-
-class SurveyOp extends Op {
-  async execute() {
-  
-    const missing = requireBot(this.ctx);
-    if (missing) return missing;
-    const shape = surveyOf(this.ctx.bot, Number(this.args.radius || 48), Number(this.args.step || 4));
-    if (!shape) return { ok: false, code: 'not_ready', reason: '状态还没就绪' };
-    const names = shape.top.slice(0, 4).map((item) => `${item.name}×${item.count}`);
-    const extras = [];
-    if (shape.trees) extras.push(`树 ${shape.trees}`);
-    if (shape.water) extras.push(`水 ${shape.water}`);
-    if (shape.lava) extras.push(`岩浆 ${shape.lava}`);
-    if (shape.farmland) extras.push(`耕地 ${shape.farmland}`);
-    if (shape.crops) extras.push(`作物 ${shape.crops}`);
-    if (shape.ores.length) extras.push(`矿 ${shape.ores.map((item) => item.name).join('/')}`);
-    return { ok: true, data: {
-      headline: `${shape.radius} 格内主要方块：${names.join('、') || '什么都没有'}`
-        + `${extras.length ? `；${extras.join('，')}` : ''}`,
-      shape,
+      skipped,
     } };
   }
 }
@@ -219,8 +229,23 @@ class ChatOp extends Op {
   
     const missing = requireBot(this.ctx);
     if (missing) return missing;
-    this.ctx.bot.chat(String(this.args.text || ''));
-    return { ok: true, data: { headline: `已发送：${this.args.text}` } };
+    const text = String(this.args.text || '');
+    if (!text.trim()) {
+      return { ok: false, code: 'empty_text', reason: '聊天内容为空' };
+    }
+    // 服务器单行上限 256 字符，超了会被截断；按句读切段发，别丢后半句
+    const chunks = splitChat(text);
+    for (const chunk of chunks) {
+      this.ctx.bot.chat(chunk);
+      if (chunks.length > 1) await pause(CHAT_GAP_MS);
+    }
+    return { ok: true, data: {
+      headline: chunks.length > 1
+        ? `已发送 ${chunks.length} 段：${text.slice(0, 40)}${text.length > 40 ? '…' : ''}`
+        : `已发送：${text}`,
+      text,
+      parts: chunks.length,
+    } };
   }
 }
 
@@ -231,7 +256,7 @@ class CommandOp extends Op {
     if (missing) return missing;
     if (!this.ctx.settings || !this.ctx.settings.allow_commands) {
       return { ok: false, code: 'commands_disabled',
-        reason: '指令被禁用：配置里把 allow_commands 打开才允许执行' };
+        reason: '指令被禁用，配置里 allow_commands 未开启' };
     }
     const checked = checkCommand(this.args.text);
     if (!checked.ok) {
@@ -275,4 +300,4 @@ class EnvSnapshotOp extends Op {
   }
 }
 
-module.exports = { StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp, FindBlockOp, SurveyOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp };
+module.exports = { StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp, FindBlockOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp };

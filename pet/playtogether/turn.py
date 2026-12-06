@@ -23,10 +23,8 @@ def _max_rounds() -> int:
     return config.LLM_TOOL_MAX_ROUNDS
 
 # 元工具：整批调用都是它时不占轮次配额，另设上限防死循环
-_META_TOOL_NAMES = frozenset({"plan__set"})
+_META_TOOL_NAMES = frozenset({"plan__create", "plan__update"})
 _META_MAX_ROUNDS = 99
-
-_TURN_STEPS = prompts.TURN_STEPS
 
 _STEER_LEAD = "刚刚又出现了这些情况："
 
@@ -45,10 +43,7 @@ def _age_text(ts: float, now: float) -> str:
 
 
 def _block_of(entries: list, now: float = 0.0) -> list[tuple[str, str, list]]:
-    """按类型把条目分块，同类型的合成一块，顺序按首次出现。
-
-    `label` 为空的类型不进 user 段。
-    """
+    """按类型把条目分块，同类型合成一块，顺序按首次出现。"""
     blocks: dict[str, tuple[str, str, list]] = {}
     for entry in entries:
         try:
@@ -67,6 +62,11 @@ def _block_of(entries: list, now: float = 0.0) -> list[tuple[str, str, list]]:
     return list(blocks.values())
 
 
+def _entry_types(entries: list) -> tuple:
+    """本轮条目的类型名，按到达顺序。"""
+    return tuple(getattr(entry, "type", "") for entry in entries)
+
+
 def _image_parts(images: list) -> list:
     """工具返回的图片排成一条 user 消息；tool 角色只承载文本。"""
     parts = [{"type": "text", "text": "附图：本轮工具读取到的画面。"}]
@@ -83,7 +83,8 @@ class PlaytogetherTurn:
     def __init__(self, complete, playtogether_name: str, guide=None, tools=None, observe=None,
                  history=None, record_tool_events=None, memory=None,
                  narrate=None, speak_aside=None, max_rounds: int | None = None,
-                 now=None, owns=None, note=None, vision=None, steer=None, plan=None):
+                 now=None, owns=None, note=None, vision=None, steer=None, plan=None,
+                 turn_steps=None):
         self._complete = complete
         self._playtogether_name = playtogether_name
         self._guide = guide or (lambda: "")
@@ -101,6 +102,7 @@ class PlaytogetherTurn:
         self._vision = vision or (lambda: False)
         self._steer = steer
         self._plan = plan
+        self._turn_steps = turn_steps or (lambda scene: "")
 
     @property
     def max_rounds(self) -> int:
@@ -126,11 +128,22 @@ class PlaytogetherTurn:
             why.append(note)
         if len(why) > 1:
             blocks.append("\n\n".join(why))
-        current = "\n\n".join(blocks) + "\n\n" + _TURN_STEPS
+        current = "\n\n".join(blocks)
+        steps = self._steps_text(entries)
+        if steps:
+            current = current + "\n\n" + steps
         return [
             *self._merge_system(self._history(skip)),
             {"role": "user", "content": current},
         ]
+
+    def _steps_text(self, entries: list) -> str:
+        """本游戏给的行动步骤：把本轮条目类型交给游戏，场景由它自己判。"""
+        try:
+            return self._turn_steps(_entry_types(entries)) or ""
+        except Exception as e:
+            logger.warning(f"[PlaytogetherTurn] turn_steps failed: {e}")
+            return ""
 
     def _merge_system(self, history: list) -> list:
         """把历史里的 system 消息并进主 system 提示：部分后端要求 system 唯一且位于首位。"""
@@ -167,11 +180,7 @@ class PlaytogetherTurn:
             return ""
 
     def _converse(self, messages: list, token: object | None = None) -> PlaytogetherSessionOutput:
-        """调模型；模型请求工具时先播这一轮的台词，再执行工具。
-
-        `token` 是协作式取消令牌，与 `is_current` 配对：工具轮次边界上令牌失效就收手，
-        不再发起下一次调用，也不再下发工具。
-        """
+        """调模型；请求工具时先播台词再执行工具，令牌失效即收手。"""
         tools = self._tools()
         content = ""
         calls: list = []
@@ -204,7 +213,7 @@ class PlaytogetherTurn:
                     f"[PlaytogetherTurn] reached MAX_TOOL_ROUNDS={rounds} "
                     f"(pruned={budget.pruned})")
                 return parse(content)
-            # 工具调用那一轮的正文先播出去：动作一旦下发就会在游戏里发生
+            # 工具调用那一轮的正文先播出去
             output = parse(content)
             if output.summary:
                 # 工具轮的 Summary 不进结果也不进历史，留一条记录便于观察收敛
@@ -270,10 +279,7 @@ class PlaytogetherTurn:
 
     def _with_tool_round(self, messages: list, content: str, calls: list, budget=None,
                          token: object | None = None) -> list:
-        """执行一批工具，把调用与结果按协议追加成消息；超长结果按预算裁剪。
-
-        工具读到的画面另起一条 user 消息附在图后，通道不可读图时丢掉。
-        """
+        """执行一批工具，把调用与结果按协议追加成消息，超长结果按预算裁剪。"""
         assistant = {"role": "assistant", "tool_calls": [
             {"id": call["id"], "name": call["name"], "arguments": call["arguments"]}
             for call in calls]}
@@ -306,10 +312,7 @@ class PlaytogetherTurn:
 
 
 def describe_tool_call(call: dict, batch) -> str:
-    """把一次工具调用翻成一行给人看的记录。
-
-    游戏工具的 op 在 `script` 的 code 里，这里按出现顺序列出 op 名与成败。
-    """
+    """把一次工具调用翻成一行记录；游戏工具按 script 的 code 列出 op 名与成败。"""
     name = _short_name(call.get("name", ""))
     ok = bool(getattr(getattr(batch, "result", None), "ok", False))
     mark = "成功" if ok else "失败"
@@ -330,10 +333,7 @@ def _short_name(name: str) -> str:
 
 
 def _tool_detail(call: dict) -> str:
-    """调用的关键参数摘要；脚本类给出 op 清单。
-
-    玩家原话与自由文本不记：日志保持客观，也避免把人称带进来。
-    """
+    """调用的关键参数摘要；脚本类给出 op 清单，玩家原话与自由文本不记。"""
     try:
         args = json.loads(call.get("arguments") or "{}")
     except (json.JSONDecodeError, TypeError):

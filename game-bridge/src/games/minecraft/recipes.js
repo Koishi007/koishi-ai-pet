@@ -72,7 +72,7 @@ function buildRecipeTree(bot, itemName, count, depth, seen = new Set()) {
     if (!entry || entry.id === null || entry.id === undefined) continue;
     const name = itemNameOf(bot, entry.id);
     if (!name) continue;
-    // 配方库对「1 原木出 4 木板」这类给出负数，按比例折算，取绝对值即所需原料
+    // 配方库用负数表示产出，取绝对值即所需原料
     const unit = Math.abs(entry.count || 1);
     tally[name] = (tally[name] || 0) + unit * crafts;
   }
@@ -89,7 +89,7 @@ function buildRecipeTree(bot, itemName, count, depth, seen = new Set()) {
            ingredients, raw };
 }
 
-/** 把合成树压成一行可读文本；只到第二层，免得事件里塞太多。 */
+/** 把合成树压成一行可读文本，只到第二层。 */
 function describeTree(tree) {
   const parts = tree.ingredients
     .slice(0, 6)

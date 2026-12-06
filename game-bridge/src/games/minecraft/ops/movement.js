@@ -9,9 +9,9 @@ const {
 } = require('../navigation');
 const {
   findNearestBlock, findPlayerEntity, unknownBlock, physicsStalled, haltPath, vecOf,
-  pointOf, nameOf, ENTITY_KEYS,
+  pointOf, nameOf, ENTITY_KEYS, notFoundResult,
 } = require('../util');
-const { goalsNear } = require('../primitives');
+const { goalsNear, goalsFor } = require('../primitives');
 const { log } = require('../../../log');
 const { Op } = require('../../../runtime/op');
 
@@ -19,11 +19,13 @@ class GotoOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
+    const missed = notFoundResult(this.args);
+    if (missed) return missed;
     const range = Number(this.args.range || 1);
     const target = pointOf(this.args);
     await walkTo(this.ctx, `goto (${target.x}, ${target.y}, ${target.z})`,
-                 goalsNear(target.x, target.y, target.z, range),
-                 Number(this.args.timeoutMs || 60000));
+                 goalsFor(bot, target.x, target.y, target.z, range),
+                 this.within(Number(this.args.timeoutMs || this.remainingMs())));
     if (this.cancelled) throw new Error('已取消');
     return { ok: true, data: {
       headline: `走到 (${target.x}, ${target.y}, ${target.z})`,
@@ -36,6 +38,21 @@ class GotoBlockOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
+    const missed = notFoundResult(this.args);
+    if (missed) return missed;
+    // 允许直接把 find_block 的结果传进来，省一次查找
+    if (this.args.position) {
+      const target = pointOf(this.args);
+      await walkTo(this.ctx, `goto_block (${target.x}, ${target.y}, ${target.z})`,
+                   goalsFor(bot, target.x, target.y, target.z, 2),
+                   this.within(Number(this.args.timeoutMs || this.remainingMs())));
+      if (this.cancelled) throw new Error('已取消');
+      return { ok: true, data: {
+        headline: `走到 (${target.x}, ${target.y}, ${target.z}) 旁边`,
+        item: String(this.args.item || ''),
+        position: vecOf({ position: target }),
+      } };
+    }
     const distance = Number(this.args.maxDistance || 48);
     const wanted = nameOf(this.args);
     const bad = unknownBlock(bot, wanted);
@@ -44,8 +61,8 @@ class GotoBlockOp extends Op {
     if (!block) throw new Error(`${distance} 格内没找到 ${wanted}`);
     const position = block.position;
     await walkTo(this.ctx, `goto_block ${wanted}`,
-                 goalsNear(position.x, position.y, position.z, 2),
-                 Number(this.args.timeoutMs || 60000));
+                 goalsFor(bot, position.x, position.y, position.z, 2),
+                 this.within(Number(this.args.timeoutMs || this.remainingMs())));
     if (this.cancelled) throw new Error('已取消');
     return { ok: true, data: {
       headline: `走到 ${wanted} 旁边`,
@@ -73,11 +90,13 @@ class ExploreOp extends Op {
     let stopReason = '';
     for (let index = 0; index < segments; index += 1) {
       if (this.cancelled) { stopReason = '已取消'; break; }
+      if (this.remainingMs() <= 0) { stopReason = '到时限'; break; }
       const here = bot.entity.position;
       const target = here.offset(stepX * EXPLORE_SEGMENT, 0, stepZ * EXPLORE_SEGMENT);
       try {
         await walkTo(this.ctx, `explore ${index + 1}/${segments}`,
-                     goalsNear(target.x, here.y, target.z, 3), EXPLORE_SEGMENT_TIMEOUT_MS);
+                     goalsNear(target.x, here.y, target.z, 3),
+                     this.within(EXPLORE_SEGMENT_TIMEOUT_MS));
       } catch (error) {
         stopReason = error.message;
         break;
@@ -124,7 +143,7 @@ class FollowOp extends Op {
       log('nav', `已在 ${range} 格内，跟随只在对方移动时生效`);
     }
   
-    // 目标站着不动时停在原地是正常的，只看位置、不判卡住
+    // 目标不动时停在原地是正常的，只看位置
     const watch = watchProgress(bot, `follow ${name}`, 0);
     let noPath = 0;
     let lastStatus = '';

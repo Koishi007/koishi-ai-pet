@@ -508,7 +508,7 @@ class PetAgent(QObject):
             message = kwargs.get("message") or ""
             session = get_playtogether_session()
             if message:
-                session.push("query", message)
+                session.push("normal_chat", message)
                 self._record_chat_history(message)
                 session.pump()
             return

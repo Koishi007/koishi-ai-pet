@@ -29,10 +29,11 @@ PYTHON_MODULES = ("websockets",)
 # 世界事件只在触发它的那一轮呈现；chat 与 whisper 是玩家话语，要跨轮可见。
 # 运行记录标题用客观说法，不带人称：模型看着的 label 在 prompt_guide 的 _EVENT_HINTS
 _PLAYTOGETHER_EVENT_TYPES = (
-    ("chat", Delivery.STEER, True, True, True, False, "玩家发言"),
+    ("minecraft_chat", Delivery.STEER, True, True, True, False, "玩家发言"),
     ("chat overheard", Delivery.AMBIENT, False, False, False, True, "旁人闲聊"),
-    ("hurt", Delivery.STEER, True, True, False, True, "角色受伤"),
-    ("targeted", Delivery.STEER, True, True, False, True, "被敌对生物锁定"),
+    # 挨打与锁定只叫醒、不停手：还手时被打断会让战斗半途而废
+    ("hurt", Delivery.STEER, True, False, False, True, "角色受伤"),
+    ("targeted", Delivery.STEER, True, False, False, True, "被敌对生物锁定"),
     ("death", Delivery.STEER, True, False, False, True, "角色死亡"),
     ("respawn", Delivery.STEER, True, False, False, True, "角色重生"),
     ("inventory", Delivery.AMBIENT, False, False, False, True, "背包变化"),
@@ -52,7 +53,7 @@ _PLAYTOGETHER_EVENT_TYPES = (
     # 不死图腾被消耗：血刚见过底，模型要立刻知道
     ("totem_pop", Delivery.STEER, True, False, False, True, "图腾触发"),
     # 私聊：单聊只发给一个人，与公共聊天同样打断当前动作
-    ("whisper", Delivery.STEER, True, True, True, False, "玩家私聊"),
+    ("minecraft_whisper", Delivery.STEER, True, True, True, False, "玩家私聊"),
     # 玩家进出：进服那一刻的名单同步由桥侧过滤，这里只接真实进出
     ("player_joined", Delivery.AMBIENT, False, False, False, True, "玩家上线"),
     ("player_left", Delivery.AMBIENT, False, False, False, True, "玩家离线"),

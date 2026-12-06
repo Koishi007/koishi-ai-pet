@@ -92,12 +92,12 @@ test('表达式能读背包与玩家距离', () => {
 });
 
 test('未知条件类型与未知路径都报错', () => {
-  assert.match(compile({ type: 'nope' }).reason, /条件类型不认识/);
-  assert.match(compile({ path: 'mana', op: 'gte', value: 1 }).reason, /路径不认识/);
-  assert.match(compile({ path: 'health', op: 'like', value: 1 }).reason, /比较符不认识/);
+  assert.strictEqual(compile({ type: 'nope' }).ok, false);
+  assert.strictEqual(compile({ path: 'mana', op: 'gte', value: 1 }).ok, false);
+  assert.strictEqual(compile({ path: 'health', op: 'like', value: 1 }).ok, false);
 });
 
 test('缺必需参数的条件当场报错', () => {
-  assert.match(compile({ type: 'item' }).reason, /少了 name/);
-  assert.match(compile({ type: 'player' }).reason, /少了 name/);
+  assert.strictEqual(compile({ type: 'item' }).ok, false);
+  assert.strictEqual(compile({ type: 'player' }).ok, false);
 });

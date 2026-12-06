@@ -126,15 +126,17 @@ class TestPromptGuide:
         adapter = make_adapter()
         adapter.client.catalog = [
             {"name": "goto", "args": {"x": "number", "range": "number?"},
-             "returns": "{position:{x,y,z}}", "desc": "寻路到坐标"},
-            {"name": "script", "args": {"code": "string"}, "desc": "脚本自身不列",
+             "signature": "x num?:range", "ret": "position",
+             "brief": "走到坐标旁", "returns": "{position:{x,y,z}}"},
+            {"name": "script", "args": {"code": "string"},
              "scriptable": False},
-            {"name": "voxel_snapshot", "args": {}, "desc": "体素数据不列",
+            {"name": "voxel_snapshot", "args": {},
              "scriptable": False},
         ]
         text = adapter.prompt_guide()
-        # 清单只留名字与参数，说明与返回结构在 guidance 里
-        assert "goto(x,range)" in text
+        # 清单给签名、回执字段与一句用途，完整说明在 guidance 里
+        assert "goto(x num?:range) -> position" in text
+        assert "走到坐标旁" in text
         assert "- script(" not in text
         assert "voxel_snapshot" not in text
 
@@ -171,8 +173,8 @@ class TestRhythm:
         assert adapter.urgent_gap_ms("hurt") > 0
         assert adapter.urgent_gap_ms("targeted") > 0
         assert adapter.urgent_gap_ms("death") == 0
-        assert adapter.urgent_gap_ms("chat") == 0
-        assert adapter.urgent_gap_ms("query") == 0
+        assert adapter.urgent_gap_ms("minecraft_chat") == 0
+        assert adapter.urgent_gap_ms("normal_chat") == 0
 
     def test_rhythm_reads_bridge_cache(self):
         client = FakeClient()
@@ -452,6 +454,25 @@ class TestGuidance:
         text = prompt_guide.guide_text([])
         for topic in guidance.topics():
             assert topic in text
+
+
+class TestTurnSteps:
+    def test_dialog_when_player_speaks(self):
+        from pet.playtogether.minecraft.prompt_guide import turn_steps
+
+        for kind in ("minecraft_chat", "minecraft_whisper", "normal_chat"):
+            assert turn_steps((kind,)) == turn_steps(("minecraft_chat",)), kind
+
+    def test_self_drive_without_player_talk(self):
+        from pet.playtogether.minecraft.prompt_guide import turn_steps
+
+        assert turn_steps(("self_start",)) != turn_steps(("minecraft_chat",))
+        assert turn_steps(()) == turn_steps(("self_start",))
+
+    def test_other_events_stay_on_self_drive(self):
+        from pet.playtogether.minecraft.prompt_guide import turn_steps
+
+        assert turn_steps(("hurt", "targeted")) == turn_steps(())
 
 
 class TestTerminal:

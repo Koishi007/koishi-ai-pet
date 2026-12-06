@@ -6,6 +6,7 @@ module.exports = {
   ...require('./queries'),
   ...require('./movement'),
   ...require('./blocks'),
+  ...require('./fluids'),
   ...require('./crafting'),
   ...require('./farming'),
   ...require('./life'),

@@ -180,7 +180,6 @@ class TestStubBridge:
         try:
             client.start()
             assert [op["name"] for op in client.catalog] == ["state", "goto", "echo"]
-            assert client.catalog[0]["desc"]
         finally:
             client.stop()
             proc.stop()

@@ -216,6 +216,17 @@ function snapshotInventory(bot) {
   }));
 }
 
+/**
+ * 身上穿着的护甲：背包窗口 5 到 8 格固定是头、胸、腿、脚。
+ * `bot.entity.equipment` 的下标是装备槽位，1 号是副手或靴子，不能按它取名。
+ */
+function armorState(bot) {
+  const slots = (bot && bot.inventory && bot.inventory.slots) || [];
+  const nameOfSlot = (slot) => (slots[slot] && slots[slot].name) || null;
+  return { head: nameOfSlot(5), torso: nameOfSlot(6),
+    legs: nameOfSlot(7), feet: nameOfSlot(8) };
+}
+
 /** 自身状态效果：中毒、加速、夜视这类直接影响决策的效果。 */
 function selfEffects(bot) {
   if (!bot || !bot.entity || !bot.entity.effects) return [];
@@ -300,6 +311,6 @@ function observe(ctx) {
 }
 
 module.exports = {
-  freshState, pushChat, nearbyEntities, snapshotInventory, selfEffects,
+  freshState, pushChat, nearbyEntities, snapshotInventory, armorState, selfEffects,
   onlinePlayers, bossBars, hostilesNear, dangerOf, farmOf, surveyOf, observe,
 };

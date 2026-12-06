@@ -61,7 +61,7 @@ function within(distance, limit) {
   return distance !== null && distance <= Number(limit);
 }
 
-// 每类条件必须给的参数：缺了直接报错，别让条件静默成立
+// 每类条件必须给的参数：缺了直接报错
 const REQUIRED = {
   item: ['name'],
   player: ['name'],

@@ -110,7 +110,7 @@ def harness(**kwargs) -> Harness:
 class TestStartRun:
     def test_urgent_entry_starts_run(self):
         h = harness()
-        h.session.push("query", "过来帮我")
+        h.session.push("normal_chat", "过来帮我")
         h.session.pump()
         assert h.session.busy is False
         assert len(h.turns) == 1
@@ -152,7 +152,7 @@ class TestStartRun:
         h = harness(adapter=FakeAdapter({"hurt_probe": 5000}))
         h.session.push("hurt_probe", "被打了一下")
         h.session.pump()
-        h.session.push("query", "过来")
+        h.session.push("normal_chat", "过来")
         h.session.pump()
         assert len(h.turns) == 2
 
@@ -160,7 +160,7 @@ class TestStartRun:
         pending = []
         h = harness()
         h.session._run_in_background = pending.append
-        h.session.push("query", "过来帮我")
+        h.session.push("normal_chat", "过来帮我")
         h.session.pump()
         assert h.session.busy is True
         assert len(pending) == 1
@@ -174,7 +174,7 @@ class TestStartRun:
         pending = []
         h = harness()
         h.session._run_in_background = pending.append
-        h.session.push("query", "过来帮我")
+        h.session.push("normal_chat", "过来帮我")
         h.session.pump()
         h.session.push("hurt_probe", "完成")
         h.session.pump()
@@ -188,7 +188,7 @@ class TestStartRun:
         pending = []
         h = harness(min_turn_gap_ms=3000)
         h.session._run_in_background = pending.append
-        h.session.push("query", "过来帮我")
+        h.session.push("normal_chat", "过来帮我")
         h.session.pump()
         h.session.push("hurt_probe", "完成")
         pending[0]()
@@ -201,19 +201,19 @@ class TestStartRun:
 class TestTurnGap:
     def test_gap_blocks_second_run(self):
         h = harness(min_turn_gap_ms=3000)
-        h.session.push("query", "第一次")
+        h.session.push("normal_chat", "第一次")
         h.session.pump()
         assert len(h.turns) == 1
-        h.session.push("query", "第二次")
+        h.session.push("normal_chat", "第二次")
         h.session.pump()
         assert len(h.turns) == 1
         assert len(h.scheduled) == 1
 
     def test_recheck_fires_after_remaining_time(self):
         h = harness(min_turn_gap_ms=3000)
-        h.session.push("query", "第一次")
+        h.session.push("normal_chat", "第一次")
         h.session.pump()
-        h.session.push("query", "第二次")
+        h.session.push("normal_chat", "第二次")
         h.session.pump()
         delay, _callable = h.scheduled[-1]
         assert 0.0 < delay <= 3.0
@@ -223,9 +223,9 @@ class TestTurnGap:
 
     def test_gap_timer_is_scheduled_once(self):
         h = harness(min_turn_gap_ms=3000)
-        h.session.push("query", "第一次")
+        h.session.push("normal_chat", "第一次")
         h.session.pump()
-        h.session.push("query", "第二次")
+        h.session.push("normal_chat", "第二次")
         for _ in range(3):
             h.session.pump()
         assert len(h.scheduled) == 1
@@ -235,14 +235,14 @@ class TestHold:
     def test_game_hold_blocks_run(self):
         h = harness()
         h.session.set_game_hold("倒地不起")
-        h.session.push("query", "过来")
+        h.session.push("normal_chat", "过来")
         h.session.pump()
         assert h.turns == []
 
     def test_model_hold_released_by_urgent_entry(self):
         h = harness()
         h.session.set_model_hold(True)
-        h.session.push("query", "过来")
+        h.session.push("normal_chat", "过来")
         assert not h.session.hold
         h.session.pump()
         assert len(h.turns) == 1
@@ -256,7 +256,7 @@ class TestHold:
     def test_game_hold_not_released_by_urgent_entry(self):
         h = harness()
         h.session.set_game_hold("倒地不起")
-        h.session.push("query", "过来")
+        h.session.push("normal_chat", "过来")
         assert h.session.hold == "倒地不起"
 
     def test_game_hold_owns_the_sentence(self):
@@ -277,7 +277,7 @@ class TestHold:
     def test_game_hold_follows_observation(self):
         adapter = StateAdapter({"position": [0, 64, 0]}, "倒地不起")
         h = harness(adapter=adapter)
-        h.session.push("query", "过来")
+        h.session.push("normal_chat", "过来")
         h.session.tick()
         assert h.turns == []
         adapter.note = ""
@@ -303,7 +303,7 @@ class TestPumpReentry:
             seen.append(h.session._pumping)
             h.session.pump()
 
-        h.session.push("query", "过来")
+        h.session.push("normal_chat", "过来")
         h.session._dispatch = lambda fn: (reenter(), fn())
         h.session.pump()
         assert seen and all(flag is True for flag in seen)
@@ -316,7 +316,7 @@ class TestPumpReentry:
 
     def test_control_behind_waking_entry_runs_after_take(self):
         h = harness()
-        h.session.push("query", "过来")
+        h.session.push("normal_chat", "过来")
         h.session.push("end", "")
         h.session.pump()
         assert h.session.has_active_session() is False
@@ -326,7 +326,7 @@ class TestFailureAndStaleCallbacks:
     def test_first_failure_retries_then_blocks(self):
         h = harness()
         h.session._run_in_background = lambda fn: None
-        h.session.push("query", "过来")
+        h.session.push("normal_chat", "过来")
         h.session.pump()
         run_id = h.session._run_id
         h.session._run_episode = lambda entries, note: None
@@ -339,7 +339,7 @@ class TestFailureAndStaleCallbacks:
 
     def test_stale_run_id_is_dropped(self):
         h = harness()
-        h.session.push("query", "过来")
+        h.session.push("normal_chat", "过来")
         h.session.pump()
         spoken = []
         h.session._speak = spoken.append
@@ -365,7 +365,7 @@ class TestSnapshot:
     def test_busy_reported_while_turn_pending(self):
         h = harness()
         h.session._run_in_background = lambda fn: None
-        h.session.push("query", "过来")
+        h.session.push("normal_chat", "过来")
         h.session.pump()
         assert h.session.snapshot()["busy"] is True
 
@@ -374,7 +374,7 @@ class TestSteering:
     def test_urgent_entry_waits_in_steering_box_while_busy(self):
         h = harness()
         h.session._set_busy(True)
-        h.session.push("query", "别挖了")
+        h.session.push("normal_chat", "别挖了")
         h.session.pump()
 
         assert h.turns == []
@@ -384,7 +384,7 @@ class TestSteering:
     def test_unused_steering_returns_to_inbox(self):
         h = harness()
         h.session._set_busy(True)
-        h.session.push("query", "别挖了")
+        h.session.push("normal_chat", "别挖了")
         h.session.pump()
         h.session._set_busy(False)
         h.session.pump()
@@ -397,7 +397,7 @@ class TestPersistence:
     def test_pushed_entries_are_recorded_by_type(self):
         recorded = []
         h = harness(record_entry=lambda type_id, text: recorded.append((type_id, text)))
-        h.session.push("query", "过来帮我")
+        h.session.push("normal_chat", "过来帮我")
         h.session.push("end", "")
         assert recorded == [("user_msg", "过来帮我")]
 

@@ -123,26 +123,31 @@ def _session_handler(client, op_name: str, call_timeout_s=None):
                                    timeout_s=call_timeout_s)
         except BridgeError as e:
             return {"error": e.reason or e.code, "code": e.code,
-                    "hint": _failure_hint(op_name, e.code)}
+                    "hint": _failure_hint(e.code)}
         return {"headline": data.get("headline") or f"{op_name} 完成",
                 "body": data.get("body", ""), "data": data}
 
     return _handler
 
 
-def _failure_hint(op_name: str, code: str) -> str:
-    """失败回执的下一步：脚本失败有自己的处理方式，其余按连接问题处理。"""
-    if op_name != "script":
-        return "确认桥连接正常后重试"
-    if code == "script_busy":
-        return "上一段脚本还在跑，等它结束再提交"
-    if code == "cancelled":
-        return "脚本被停（超时或被打断）：要做的事拆小或重新提交 script"
-    if code == "timeout":
-        return "脚本超过时限被停，拆成小段再提交"
-    if code == "failed":
-        return "按 reason 里的出错行改脚本，再重新提交"
-    return "确认桥连接正常后重试"
+# 失败回执的下一步：脚本层的码只有这几个，op 级失败已由沙箱收成 op_failed
+_SCRIPT_HINTS = {
+    "script_syntax": "脚本语法错：按 reason 指出的行改写法",
+    "script_runtime": "脚本运行出错：按 reason 里的出错行与异常消息改，再重新提交",
+    "op_failed": "脚本里有 op 没成功：按 reason 看出错行与已跑步骤，改这一步再提交",
+    "script_low_health": "血量掉到六成以下且身边有怪，脚本自己收手了：先处理威胁或回血，再重提剩下的动作",
+    "script_invalid": "脚本内容为空或不可执行：写一段有实际动作的代码",
+    "script_busy": "上一段脚本还在跑：等它结束再提交",
+    "script_cancelled": "脚本被停（超时或被打断）：要做的事拆小或重新提交",
+    "cancelled": "脚本被停（超时或被打断）：要做的事拆小或重新提交",
+    "timeout": "脚本超过时限被停：拆成小段再提交",
+    "not_connected": "桥断开：等重连后再试",
+    "disconnected": "桥断开：等重连后再试",
+}
+
+def _failure_hint(code: str) -> str:
+    """失败回执的下一步：按错误码给方向，认不出的按连接问题处理。"""
+    return _SCRIPT_HINTS.get(code) or "确认桥连接正常后重试"
 
 
 def _guidance_desc() -> str:

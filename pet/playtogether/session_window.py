@@ -40,10 +40,7 @@ def end_text(label: str, duration_s: float | None = None) -> str:
 
 
 def enter_session(store, label: str = "") -> str:
-    """进入游戏会话：记下桌面会话 id，切到持久保存的游戏会话。两个会话都写开局通知。
-
-    返回游戏会话 id。
-    """
+    """进入游戏会话，返回游戏会话 id；两个会话都写开局通知。"""
     parent = store.current_session_id()
     store.meta_set(PARENT_KEY, parent)
     playtogether_id = store.meta_get(GAME_KEY)
@@ -61,10 +58,7 @@ def enter_session(store, label: str = "") -> str:
 
 
 def leave_session(store, label: str = "", duration_s: float | None = None) -> str:
-    """离开游戏会话：切回桌面会话并清掉 active 键。两个会话都写收场通知。
-
-    返回桌面会话 id。
-    """
+    """离开游戏会话，返回桌面会话 id；两个会话都写收场通知。"""
     parent = store.meta_get(PARENT_KEY)
     active = store.meta_get(ACTIVE_KEY)
     desktop_id = parent or store.new_session()
@@ -115,10 +109,7 @@ def session_transcript(events: list) -> str:
 
 def write_summary(store, playtogether_session_id: str, desktop_session_id: str,
                   gateway, build_messages, start_seq: int = 0) -> bool:
-    """摊平本局事件，交一次模型调用，把摘要写回桌面会话；失败不写，返回 False。
-
-    `start_seq` 是本局开始时记下的事件序号，之前的游玩记录不进这次摘要。
-    """
+    """摊平本局事件，交一次模型调用，把摘要写回桌面会话；失败返回 False。"""
     events = [event for event in store.load(session_id=playtogether_session_id)
               if event.seq > start_seq]
     transcript = session_transcript(events)

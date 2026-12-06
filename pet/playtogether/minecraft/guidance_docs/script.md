@@ -1,26 +1,30 @@
 # 脚本：语法、失败语义与写法
 
-沙箱只提供 `bot`、`log()`、`sleep(毫秒)`。整段顺序执行，默认上限 120 秒，`timeout` 改到 300 秒以内。
+沙箱只有 `bot`、`log()`、`sleep(毫秒)`。整段顺序执行，默认上限 120 秒，`timeout` 可改到 300 秒以内。
 
 三种调用写法等价：`bot.dig({x:1,y:64,z:2})`、`bot.dig(1, 64, 2)`、`bot.dig([1, 64, 2])`。
 
 ## 失败
 
-- 任一步失败即抛异常，脚本停在原地，前面执行的步骤已经在游戏里生效。
-- 失败回执的 `reason` 含出错行原文、异常消息与已跑步骤。
-- `try/catch` 覆盖可预期的失败，例如找不到方块、缺料；`catch` 里的 `log()` 留下原因后继续往下走。
+| 情况 | 表现 |
+|---|---|
+| 任一步失败 | 抛异常，脚本停在原地，前面执行的步骤已经在游戏里生效 |
+| 查看失败原因 | 回执的 `reason` 含出错行原文、异常消息与已跑步骤 |
+| 可预期的失败 | `try/catch` 能接住，例如找不到方块、缺料；`catch` 里的 `log()` 留下原因后脚本继续 |
 
 ## 结构
 
-- 探测在前：`const s = await bot.state({})` 给出坐标、背包与附近实体。
-- 循环带显式上限，例如 `for (let i = 0; i < 6; i += 1)`；无上限的循环会撞上 120 秒时限。
-- `log()` 写进度，`return` 给结果；回执正文就是这些日志。
+| 位置 | 内容 |
+|---|---|
+| 开头 | `const s = await bot.state({})` 给出坐标、背包与附近实体 |
+| 循环 | 带显式上限，例如 `for (let i = 0; i < 6; i += 1)`；无上限的循环会撞上 120 秒时限 |
+| 结尾 | `log()` 写进度，`return` 给结果；回执正文就是这些日志 |
 
 ```js
 const s = await bot.state({});
 const target = await bot.find_block({ name: 'oak_log', maxDistance: 32 });
 if (!target.found) return '附近没有树';
-await bot.goto(target.position);
+await bot.goto(target);
 for (let i = 0; i < 3; i += 1) {
   const near = await bot.find_block({ name: 'oak_log', maxDistance: 8 });
   if (!near.found) break;

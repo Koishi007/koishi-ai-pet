@@ -637,18 +637,26 @@
 ### `plan`
 
 - 分组：`playtogether`
-- 说明：计划：写下并更新当前要做的事
+- 说明：计划：建计划并逐节点推进
 
 | 方法 | 参数 | 说明 |
 |---|---|---|
-| `set` | `items`（list, 必需） 完整的步骤列表，每次整体覆盖，最多 5 步；传空数组表示清空 | 写下或更新当前计划：items 整体覆盖，传空数组清空。要做多步的事先写计划；每做完一步就把它标成 completed、把下一步标成 in_progress；计划随时可以改，不用等这一轮结束。 |
+| `create` | `goal`（string） 这份计划要达成什么，一句话<br>`steps`（list, 必需） 按顺序列出每一步要做什么，最多 5 步 | `f'新建计划，覆盖旧计划，返回各步编号。要做多步的事先建计划；最多 {PLAN_MAX_ITEMS} 步，第一步自动置为进行中。计划已全部完成时用它开新计划。'` |
+| `update` | `id`（string） 要改的步骤编号，取自 create 或回执里的编号<br>`status`（string） pending 待办 / in_progress 进行中 / completed 已完成<br>`text`（string） 把这一步改成新的说法<br>`add`（string） 在末尾追加一步，写这一步要做什么 | 推进某一步：改状态、改说法，或追加一步。每做完一步就把它标成 completed；同一时刻只有一步能是 in_progress，要推进下一步先完成上一步。 |
 
-**`set` 返回字段**
+**`create` 返回字段**
 
 | 字段 | 类型 | 必填 | 角色 | 说明 |
 |---|---|---|---|---|
 | `headline` | string | 是 | headline | 一句话结论，进历史记录 |
-| `items` | array | 否 | data | 当前完整的步骤列表 |
+| `plan` | object | 否 | data | 计划头与全部节点：goal、created、nodes[{id,text,status,created,updated}] |
+
+**`update` 返回字段**
+
+| 字段 | 类型 | 必填 | 角色 | 说明 |
+|---|---|---|---|---|
+| `headline` | string | 是 | headline | 一句话结论，进历史记录 |
+| `plan` | object | 否 | data | 计划头与全部节点：goal、created、nodes[{id,text,status,created,updated}] |
 
 ### `terminal`
 

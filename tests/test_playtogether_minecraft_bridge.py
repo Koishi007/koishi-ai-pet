@@ -89,11 +89,16 @@ class TestOpList:
         assert listed == total
 
     def test_every_op_declares_timeout(self):
+        """timeout 必须声明；0 表示不设上限，只给常驻类 op 用。"""
         out = run_node(
             "const { OPS } = require('./src/games/minecraft/ops');"
-            "return Object.values(OPS).every("
-            "e => typeof e.timeout === 'number' && e.timeout > 0);")
-        assert out is True
+            "return { missing: Object.entries(OPS)"
+            ".filter(([, e]) => typeof e.timeout !== 'number' || e.timeout < 0)"
+            ".map(([n]) => n),"
+            " unbounded: Object.entries(OPS)"
+            ".filter(([, e]) => e.timeout === 0).map(([n]) => n) };")
+        assert out["missing"] == []
+        assert out["unbounded"] == ["follow"]
 
     def test_every_op_declares_its_return_shape(self):
         """脚本要能直接接上一步的返回值，因此每个 op 都得报返回结构。"""

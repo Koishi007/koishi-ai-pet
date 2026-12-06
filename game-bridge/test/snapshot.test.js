@@ -111,6 +111,22 @@ test('敌对生物与低血量进风险列表', () => {
   assert.strictEqual(snap.hazards.safe_to_move, false);
 });
 
+test('气泡降到 6 且在水里才报溺水风险', () => {
+  const bot = makeBot({ oxygenLevel: 6 });
+  bot.entity.isInWater = true;
+  const snap = envSnapshot(bot, ctx, 'standard');
+  const types = snap.hazards.hazards.map((item) => item.type);
+  assert.ok(types.includes('drowning'));
+});
+
+test('气泡还有 7 时不报溺水风险', () => {
+  const bot = makeBot({ oxygenLevel: 7 });
+  bot.entity.isInWater = true;
+  const snap = envSnapshot(bot, ctx, 'standard');
+  const types = snap.hazards.hazards.map((item) => item.type);
+  assert.equal(types.includes('drowning'), false);
+});
+
 test('空槽只数主背包，合成格与护甲不算空位', () => {
   const slots = new Array(46).fill(null);
   for (let slot = 9; slot < 45; slot += 1) slots[slot] = { name: 'dirt', count: 64, slot };

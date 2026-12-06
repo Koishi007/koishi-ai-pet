@@ -2,29 +2,36 @@
 
 /** 本地反应层：不经过模型，跟随物理 tick 处置；脚本占用身体时整层静默，不出手也不上报。 */
 
-const { isEdible, swingAt } = require('./util');
-const { hostilesNear } = require('./perception');
+const { isEdible, swingAt, LOW_OXYGEN } = require('./util');
+const { hostilesNear, armorState } = require('./perception');
 const { goalsNear } = require('./primitives');
+const { Movements } = require('mineflayer-pathfinder');
+const Vec3 = require('vec3');
 const { abortRunning, runningScript, settleBody } = require('./running');
 
 // 相邻两次同一反应的冷却，避免抖动式重复触发
 const REACTION_COOLDOWN_MS = 800;
 
-// 主人挨打后多少毫秒内继续替他出手
 const OWNER_HURT_WINDOW_MS = 5000;
 
-// 赶去支援的冷却：路上不重复下寻路目标
 const DEFEND_COOLDOWN_MS = 2000;
 
 const FALLING_BLOCKS = ('sand gravel concrete_powder anvil pointed_dripstone').split(' ');
 const FIRE_BLOCKS = ('lava fire soul_fire magma_block campfire soul_campfire').split(' ');
+const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
 
-// 无论如何都不上身肉搏的怪：爆炸、秒杀、远程
+const SHORE_RADIUS = 24;
+const SURFACE_HOLD_MS = 1000;
+const SURFACE_STALL_MS = 2500;
+
+// 先试远的内陆格，站不住再退近的
+const SHORE_INLAND_MIN = 1;
+const SHORE_INLAND_MAX = 2;
+
 const FLEE_ONLY = new Set(['creeper', 'warden', 'ravager', 'ghast', 'blaze']);
 
 // 手里的武器与身上的护甲决定迎战还是撤
 const WEAPON = /_(sword|axe)$/;
-const ARMOR_SLOTS = [1, 2, 3, 4];
 
 function createReactions(ctx) {
   let timer = null;
@@ -32,6 +39,9 @@ function createReactions(ctx) {
   let lastAt = {};
   let ownerHurt = null;
   let defendGoal = null;
+  let surfaceGoal = null;
+  let surfaceSince = 0;
+  let surfaceFrom = null;
 
   /** 反应冷却：同一反应在窗口内只触发一次，避免周期性抖动。 */
   function cooled(name, now, windowMs) {
@@ -82,14 +92,129 @@ function createReactions(ctx) {
       .catch(() => {});
   }
 
-  /** 快没气了：按住上浮，松手交给物理。 */
-  function surface(bot) {
-    bot.setControlState('jump', true);
-    setTimeout(() => {
-      try { bot.setControlState('jump', false); } catch (error) { /* 已断开 */ }
-    }, 800);
+  /** 站得住：不挡路的方块算空位，水不算。 */
+  function standable(block) {
+    if (!block) return false;
+    if (AIR_NAMES.has(block.name)) return true;
+    return block.boundingBox === 'empty' && !block.name.includes('water');
   }
 
+  /** 最近的岸：实心方块且上方两格站得住；找不到返回 null。 */
+  function nearestShore(bot, radius = SHORE_RADIUS) {
+    if (!bot || !bot.entity || typeof bot.findBlocks !== 'function') return null;
+    const here = bot.entity.position;
+    const positions = bot.findBlocks({
+      // 预筛区块调色板时方块没有坐标，这里不能读坐标
+      matching: (block) => Boolean(block) && block.boundingBox === 'block',
+      maxDistance: radius,
+      count: 128,
+    }) || [];
+    let best = null;
+    for (const position of positions) {
+      const block = bot.blockAt(position);
+      if (!block || block.boundingBox !== 'block') continue;
+      const feet = bot.blockAt(position.offset(0, 1, 0));
+      const head = bot.blockAt(position.offset(0, 2, 0));
+      if (!standable(feet) || !standable(head)) continue;
+      const distance = here.distanceTo(position);
+      if (!best || distance < best.distance) best = { position, distance };
+    }
+    return best;
+  }
+
+  /** 落脚点：从岸块朝内陆推 1~2 格，取站人的那一层。 */
+  function inlandSpot(bot, shore) {
+    const shoreAt = shore.position;
+    const here = bot.entity.position;
+    const standY = shoreAt.y + 1;
+    // 从水朝岸的方向取反是朝内陆；水平重合时随便挑一边
+    const dx = Math.sign(shoreAt.x - here.x) || (Math.random() < 0.5 ? 1 : -1);
+    const dz = Math.sign(shoreAt.z - here.z) || 0;
+    const usable = (x, y, z) => {
+      const below = bot.blockAt(new Vec3(x, y - 1, z));
+      const feet = bot.blockAt(new Vec3(x, y, z));
+      const head = bot.blockAt(new Vec3(x, y + 1, z));
+      return Boolean(below) && below.boundingBox === 'block'
+        && standable(feet) && standable(head);
+    };
+    for (let step = SHORE_INLAND_MAX; step >= SHORE_INLAND_MIN; step -= 1) {
+      const x = shoreAt.x + dx * step;
+      const z = shoreAt.z + dz * step;
+      // 内陆地面可能高差一格
+      for (const y of [standY, standY + 1, standY - 1]) {
+        if (usable(x, y, z)) return new Vec3(x, y, z);
+      }
+    }
+    return new Vec3(shoreAt.x, standY, shoreAt.z);
+  }
+
+  /** 溺水逃生用：默认配置在水里规划不出横向路径。 */
+  function applySwimMovements(bot) {
+    if (!bot.pathfinder || typeof bot.pathfinder.setMovements !== 'function') return;
+    try {
+      const movements = new Movements(bot);
+      movements.allowFreeMotion = true;
+      movements.liquidCost = 1;
+      movements.canDig = false;
+      movements.allow1by1towers = false;
+      movements.allowParkour = false;
+      bot.pathfinder.setMovements(movements);
+    } catch (error) { /* 注册表缺失时沿用现有配置 */ }
+  }
+
+  /** 快没气了：上浮，并游向最近的岸。 */
+  function surface(bot) {
+    const shore = nearestShore(bot);
+    try {
+      if (shore && bot.pathfinder) {
+        const at = inlandSpot(bot, shore);
+        const pending = bot.pathfinder.goal && surfaceGoal
+          && surfaceGoal.distanceTo(at) < 2;
+        if (!pending) {
+          surfaceGoal = at.clone();
+          applySwimMovements(bot);
+          bot.pathfinder.setGoal(goalsNear(at.x, at.y, at.z, 0));
+          surfaceSince = Date.now();
+          surfaceFrom = { x: bot.entity.position.x, z: bot.entity.position.z };
+        }
+      }
+      // 规划不出路或规划了但没挪动，都靠硬游脱困
+      if (!shore || !advancing(bot)) nudgeToShore(bot);
+      bot.setControlState('jump', true);
+      const timer = setTimeout(() => {
+        try { bot.setControlState('jump', false); } catch (error) { /* 已断开 */ }
+      }, SURFACE_HOLD_MS);
+      if (timer.unref) timer.unref();
+    } catch (error) { /* 控制状态在断开后不可用 */ }
+  }
+
+  /** 相对上次记录有没有横向挪动。 */
+  function advancing(bot) {
+    if (!surfaceFrom) return false;
+    return Math.hypot(bot.entity.position.x - surfaceFrom.x,
+      bot.entity.position.z - surfaceFrom.z) > 1.5;
+  }
+
+  /** 横向没进展就朝四周硬游一段。 */
+  function nudgeToShore(bot) {
+    if (!surfaceFrom || advancing(bot)) {
+      surfaceFrom = { x: bot.entity.position.x, z: bot.entity.position.z };
+      surfaceSince = Date.now();
+      return;
+    }
+    if (Date.now() - surfaceSince < SURFACE_STALL_MS) return;
+    try {
+      bot.setControlState('sprint', true);
+      bot.setControlState('forward', true);
+    } catch (error) { /* 控制状态不可用 */ }
+    setTimeout(() => {
+      try {
+        bot.setControlState('forward', false);
+        bot.setControlState('sprint', false);
+      } catch (error) { /* 已断开 */ }
+    }, 1200);
+    surfaceSince = Date.now();
+  }
   /** 后退一段：浇灭岩浆后离开原地。 */
   function retreat(bot) {
     bot.setControlState('sprint', true);
@@ -120,10 +245,9 @@ function createReactions(ctx) {
   function canFight(bot, name) {
     if (FLEE_ONLY.has(name)) return false;
     if ((bot.health || 0) <= 8) return false;
-    const equipment = (bot.entity && bot.entity.equipment) || {};
-    const hand = equipment[0];
+    const hand = bot.heldItem;
     const armed = Boolean(hand && WEAPON.test(hand.name || ''));
-    const armored = ARMOR_SLOTS.some((slot) => equipment[slot]);
+    const armored = Object.values(armorState(bot)).some(Boolean);
     return armed || armored;
   }
 
@@ -132,7 +256,7 @@ function createReactions(ctx) {
     const inDanger = blockNameAt(null);
     const above = blockNameAt([0, 1, 0]);
     if (inDanger.includes('lava') || above.includes('lava')) return true;
-    if (bot.oxygenLevel !== undefined && bot.oxygenLevel <= 6
+    if (typeof bot.oxygenLevel === 'number' && bot.oxygenLevel <= LOW_OXYGEN
         && (bot.entity.isInWater || inDanger.includes('water'))) return true;
     return FIRE_BLOCKS.includes(inDanger) || FIRE_BLOCKS.includes(above);
   }
@@ -164,15 +288,15 @@ function createReactions(ctx) {
       return;
     }
 
-    // 快没气了先浮上去
-    if (bot.oxygenLevel !== undefined && bot.oxygenLevel <= 6
+    // 快没气了先浮上去，同时游向最近的岸
+    if (typeof bot.oxygenLevel === 'number' && bot.oxygenLevel <= LOW_OXYGEN
         && (bot.entity.isInWater || inDanger.includes('water'))) {
-      if (cooled('drown', now)) {
+      if (cooled('drown', now, SURFACE_HOLD_MS)) {
         abortRunning(ctx, '快溺水');
         surface(bot);
         report({
           headline: '快没气了', act: 'surface', urgent: true, key: 'reaction:drown',
-        }, '先浮上去了');
+        }, '先浮上去，朝最近的岸游了');
       }
       return;
     }
@@ -249,7 +373,6 @@ function createReactions(ctx) {
     defendOwner();
   }
 
-  /** 主人在挨打时赶到攻击者那里；贴脸后的迎战由上面的分支接手。 */
   function defendOwner() {
     const bot = ctx.bot;
     const now = Date.now();
@@ -300,6 +423,9 @@ function createReactions(ctx) {
     lastAt = {};
     ownerHurt = null;
     defendGoal = null;
+    surfaceGoal = null;
+    surfaceSince = 0;
+    surfaceFrom = null;
   }
 
   return {
@@ -318,3 +444,5 @@ function createReactions(ctx) {
 }
 
 module.exports = { createReactions };
+
+

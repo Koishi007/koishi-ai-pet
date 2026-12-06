@@ -69,7 +69,7 @@ const PLUGINS = [
   { name: 'mineflayer-auto-eat', pick: (mod) => mod.loader,
     setup: (bot) => bot.autoEat.enableAuto() },
   { name: 'mineflayer-totem-auto', pick: (mod) => mod },
-  // 喝完药把原来的手持物换回来，免得下一个动作拿着药瓶
+  // 喝完药把原来的手持物换回来
   { name: '@nxg-org/mineflayer-auto-buff', pick: (mod) => mod.default,
     setup: (bot) => { bot.autoBuff.returnToLastItem = true; } },
   { name: 'mineflayer-mouse', pick: (mod) => mod.createMouse() },
@@ -77,7 +77,7 @@ const PLUGINS = [
 
 function injectPlugin(bot, entry) {
   const plugin = entry.pick(require(entry.name));
-  // class 也是 function，但插件是被直接调用的，class 会抛 TypeError
+  // class 也是 function，但直接调用会抛 TypeError
   if (typeof plugin !== 'function' || /^class\s/.test(plugin.toString())) {
     throw new Error('导出不是插件函数');
   }
@@ -103,7 +103,7 @@ function injectPlugins(bot) {
     + `${missing.length ? `，缺 ${missing.join('、')}` : ''}`);
 }
 
-/** 首次 spawn 之前的失败立刻报给客户端，避免它只能等到握手超时。 */
+/** 首次 spawn 之前的失败立刻报给客户端。 */
 function reportConnectFailure(headline) {
   const callback = onFailedCallback;
   if (!callback) return;
@@ -173,7 +173,7 @@ function connectBot() {
     // 正版通道下 username 是缓存键，必须与登录脚本用同一个账号；游戏内名字取自档案。
     options.username = settings.auth_account || options.username;
     // 与 login.js 一致；MinecraftJava 的 title 会被 Xbox Live 拒为 403。
-    // 显式给 authTitle 后协议库不再补 flow，必须自填，否则 Authflow 构造即报错。
+    // 显式给 authTitle 时协议库不补 flow，要自己填。
     options.authTitle = settings.auth_title || '00000000441cc96b';
     options.flow = 'live';
     if (settings.profiles_folder) options.profilesFolder = settings.profiles_folder;

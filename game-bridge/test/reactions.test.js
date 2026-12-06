@@ -11,12 +11,12 @@ function makeBot() {
   const bot = new EventEmitter();
   bot.entity = {
     position: new Vec3(0, 64, 0),
-    equipment: { 0: { name: 'iron_sword' } },
     onGround: true,
   };
+  bot.heldItem = { name: 'iron_sword' };
   bot.health = 20;
   bot.food = 20;
-  bot.inventory = { items: () => [] };
+  bot.inventory = { items: () => [], slots: [] };
   bot.players = {};
   bot.entities = {};
   bot.attacks = [];
@@ -151,7 +151,7 @@ test('只逃不打的怪：不动', async () => {
 
 test('空手时不去送死：不动', async () => {
   const bot = makeBot();
-  bot.entity.equipment = {};
+  bot.heldItem = null;
   bot.players.KoiLull = { entity: { username: 'KoiLull', position: new Vec3(6, 64, 0) } };
   addEntity(bot, 7, 'zombie', new Vec3(8, 64, 0));
   const ctx = makeCtx(bot);
@@ -187,8 +187,8 @@ test('身边有怪先处理身边的，不推 defend', async () => {
 
 test('打不过时不动：不推架高与退开', async () => {
   const bot = makeBot();
-  bot.entity.equipment = {};
-  bot.inventory = { items: () => [{ name: 'cobblestone', count: 8 }] };
+  bot.heldItem = null;
+  bot.inventory = { items: () => [{ name: 'cobblestone', count: 8 }], slots: [] };
   addEntity(bot, 1, 'zombie', new Vec3(2, 64, 0));
   addEntity(bot, 2, 'zombie', new Vec3(-2, 64, 0));
   addEntity(bot, 3, 'skeleton', new Vec3(0, 64, 2));
@@ -275,4 +275,103 @@ test('脚本结束后恢复正常出手', async () => {
     reactions.stop();
   }
   assert.equal(bot.attacks.length, 1);
+});
+
+test('快溺水：停掉脚本，上浮并寻路到最近的岸', async () => {
+  const bot = makeBot();
+  bot.entity.isInWater = true;
+  bot.oxygenLevel = 4;
+  const controls = [];
+  bot.setControlState = (name, on) => { controls.push([name, on]); };
+  bot.lookAt = async () => {};
+  const shore = { name: 'grass_block', boundingBox: 'block', position: new Vec3(6, 63, 0) };
+  bot.findBlocks = () => [shore.position];
+  // 岸块上方是空气，其余格子也都是空气
+  bot.blockAt = (spot) => (spot.x === 6 && spot.y === 63
+    ? { name: 'grass_block', boundingBox: 'block', position: spot }
+    : { name: 'air', boundingBox: 'empty', position: spot });
+  const ctx = makeCtx(bot);
+  scriptRunning(ctx);
+  const reactions = createReactions(ctx);
+  reactions.start();
+  try {
+    await tick(reactions, bot);
+  } finally {
+    reactions.stop();
+  }
+  assert.deepEqual(ctx.cancelled, ['快溺水']);
+  assert.ok(controls.some(([name, on]) => name === 'jump' && on === true), '应上浮');
+  assert.ok(bot.pathfinder.goal, '应下寻路目标到岸');
+  assert.ok(ctx.events.some((item) => item.payload.key === 'reaction:drown'));
+});
+
+test('上岸落点往内陆推 2 格，不贴在水线上', async () => {
+  const bot = makeBot();
+  bot.entity.isInWater = true;
+  bot.oxygenLevel = 4;
+  bot.setControlState = () => {};
+  bot.lookAt = async () => {};
+  const shore = { name: 'grass_block', boundingBox: 'block', position: new Vec3(6, 63, 0) };
+  bot.findBlocks = () => [shore.position];
+  // 岸块 y=63 与地面 y<=62 都是实心，y>=64 是空气
+  bot.blockAt = (spot) => (spot.y <= 63
+    ? { name: 'stone', boundingBox: 'block', position: spot }
+    : { name: 'air', boundingBox: 'empty', position: spot });
+  const ctx = makeCtx(bot);
+  scriptRunning(ctx);
+  const reactions = createReactions(ctx);
+  reactions.start();
+  try {
+    await tick(reactions, bot);
+  } finally {
+    reactions.stop();
+  }
+  // bot 在 x=0，岸在 x=6，内陆方向是 +x，落点应为 6+2=8
+  assert.equal(bot.pathfinder.goal.x, 8);
+  assert.equal(bot.pathfinder.goal.z, 0);
+});
+
+test('内陆方向站不住时退回岸边那一格', async () => {
+  const bot = makeBot();
+  bot.entity.isInWater = true;
+  bot.oxygenLevel = 4;
+  bot.setControlState = () => {};
+  bot.lookAt = async () => {};
+  const shore = { name: 'grass_block', boundingBox: 'block', position: new Vec3(6, 63, 0) };
+  bot.findBlocks = () => [shore.position];
+  // x>=8 下方悬空，落点应退回 7
+  bot.blockAt = (spot) => {
+    if (spot.y <= 63 && spot.x <= 7) return { name: 'stone', boundingBox: 'block', position: spot };
+    return { name: 'air', boundingBox: 'empty', position: spot };
+  };
+  const ctx = makeCtx(bot);
+  scriptRunning(ctx);
+  const reactions = createReactions(ctx);
+  reactions.start();
+  try {
+    await tick(reactions, bot);
+  } finally {
+    reactions.stop();
+  }
+  assert.equal(bot.pathfinder.goal.x, 7);
+});
+
+test('快溺水但附近没有岸：只上浮，不下寻路目标', async () => {
+  const bot = makeBot();
+  bot.entity.isInWater = true;
+  bot.oxygenLevel = 4;
+  const controls = [];
+  bot.setControlState = (name, on) => { controls.push([name, on]); };
+  bot.findBlocks = () => [];
+  const ctx = makeCtx(bot);
+  scriptRunning(ctx);
+  const reactions = createReactions(ctx);
+  reactions.start();
+  try {
+    await tick(reactions, bot);
+  } finally {
+    reactions.stop();
+  }
+  assert.ok(controls.some(([name, on]) => name === 'jump' && on === true), '应上浮');
+  assert.equal(bot.pathfinder.goal, null);
 });

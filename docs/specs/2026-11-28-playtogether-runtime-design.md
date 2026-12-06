@@ -649,12 +649,12 @@ token 经环境变量传给子进程，不走命令行参数：命令行会出�
 ```jsonc
 {"type":"event","event":"ready","game":"minecraft","catalog":[
  {"name":"goto","args":{"x":"number","y":"number","z":"number","range":"number?"},
-  "returns":"{position:{x,y,z}}",
-  "desc":"寻路到坐标，受理即返回，完成推 task_done"}
+  "returns":"{position:{x,y,z}}","signature":"x,y,z num?:range","ret":"position",
+  "brief":"走到坐标旁","scriptable":true,"timeout":10}
 ]}
 ```
 
-`catalog` 是 op 表的全量投影：脚本里可调的每个 op 都在里面，带名称、参数、返回结构与用途。适配器把它逐行写进系统提示的游戏段，模型据此知道有哪些 op、各要什么参数、返回什么结构。服务端按它校验入站 `call` 的 op 名。
+`catalog` 是 op 表的全量投影：脚本里可调的每个 op 都在里面，带名称、参数、返回结构与一句用途。适配器把它逐行写进系统提示的游戏段，模型据此知道有哪些 op、各要什么参数、返回什么结构。行内用途取自 `brief`，需要完整说明时查 `guidance` 主题文档。服务端按它校验入站 `call` 的 op 名。
 
 模型的工具面不由桥决定：桥只交出词表，哪些 op 注册成会话工具由 `pet/playtogether/minecraft/tools.py` 的 `SESSION_METHODS` 定义，即 `script` 与三个配套入口（看场面、查脚本进度、急停），游戏内操作一律写进 `script`。
 

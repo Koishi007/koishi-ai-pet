@@ -37,16 +37,16 @@ function summarize(value) {
   }
 }
 
-/** 按 keys 顺序绑定位置参数，键名末尾的 `?` 是可选标记。 */
+/** 按 keys 顺序绑定位置参数，键名末尾的 `?` 是可选标记；多出来的值挂在 __extra 上报。 */
 function bindArgs(values, keys) {
   const list = keys || [];
-  if (!list.length) return {};
   const out = {};
   for (let index = 0; index < list.length; index += 1) {
     const value = values[index];
     if (value === undefined) break;
     out[list[index].replace(/\?$/, '')] = value;
   }
+  if (values.length > list.length) out.__extra = values.slice(list.length);
   return out;
 }
 
@@ -87,12 +87,31 @@ function callOp(name, args) {
   });
 }
 
-function makeBot(ops) {
+/** 未登记的 op 名给一个空实现：这一步跳过并记一行日志，脚本继续往下跑。 */
+function skippedOp(name, log) {
+  return async () => {
+    log(`没有 ${name} 这个 op，已跳过`);
+    return undefined;
+  };
+}
+
+/** `__extra` 是位置传参多出来的值，没有对应参数名，直接报错。 */
+function checkExtra(name, args, keys) {
+  if (!args || !Array.isArray(args.__extra) || !args.__extra.length) return args;
+  const extra = args.__extra.map((item) => summarize(item)).join('、');
+  delete args.__extra;
+  const accepts = (keys || []).map((key) => key.replace(/\?$/, '')).join('、') || '无参数';
+  throw new ScriptError(`${name} 只收 ${accepts}，多给了 ${extra}`, 'bad_args');
+}
+
+/** `blocked` 是存在但脚本调不到的 op，它们保持 undefined；其余未登记的名字都跳过。 */
+function makeBot(ops, blocked, log) {
   const bot = {};
   for (const op of ops) {
     bot[op.name] = async (...values) => {
       if (cancelled) throw scriptCancelled();
-      const args = values.length === 1 ? argsOf(values[0], op.keys) : bindArgs(values, op.keys);
+      const bound = values.length === 1 ? argsOf(values[0], op.keys) : bindArgs(values, op.keys);
+      const args = checkExtra(op.name, bound, op.keys);
       const raw = await callOp(op.name, args);
       if (raw.cancelled) throw scriptCancelled();
       if (raw.ok === false) {
@@ -101,7 +120,16 @@ function makeBot(ops) {
       return raw.data !== undefined ? raw.data : raw;
     };
   }
-  return bot;
+  const reserved = new Set(blocked || []);
+  // 这几个名字留给运行时：bot 被当成 thenable 会反复调用 then
+  for (const name of ['then', 'toJSON', 'inspect', 'constructor']) reserved.add(name);
+  return new Proxy(bot, {
+    get(target, name) {
+      if (typeof name !== 'string' || name in target) return target[name];
+      if (reserved.has(name)) return undefined;
+      return skippedOp(name, log);
+    },
+  });
 }
 
 function sleep(ms) {
@@ -141,13 +169,15 @@ async function main() {
     }
   });
 
+  const writeLog = (...items) => {
+    logs.push(items.map((item) => (typeof item === 'string' ? item : summarize(item)))
+      .join(' '));
+    if (logs.length > MAX_LOGS) logs.shift();
+  };
+
   const sandbox = {
-    bot: makeBot(init.ops || []),
-    log: (...items) => {
-      logs.push(items.map((item) => (typeof item === 'string' ? item : summarize(item)))
-        .join(' '));
-      if (logs.length > MAX_LOGS) logs.shift();
-    },
+    bot: makeBot(init.ops || [], init.blocked || [], writeLog),
+    log: writeLog,
     sleep,
   };
 

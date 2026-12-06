@@ -72,7 +72,11 @@ class ScriptOp extends Op {
       return await script.run(this.ctx, this.args, this, (opName, payload) =>
         this._invoke(opName, payload));
     } catch (error) {
-      if (error instanceof script.ScriptError) this.failureText = this._failureText(error);
+      if (error instanceof script.ScriptError) {
+        this.failureText = this._failureText(error);
+        // 语法错、op 失败这些分类要进回执：Python 侧按它给不同的下一步
+        this.code = error.kind;
+      }
       throw error;
     } finally {
       this.active = false;
@@ -127,7 +131,7 @@ class ScriptOp extends Op {
     }
   }
 
-  /** 同签名的调用全局合并成一条：循环里的重复步骤不会把 steps 顶满。 */
+  /** 同签名的调用合并成一条，只记次数与最后一次结果。 */
   _record(op) {
     const key = `${op.name}(${JSON.stringify(op.args || {})})`;
     const exists = this.steps.find((step) => step.key === key);

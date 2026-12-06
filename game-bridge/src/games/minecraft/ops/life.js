@@ -14,31 +14,108 @@ const {
 } = require('../primitives');
 const { Op } = require('../../../runtime/op');
 
+// 拦着睡觉的敌对生物：只清床边这一圈，远处的够不着
+const MONSTER_NAMES = /^(zombie|husk|drowned|skeleton|stray|spider|cave_spider|witch|pillager|vindicator|phantom|creeper|slime|magma_cube|zombie_villager)$/;
+const MONSTER_RADIUS = 8;
+
+// 找床的扫描半径
+const BED_SCAN = 32;
+
 class SleepOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const bed = bot.findBlock({
-      matching: (candidate) => candidate && candidate.name.endsWith('_bed'),
-      maxDistance: 32,
-    });
-    if (!bed) throw new Error('32 格内没有床');
+    const bed = findFreeBed(bot);
+    if (!bed) throw new Error(`32 格内没有床${bedBusyNote(bot)}`);
     const time = bot.time || {};
     const night = time.timeOfDay >= 12500 || time.timeOfDay <= 1000;
-    if (!night && !bot.thunderState) throw new Error('现在不是夜晚，睡不了；等天黑再睡');
+    if (!night && !bot.thunderState) throw new Error('现在不是夜晚');
+    // 拦着睡的怪在走过去之前清掉
+    const killed = await clearNearbyMonsters(bot, this.within(15000));
+    if (killed) this.note(`清掉 ${killed} 只挡在床边的怪`);
     bot.pathfinder.setGoal(goalsNear(bed.position.x, bed.position.y, bed.position.z, 2));
-    await waitForGoal(bot, 20000);
+    // 走不到跟前也照样试：够得着就能睡，寻路失败不该让整次过夜作废
+    try {
+      await waitForGoal(bot, this.within(12000));
+    } catch (error) {
+      if (bot.entity.position.distanceTo(bed.position) > 4.5) throw error;
+    }
     try {
       await bot.sleep(bed);
     } catch (error) {
       const message = String((error && error.message) || error);
       if (/already sleeping/i.test(message)) throw new Error('已经在睡觉');
-      if (/monster/i.test(message)) throw new Error('附近有怪物，睡不了；先清掉再睡');
       if (/occupied|in use/i.test(message)) throw new Error('床被别人占着');
+      if (/monster/i.test(message)) {
+        // 清怪清在寻路前，走到跟前还被拦说明怪是新刷出来的
+        throw new Error('床边又冒出了怪物，睡不了');
+      }
       throw error;
     }
-    return { ok: true, data: { headline: '睡下了', position: vecOf(bot.entity) } };
+    return { ok: true, data: {
+      headline: killed ? `清掉 ${killed} 只怪后睡下了` : '睡下了',
+      position: vecOf(bot.entity),
+      cleared: killed,
+    } };
   }
+}
+
+/** 最近一张没人占的床；都以有人占着时返回 null。 */
+function findFreeBed(bot) {
+  const beds = bot.findBlocks({
+    matching: (candidate) => candidate && candidate.name.endsWith('_bed'),
+    maxDistance: BED_SCAN,
+    count: 8,
+  }) || [];
+  for (const position of beds) {
+    const bed = bot.blockAt(position);
+    if (!bed) continue;
+    if (isBedOccupied(bed)) continue;
+    return bed;
+  }
+  return null;
+}
+
+/** 床头或床尾被标记为 occupied 就算有人占。 */
+function isBedOccupied(bed) {
+  if (typeof bed.getProperties !== 'function') return false;
+  const props = bed.getProperties() || {};
+  return props.occupied === true || props.occupied === 'true';
+}
+
+/** 扫到了床但全被占时，把原因写进失败消息。 */
+function bedBusyNote(bot) {
+  const beds = bot.findBlocks({
+    matching: (candidate) => candidate && candidate.name.endsWith('_bed'),
+    maxDistance: BED_SCAN,
+    count: 8,
+  }) || [];
+  if (!beds.length) return '';
+  const free = beds.map((position) => bot.blockAt(position))
+    .filter((bed) => bed && !isBedOccupied(bed));
+  return free.length ? '' : '，扫到的几张床都被占着';
+}
+
+/** 打掉床边近处的敌对生物；返回清掉的只数。 */
+async function clearNearbyMonsters(bot, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  let killed = 0;
+  while (Date.now() < deadline) {
+    const near = Object.values(bot.entities || {}).find((entity) => {
+      if (!entity || entity === bot.entity || !entity.position || !entity.isValid) return false;
+      if (!MONSTER_NAMES.test(String(entity.name || ''))) return false;
+      return bot.entity.position.distanceTo(entity.position) <= MONSTER_RADIUS;
+    });
+    if (!near) break;
+    try {
+      await swingAt(bot, near);
+      killed += 1;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    } catch (error) {
+      break;
+    }
+  }
+  return killed;
 }
 
 class FishOp extends Op {
@@ -48,11 +125,27 @@ class FishOp extends Op {
     const rod = bot.inventory.items().find((item) => item.name === 'fishing_rod');
     if (!rod) throw new Error('背包里没有鱼竿');
     await bot.equip(rod, 'hand');
-    const caught = await bot.fish();
+    // bot.fish 没有超时，按本步预算收线
+    const expired = Symbol('timeout');
+    const caught = await Promise.race([
+      bot.fish(),
+      new Promise((resolve) => {
+        const handle = setTimeout(() => resolve(expired), this.remainingMs());
+        if (handle.unref) handle.unref();
+      }),
+    ]);
+    if (caught === expired) {
+      try { bot.activateItem(); } catch (error) { /* 已断开 */ }
+      return { ok: true, data: {
+        headline: '到时限没钓到，收了线',
+        item: '', count: 0, timedOut: true,
+      } };
+    }
     return { ok: true, data: {
       headline: caught ? `钓到 ${caught.name}` : '钓上来一条鱼',
       item: caught ? caught.name : '',
       count: 1,
+      timedOut: false,
     } };
   }
 }
@@ -63,6 +156,14 @@ class EatOp extends Op {
     const bot = this.ctx.bot;
     const food = bot.inventory.items().find(isEdible);
     if (!food) throw new Error('背包里没有吃的');
+    // 不饿时目标已经达成，不算失败：吃了也白吃，如实说吃饱了
+    const mode = bot.game && bot.game.gameMode;
+    if (mode !== 'creative' && typeof bot.food === 'number' && bot.food >= 20) {
+      return { ok: true, data: {
+        headline: `饥饿值 ${bot.food}/20，已经吃饱，不用吃`,
+        item: '', food: bot.food, alreadyFull: true,
+      } };
+    }
     await bot.equip(food, 'hand');
     await bot.consume();
     if (this.ctx.state) {
@@ -83,17 +184,46 @@ class AttackOp extends Op {
     const bot = this.ctx.bot;
     const wanted = nameOf(this.args, ENTITY_KEYS);
     // 玩家实体的 name 恒为 'player'，先按 username 找人，再退回实体类型名
-    const target = findPlayerEntity(bot, wanted)
+    let target = findPlayerEntity(bot, wanted)
       || Object.values(bot.entities).find(
         (entity) => entity !== bot.entity && entity.name === wanted);
     if (!target) throw new Error(`附近没有 ${wanted}`);
+    // 目标在选中后死掉或走远：换最近的同类接着打，打不到同类才算结束
+    let switched = false;
+    if (target.isValid === false || !target.position) {
+      const next = nearestSameKind(bot, wanted, target);
+      if (!next) {
+        return { ok: true, data: {
+          headline: `${wanted} 已经不在，附近也没有别的同类`,
+          target: wanted, position: vecOf(bot.entity), switched: false,
+        } };
+      }
+      target = next;
+      switched = true;
+    }
     await swingAt(bot, target);
     return { ok: true, data: {
-      headline: `攻击了 ${wanted}`,
-      target: wanted,
+      headline: switched ? `${wanted} 已经不在，改打最近的另一只` : `攻击了 ${wanted}`,
+      target: String(target.name || wanted),
       position: vecOf(target),
+      switched,
     } };
   }
+}
+
+/** 同名的最近实体；玩家按 username 找，其余按实体类型名找。 */
+function nearestSameKind(bot, wanted, exclude) {
+  const player = findPlayerEntity(bot, wanted);
+  if (player && player !== exclude && player.isValid !== false && player.position) return player;
+  const centre = bot.entity && bot.entity.position;
+  let best = null;
+  for (const entity of Object.values(bot.entities || {})) {
+    if (!entity || entity === bot.entity || entity === exclude) continue;
+    if (entity.name !== wanted || !entity.position || entity.isValid === false) continue;
+    const distance = centre ? centre.distanceTo(entity.position) : 0;
+    if (!best || distance < best.distance) best = { entity, distance };
+  }
+  return best ? best.entity : null;
 }
 
 class GiveToPlayerOp extends Op {
@@ -101,7 +231,7 @@ class GiveToPlayerOp extends Op {
   
     const bot = this.ctx.bot;
     const who = nameOf(this.args, ENTITY_KEYS);
-    if (!who) throw new Error('要递给谁，用 name 指定玩家');
+    if (!who) throw new Error('缺少玩家名');
     const target = findPlayerEntity(bot, who);
     if (!target) throw new Error(`附近没有 ${who}`);
     const wanted = nameOf(this.args, 'item', ITEM_KEYS);
@@ -110,10 +240,10 @@ class GiveToPlayerOp extends Op {
     const amount = Number(this.args.count || 0);
     const count = Math.min(item.count, amount > 0 ? amount : item.count);
     const gap = bot.entity.position.distanceTo(target.position);
-    if (gap > 32) throw new Error(`离 ${who} 太远（${Math.round(gap)} 格），先走过去`);
+    if (gap > 32) throw new Error(`离 ${who} 太远（${Math.round(gap)} 格）`);
     if (gap > 1.5) {
       bot.pathfinder.setGoal(goalsNear(target.position.x, target.position.y, target.position.z, 1));
-      await waitForGoal(bot, 20000);
+      await waitForGoal(bot, this.within(20000));
     }
     if (this.cancelled) throw new Error('已取消');
     await bot.lookAt(target.position.offset(0, 0.5, 0), true);
@@ -200,7 +330,7 @@ class WaitOp extends Op {
       if (!one.ok) throw new Error(one.reason);
       compiled.push(one);
     }
-    const timeout = Number(this.args.timeoutMs || 15000);
+    const timeout = this.within(Number(this.args.timeoutMs || 15000));
     const poll = Number(this.args.intervalMs || 200);
     const wanted = compiled.map((item) => item.text).join(anyMode ? ' 或 ' : ' 且 ');
     let snap = snapshotOf(ctx);
@@ -222,7 +352,9 @@ class WaitOp extends Op {
     }
     snap = snapshotOf(ctx);
     if (!satisfied()) {
-      throw new Error(`${Math.round(timeout / 1000)} 秒内没等到：${wanted}；`
+      const span = timeout >= 1000
+        ? `${Math.round(timeout / 1000)} 秒` : `${Math.round(timeout)} 毫秒`;
+      throw new Error(`${span}内没等到：${wanted}；`
         + `现在是血量 ${snap.health}、饱食度 ${snap.food}、背包 ${Object.keys(snap.inventory).length} 种`);
     }
     return { ok: true, data: {
@@ -237,3 +369,4 @@ class WaitOp extends Op {
 }
 
 module.exports = { SleepOp, FishOp, EatOp, AttackOp, GiveToPlayerOp, SneakOp, JumpOp, WaitOp };
+

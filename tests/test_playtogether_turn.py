@@ -64,7 +64,7 @@ class TestToolRounds:
             if steered:
                 return []
             steered.append(1)
-            return [SimpleNamespace(type="query", text="别挖了", ts=0.0)]
+            return [SimpleNamespace(type="normal_chat", text="别挖了", ts=0.0)]
 
         replies = [
             Completion(tool_calls=(ToolCall(id="c1", name="missing__op", arguments="{}"),)),
@@ -84,7 +84,7 @@ class TestToolRounds:
         assert len(gateway.calls) == 3
 
     def test_meta_tool_round_does_not_consume_budget(self):
-        call = ToolCall(id="c1", name="plan__set", arguments="{}")
+        call = ToolCall(id="c1", name="plan__update", arguments="{}")
         game, gateway = turn([Completion(tool_calls=(call,)),
                               Completion(tool_calls=(call,)),
                               Completion(content="Summary: 好了\n")], max_rounds=1)
@@ -170,12 +170,12 @@ class TestMessages:
         minecraft._register_types()
         game, gateway = turn([Completion(content="Summary: ok\n")])
         entries = [
-            Entry(seq=1, type="chat", text="帮我砍点木头", ts=0.0, urgent=True),
+            Entry(seq=1, type="minecraft_chat", text="帮我砍点木头", ts=0.0, urgent=True),
             Entry(seq=2, type="hurt", text="被打了一下", ts=0.0, urgent=True),
         ]
         game(entries, None)
         current = gateway.calls[0][0][-1]["content"]
-        chat_at = current.index(lookup("chat").label)
+        chat_at = current.index(lookup("minecraft_chat").label)
         hurt_at = current.index(lookup("hurt").label)
         assert chat_at < current.index("帮我砍点木头") < hurt_at
         assert current.index(lookup("hurt").hint) > current.index("被打了一下")
@@ -200,12 +200,31 @@ class TestMessages:
         assert current.index(spec.label) < current.index("挖了 10 个石头") < current.index(spec.hint)
 
     def test_turn_steps_close_the_user_message(self):
-        from pet.playtogether.turn import _TURN_STEPS
+        steps = "行动步骤：\n1. 探测在前。"
+        game, gateway = turn([Completion(content="Summary: ok\n")],
+                             turn_steps=lambda types: steps)
+        game([], None)
+        current = gateway.calls[0][0][-1]["content"]
+        assert current.endswith(steps)
 
+    def test_no_turn_steps_means_no_tail(self):
         game, gateway = turn([Completion(content="Summary: ok\n")])
         game([], None)
         current = gateway.calls[0][0][-1]["content"]
-        assert current.endswith(_TURN_STEPS)
+        assert "行动步骤" not in current
+
+    def test_turn_steps_receive_entry_types(self):
+        """场景判定归游戏侧，运行时只交本轮类型。"""
+        from pet.playtogether.input_queue import Entry
+
+        seen = []
+        game, gateway = turn([Completion(content="Summary: ok\n"),
+                              Completion(content="Summary: ok\n")],
+                             turn_steps=lambda types: seen.append(types) or "步骤")
+        game([Entry(seq=1, type="minecraft_chat", text="在吗", ts=1.0, urgent=False),
+              Entry(seq=2, type="hurt", text="受伤", ts=1.0, urgent=True)], None)
+        game([], None)
+        assert seen == [("minecraft_chat", "hurt"), ()]
 
     def test_queued_entry_carries_age_prefix(self):
         from pet.playtogether.input_queue import Entry

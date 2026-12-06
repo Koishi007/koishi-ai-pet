@@ -5,17 +5,47 @@
 const { fork } = require('node:child_process');
 const path = require('node:path');
 
+const perception = require('./perception');
+
 // 整段脚本的执行上限；由 Op 基类按 script 的 timeout 参数执行
 const DEFAULT_TIMEOUT_MS = 120000;
 const MAX_TIMEOUT_MS = 300000;
 // 沙箱把代码包进 async 函数，栈里的行号减去这一层才是脚本里的行
 const WRAPPER_LINE = 1;
-// 栈里的文件名要能与本模块的 script.js 区分，否则取到本模块的行号
+// 沙箱文件名，栈里靠它认出脚本所在行
 const SANDBOX_FILE = 'user-script.js';
 // 脚本跑在独立进程里：宿主对象不进沙箱，进程按 Node 权限模型禁止读写文件
 const SANDBOX_RUNNER = path.join(__dirname, 'script_sandbox.js');
 // 取消检查的间隔
 const CANCEL_POLL_MS = 50;
+// 血量低于这个比例且身边有怪时收手，交给模型处理威胁
+const RETREAT_HEALTH_RATIO = 0.6;
+// 低血时还放行的 op：逃、打、吃，自救用得上的这三类
+const SAFE_WHEN_LOW = new Set([
+  // 寻路：先跑开、跟人、找东西
+  'goto', 'goto_block', 'explore', 'follow', 'stop_follow', 'pillar',
+  // 战斗：还手、装备、护身
+  'attack', 'equip', 'sneak', 'jump',
+  // 进食与恢复
+  'eat',
+  // 纯查询与喊话，不改变身体状态，判断处境与求救要用
+  'state', 'players', 'find_block', 'scoreboard', 'read_sign', 'wait', 'look', 'look_at',
+  'chat',
+]);
+
+/**
+ * 血量掉到线下、身边还有敌对生物时，值得为它停掉脚本。
+ * `opName` 是即将下发的那一步：自救用得上的 op 照常放行。
+ */
+function lowHealthInDanger(ctx, opName) {
+  if (SAFE_WHEN_LOW.has(String(opName || ''))) return '';
+  const bot = ctx && ctx.bot;
+  if (!bot || typeof bot.health !== 'number') return '';
+  if (bot.health > 20 * RETREAT_HEALTH_RATIO) return '';
+  const threat = perception.hostilesNear(bot, 8)[0];
+  if (!threat) return '';
+  return `${threat.name} 在 ${threat.distance} 格，血量 ${Math.round(bot.health)}/20`;
+}
 
 /** 脚本异常：分类、出错行、出错那行原文与失败前的日志。 */
 class ScriptError extends Error {
@@ -82,6 +112,12 @@ function scriptOps() {
     .map((name) => ({ name, keys: Object.keys(OPS[name].args || {}) }));
 }
 
+/** 存在但脚本里调不到的 op：沙箱据此把它们保持为 undefined，而不是补空实现。 */
+function blockedOps() {
+  const { OPS } = require('./ops');
+  return Object.keys(OPS).filter((name) => OPS[name].scriptable === false);
+}
+
 /**
  * 跑一段脚本。
  * `callOp(name, args, task)` 由调用方提供，负责把 op 名字映射到实际执行。
@@ -139,6 +175,13 @@ async function run(ctx, args, current, callOp) {
         child.send({ t: 'opResult', id: message.id, cancelled: true });
         return;
       }
+      // 每步开头检查血量：低血且有怪时只放行逃、打、吃的 op
+      const danger = lowHealthInDanger(ctx, message.name);
+      if (danger) {
+        if (!settled) child.send({ t: 'cancel' });
+        fail(new ScriptError(`血量太低，停下脚本：${danger}`, 'script_low_health'));
+        return;
+      }
       let reply;
       try {
         const raw = await callOp(message.name, message.args || {}, current);
@@ -153,7 +196,7 @@ async function run(ctx, args, current, callOp) {
       if (!settled) child.send(reply);
     }
 
-    child.send({ t: 'start', code, ops });
+    child.send({ t: 'start', code, ops, blocked: blockedOps() });
   });
 
   const body = outcome.logs.slice(-20).join('\n');

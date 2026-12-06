@@ -9,7 +9,7 @@ const { Throttle, CLASSES } = require('./throttle');
 
 const REPLY_TIMEOUT_MS = 10000;
 
-/** 对端已关闭时 send 会抛错；回包失败只意味着调用方等超时，不值得让桥崩。 */
+/** 对端已关闭时 send 会抛错；回包失败按调用方超时处理。 */
 function send(socket, text) {
   if (!socket || socket.readyState !== 1) return;
   try {
@@ -171,7 +171,7 @@ class BridgeServer {
       }));
       return;
     }
-    // 免得等结果的 op 先被这里的兜底超时掐掉
+    // 兜底超时要长于 op 自己的时限
     const guardMs = Math.max(REPLY_TIMEOUT_MS, Number(entry.timeout || 0) * 1000 + 1000);
     let timer = null;
     let timedOut = false;
@@ -188,7 +188,7 @@ class BridgeServer {
         { toolCallId: checked.toolCallId }), guard]);
       clearTimeout(timer);
       if (timedOut && this._impl) {
-        // 兜底超时后动作还在跑，顺手停掉，别让桥继续操作世界
+        // 兜底超时后停掉仍在跑的动作
         this._impl.call('cancel', {}, {}).catch(() => {});
       }
       if (result && result.ok === false) {

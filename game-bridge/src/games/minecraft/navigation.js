@@ -3,10 +3,10 @@
 /** 寻路的公共件：位置格式化、卡住判定、寻路等待与视线避让。 */
 
 const { physicsStalled, haltPath, findPlayerEntity, waitForGoal } = require('./util');
-const { goalsNear } = require('./primitives');
+const { goalsNear, goalsFor } = require('./primitives');
 const { log } = require('../../log');
 
-// 这么久没挪动就判定卡住，别让模型干等到超时
+// 这么久没挪动判定卡住，不等总超时
 const STALL_MS = 10000;
 const STALL_EPSILON = 0.3;
 const PROGRESS_LOG_MS = 5000;
@@ -63,7 +63,7 @@ function watchProgress(bot, label, stallMs = STALL_MS) {
   return { stop: () => clearInterval(timer), stalled };
 }
 
-/** 寻路状态一有变化就记一行：没有这行说明 pathfinder 压根没在算。 */
+/** 寻路状态变化时记一行；没有这行说明 pathfinder 没在算。 */
 function logPathStatus(bot, label) {
   let last = '';
   const onUpdate = (result) => {
@@ -91,7 +91,7 @@ async function walkTo(ctx, label, goal, timeoutMs) {
   try {
     await Promise.race([waitForGoal(bot, timeoutMs), watch.stalled]);
   } catch (error) {
-    // 没走到就别让身体继续朝旧目标走
+    // 没走到就停身，不朝旧目标继续走
     haltPath(bot);
     throw error;
   } finally {
@@ -107,7 +107,7 @@ async function walkNear(ctx, dest, range = 4, timeoutMs = 8000) {
   if (!here || here.distanceTo(dest) <= range) return;
   try {
     await walkTo(ctx, `走近 (${dest.x}, ${dest.y}, ${dest.z})`,
-      goalsNear(dest.x, dest.y, dest.z, Math.max(1, range - 1)), timeoutMs);
+      goalsFor(bot, dest.x, dest.y, dest.z, Math.max(1, range - 1)), timeoutMs);
   } catch (error) {
     // 走不过去就停手，够不够得着由调用方判断
   }

@@ -2,6 +2,9 @@
 
 /** 一次 op 执行的生命周期：状态、超时、取消与结果；子类只写 execute()。 */
 
+// 硬超时比本步预算多 1 秒，到点收尾的 op 先上报已做的数量
+const SETTLE_MARGIN_MS = 1000;
+
 const STATUS = Object.freeze({
   QUEUED: 'queued',
   RUNNING: 'running',
@@ -139,7 +142,7 @@ class Op {
       this.headline = result === undefined ? '' : String(result);
       return;
     }
-    // 动作 op 用 {ok:false, code} 表示拒绝：保留稳定错误码，别退化成 failed
+    // 动作 op 用 {ok:false, code} 表示拒绝，保留稳定错误码
     if (result.ok === false) {
       this.code = result.code || 'failed';
       this.error = result.reason || result.code || '失败';
@@ -154,6 +157,18 @@ class Op {
     this.data = rest;
   }
 
+  /** 本步剩余预算；没设上限返回 Infinity。 */
+  remainingMs() {
+    if (!this.timeoutMs) return Infinity;
+    return Math.max(0, this.timeoutMs - (Date.now() - this.startedAt));
+  }
+
+  /** 子步骤的超时：取子步骤默认值与剩余预算的较小者。 */
+  within(defaultMs) {
+    const left = this.remainingMs();
+    return Number.isFinite(left) ? Math.min(defaultMs, left) : defaultMs;
+  }
+
   _armTimeout() {
     if (!this.timeoutMs) return;
     this._timer = setTimeout(() => {
@@ -162,7 +177,7 @@ class Op {
         : `${this.timeoutMs} 毫秒`;
       this.error = `超过 ${label}`;
       this.cancel('超时');
-    }, this.timeoutMs);
+    }, this.timeoutMs + SETTLE_MARGIN_MS);
     if (this._timer.unref) this._timer.unref();
   }
 

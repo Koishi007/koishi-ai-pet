@@ -3,10 +3,9 @@
 from pet.playtogether.minecraft.guidance import index_text as _guidance_index
 
 _GUIDE = """[Minecraft游戏说明]
-- 行动前最好参考行动指南，先调用`guidance({topic})`工具了解指引。
 - 游戏内的一切动作都用 `script` 工具执行：一段 JS 脚本完成你想bot执行的动作。
-- 使用`plan`工具规划游戏目标。
 - 方块与物品一律用游戏 id（`sand`、`oak_log`、`crafting_table`），把用户说的中文名换成 id。
+- 游玩中的值得记忆的信息，比如家的坐标等，调用`memorize`工具记下来。
 """
 
 # 脚本规范：模型写 script 前先读这一段，示例都按真实沙箱与返回值写
@@ -17,12 +16,38 @@ _SCRIPT_GUIDE = """[脚本规范]
 - 结束用 `return` 返回一句结果；循环要有退出条件，别写死循环。尽可能写长脚本一次性完成多个游戏操作。
 语法、失败语义与可照抄的示例见 `script` 指引，调用 `guidance({topic:'script'})` 获取。"""
 
+# 每轮 user 段末尾的行动步骤：本游戏的动作都用 script 执行，节奏与工具用法写在这里
+# 自驱轮：没人说话，先定方向再动手
+_SELF_STEPS = """行动步骤：
+1. 看清「当前状态」与「你需要关注的信息」，有危险则先处理危险。
+2. 确认是否有正在执行的计划：有则按编号推进，用 `plan__update` 把做完的标成 completed、下一步标成 in_progress；没有或计划已完成，则用 `plan__create` 按当前处境新建一份。
+3. 不确定某个操作如何执行时，调用 `guidance` 工具查询指引：不带 topic 列主题，带 topic 取该主题正文。
+4. 调用 `script` 工具控制 bot 行动，通过 `aside` 保持言行合一。"""
+
+# 对话轮：先接话，再回到手上的活
+_DIALOG_STEPS = """行动步骤：
+1. 看清「当前状态」与「你需要关注的信息」里用户说了什么。
+2. 用户的话会改变目标时，用 `plan__update` 调整计划或 `plan__create` 换一份，按照最新计划决定下一步的行动。
+3. 不确定某个操作如何执行时，调用 `guidance` 工具查询指引：不带 topic 列主题，带 topic 取该主题正文。
+4. 调用 `script` 工具控制 bot 行动，通过 `aside` 保持言行合一。"""
+
+_SCENE_STEPS = {"self": _SELF_STEPS, "dialog": _DIALOG_STEPS}
+
+# 有人说话的类型：这几类条目出现时，这一轮按对话处理
+_DIALOG_TYPES = frozenset({"normal_chat", "minecraft_chat", "minecraft_whisper"})
+
+
+def turn_steps(types=()) -> str:
+    """按本轮条目类型选行动步骤；有玩家话语时用对话那份，否则按自驱。"""
+    scene = "dialog" if _DIALOG_TYPES & set(types) else "self"
+    return _SCENE_STEPS[scene]
+
 
 # op 按用途分组，单行只留名字与参数；每条 op 的说明与返回结构在 guidance 各主题里
 _OP_GROUPS = (
-    ("查询", ("state", "players", "find_block", "survey", "recipe", "scoreboard", "read_sign")),
+    ("查询", ("state", "players", "find_block", "recipe", "scoreboard", "read_sign")),
     ("移动", ("goto", "goto_block", "explore", "follow", "stop_follow")),
-    ("采集", ("dig", "collect", "dig_area", "pickup", "harvest", "fish")),
+    ("采集", ("dig", "collect", "dig_area", "pickup", "harvest", "fish", "take_liquid")),
     ("建造", ("place", "fill", "place_many", "pillar")),
     ("农业", ("till", "plant", "sow", "bonemeal", "breed")),
     ("物品", ("equip", "toss", "container", "craft", "smelt", "eat", "sleep")),
@@ -31,25 +56,38 @@ _OP_GROUPS = (
 )
 
 
-def _op_signature(op: dict) -> str:
-    """`name(arg,arg?)`：参数带 ? 是可选的。"""
-    args = ",".join(str(key) for key in (op.get("args") or {}))
-    return f"{op.get('name')}({args})"
+def _op_line(op: dict) -> str:
+    """`name(签名) -> 返回字段：简短用途`；签名与字段由桥侧压好，这里只拼一行。"""
+    name = op.get("name")
+    sig = str(op.get("signature") or "")
+    ret = str(op.get("ret") or "")
+    brief = str(op.get("brief") or "").strip()
+    line = f"{name}({sig})"
+    if ret:
+        line += f" -> {ret}"
+    if brief:
+        line += f"：{brief}"
+    return line
 
 
 def catalog_text(catalog) -> str:
-    """脚本里可调的 op：按用途分组的单行清单，scriptable 为 false 的不列。"""
+    """脚本里可调的 op：按用途分组，一行一个带签名与返回字段；scriptable 为 false 的不列。"""
     ops = {op.get("name"): op for op in catalog or [] if op.get("scriptable") is not False}
-    lines = ["可用 op（`await bot.<名>(参数)`，? 为可选；说明与返回结构见对应 guidance 主题）："]
+    lines = ["可用 op：`await bot.<名>(参数)`。",
+             "签名读法：只写名字的是数字，`str`/`bool`/`obj`/`arr` 是其它类型，"
+             "末尾 ? 为可选，同类参数合并写成 `str:name,item`；"
+             "`->` 后是回执字段，`+N` 表示还有 N 个没列；细节查 guidance 对应主题。"]
     listed = set()
     for label, names in _OP_GROUPS:
-        rows = [_op_signature(ops[name]) for name in names if name in ops]
+        rows = [_op_line(ops[name]) for name in names if name in ops]
         listed.update(names)
         if rows:
-            lines.append(f"- {label}：" + "、".join(rows))
+            lines.append(f"- {label}：")
+            lines.extend(f"  - {row}" for row in rows)
     rest = [name for name in ops if name not in listed]
     if rest:
-        lines.append("- 其他：" + "、".join(_op_signature(ops[name]) for name in rest))
+        lines.append("- 其他：")
+        lines.extend(f"  - {_op_line(ops[name])}" for name in rest)
     return "\n".join(lines) if len(lines) > 1 else ""
 
 
@@ -66,7 +104,7 @@ def guide_text(catalog=None) -> str:
 
 # 每类输入在 user 段的分块标题与到达时的做法；不在表里的类型用通用标题
 _EVENT_HINTS = {
-    "chat": ("用户在说", "先回应用户，游戏动作稍后继续"),
+    "minecraft_chat": ("用户在说", "先回应用户，游戏动作稍后继续"),
     "chat overheard": ("旁人闲聊", "按需留意，不必每句回复"),
     "hurt": ("你受伤了", "先确认伤害来源与威胁；血低先撤离或进食回血"),
     "targeted": ("被盯上了", "先应对威胁，再继续原任务"),
@@ -81,7 +119,7 @@ _EVENT_HINTS = {
     "owner_hurt": ("用户受击", "立即支援或引开敌怪"),
     "bridge_error": ("控制故障", "改用其他方式绕开故障能力，必要时告知用户"),
     "totem_pop": ("图腾触发", "先脱离危险，再做后续打算"),
-    "whisper": ("用户私聊", "优先回应私聊"),
+    "minecraft_whisper": ("用户私聊", "优先回应私聊"),
     "player_joined": ("玩家上线", "留意来者身份"),
     "player_left": ("玩家离线", "若用户离开，记下状态后可继续当前事务"),
     "weather": ("天气变化", "注意雨灭明火与雷暴刷怪，按需避险"),

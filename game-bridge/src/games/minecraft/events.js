@@ -69,8 +69,8 @@ const DURABILITY_SAMPLE_MS = 5000;
 
 // 事件紧迫性分档由类型语义决定，窗口值来自配置
 const EVENT_CLASS = {
-  chat: IMMEDIATE,
-  whisper: IMMEDIATE,
+  minecraft_chat: IMMEDIATE,
+  minecraft_whisper: IMMEDIATE,
   player_near: URGENT,
   owner_hurt: URGENT,
   hurt: URGENT,
@@ -136,7 +136,7 @@ function attachHandlers(ctx, hooks) {
         continue;
       }
       if (distance > NEAR_RADIUS || now - state.awaySince < ABSENT_MS) {
-        // 进来得不够久也算「已经在身边」，否则站着不动会在满阈值那一刻补报一次
+        // 进来得不够久也按「已经在身边」记下
         if (distance <= NEAR_RADIUS) state.inside = true;
         continue;
       }
@@ -260,7 +260,7 @@ function attachHandlers(ctx, hooks) {
     ctx.emit('spawn', { headline: '已进入世界', position: ctx.state.position });
   });
 
-  // 留一份服务器消息，指令回执与权限自检都读它；死亡消息顺手记下来给 death 用
+  // 服务器消息缓存：指令回执、权限自检与 death 事件共用
   bot.on('message', (message) => {
     try {
       ctx.noteReply(typeof message === 'string' ? message : message.toString());
@@ -291,30 +291,32 @@ function attachHandlers(ctx, hooks) {
     hooks.onError(message);
   });
 
-  // 连接失败时 minecraft-protocol 会额外抛未捕获异常，不兜住会带崩整个桥进程
+  // minecraft-protocol 连接失败时抛未捕获异常，这里兜住
   bot.on('kicked', (reason) => {
     ctx.emit('disconnected', { headline: `被服务器踢出：${reason}` });
     hooks.onError(`被服务器踢出：${reason}`);
   });
 
+  /** 名单为空表示不回应任何人，别人说话也不打断动作。 */
   function isOwnerName(name) {
     const owners = (ctx.settings && ctx.settings.owner_names) || [];
     const wanted = String(name || '').toLowerCase();
-    return !owners.length || owners.some((owner) => String(owner).toLowerCase() === wanted);
+    return owners.some((owner) => String(owner).trim().toLowerCase() === wanted);
   }
 
   bot.on('chat', (username, message) => {
     // 服务器的系统回话会被解析成「Seed: xxx」这样的玩家发言；
-    // 真玩家一定在 tab 列表里，不在的一律不是玩家，别当成主人说话去打断动作
+    // 真玩家在 tab 列表里，不在列表的按系统发言处理
     if (!username || username === bot.username) return;
     if (!(bot.players && username in bot.players)) return;
     perception.pushChat(ctx.state, username, message);
-    // 主人说话就地停下手上动作：等 Python 侧下发 cancel 会让脚本继续跑几秒
+    // 主人说话就地停脚本，不等 Python 侧的 cancel
     if (isOwnerName(username)) abortRunning(ctx, '主人说话');
     const addressed = typeof message === 'string'
       && message.toLowerCase().includes(String(bot.username || '').toLowerCase());
     // 档位由 Python 侧按主人名单判定，桥只报事实
-    ctx.emit('chat', {
+    // 名字与 Python 侧的输入类型同名；mineflayer 的 chat 只是监听名
+    ctx.emit('minecraft_chat', {
       headline: `${username}：${message}`,
       from: username,
       text: message,
@@ -329,7 +331,7 @@ function attachHandlers(ctx, hooks) {
     if (!username || username === bot.username) return;
     perception.pushChat(ctx.state, username, message);
     if (isOwnerName(username)) abortRunning(ctx, '主人私聊');
-    ctx.emit('whisper', {
+    ctx.emit('minecraft_whisper', {
       headline: `${username} 私聊：${message}`,
       from: username,
       text: message,
@@ -396,14 +398,13 @@ function attachHandlers(ctx, hooks) {
         key: 'hurt',
       });
       if (attacker) {
-        abortRunning(ctx, '挨打');
+        // 挨打不中止脚本：正在还手时被打断会让战斗半途而废，让脚本自己跑完
         ctx.emit('hurt_source', {
           headline: `打你的是 ${who}`,
           attacker: who,
           key: 'hurt_source',
         });
       } else if (hostile) {
-        abortRunning(ctx, '挨打');
         ctx.emit('targeted', {
           headline: '被敌对生物盯上了',
           urgent: true, severity: 50, key: 'targeted',
@@ -468,7 +469,7 @@ function attachHandlers(ctx, hooks) {
     });
   });
 
-  // 受伤时按最近的挥臂判断是谁打的：血猎的关联窗口只有 10 毫秒，网络延迟下匹配不上
+  // 记录最近 2 秒的挥臂，用来判断伤害来源
   bot.on('entitySwingArm', (entity) => {
     if (!entity || entity === bot.entity || !entity.isValid) return;
     recentSwings.set(entity.id, {

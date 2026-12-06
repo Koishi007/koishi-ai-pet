@@ -146,7 +146,8 @@ PLAN_OUTPUT = {
     "required": ["headline"],
     "properties": {
         "headline": _HEADLINE,
-        "items": {"type": "array", "x-role": "data", "description": "当前完整的步骤列表"},
+        "plan": {"type": "object", "x-role": "data",
+                 "description": "计划头与全部节点：goal、created、nodes[{id,text,status,created,updated}]"},
     },
 }
 
@@ -744,60 +745,99 @@ class ToolRegistry:
         }
 
     def _register_plan_tool(self):
-        """注册计划元工具。"""
+        """注册计划元工具：create 建计划，update 推进单个节点。"""
         self.register(
             "plan",
-            "计划：写下并更新当前要做的事",
+            "计划：建计划并逐节点推进",
             group=PLAYTOGETHER_TOOL_GROUP, meta=True, serial=True,
         )
         self.add_method(
             tool_name="plan",
-            method_name="set",
+            method_name="create",
             description=(
-                "写下或更新当前计划：items 整体覆盖，传空数组清空。要做多步的事先写计划；"
-                "每做完一步就把它标成 completed、把下一步标成 in_progress；"
-                "计划随时可以改，不用等这一轮结束。"
+                "新建计划，覆盖旧计划，返回各步编号。要做多步的事先建计划；"
+                f"最多 {PLAN_MAX_ITEMS} 步，第一步自动置为进行中。计划已全部完成时用它开新计划。"
             ),
-            handler=self._plan_set,
+            handler=self._plan_create,
             args={
-                "items": {
+                "goal": {"type": "string", "required": False,
+                         "desc": "这份计划要达成什么，一句话"},
+                "steps": {
                     "type": "list",
                     "required": True,
-                    "desc": f"完整的步骤列表，每次整体覆盖，最多 {PLAN_MAX_ITEMS} 步；传空数组表示清空",
-                    "items": {
-                        "type": "object",
-                        "required": ["id", "text", "status"],
-                        "properties": {
-                            "id": {"type": "string", "description": "步骤编号，如 1、2"},
-                            "text": {"type": "string", "description": "这一步要做什么"},
-                            "status": {"type": "string", "enum": list(PLAN_STATUSES),
-                                       "description": "pending 待办 / in_progress 进行中 / completed 已完成"},
-                        },
-                    },
+                    "desc": f"按顺序列出每一步要做什么，最多 {PLAN_MAX_ITEMS} 步",
+                    "items": {"type": "string"},
                 },
             },
             timeout=10.0,
             output=ToolOutputDefinition(schema=PLAN_OUTPUT),
         )
+        self.add_method(
+            tool_name="plan",
+            method_name="update",
+            description=(
+                "推进某一步：改状态、改说法，或追加一步。每做完一步就把它标成 completed；"
+                "同一时刻只有一步能是 in_progress，要推进下一步先完成上一步。"
+            ),
+            handler=self._plan_update,
+            args={
+                "id": {"type": "string", "required": False,
+                       "desc": "要改的步骤编号，取自 create 或回执里的编号"},
+                "status": {"type": "string", "required": False, "enum": list(PLAN_STATUSES),
+                           "desc": "pending 待办 / in_progress 进行中 / completed 已完成"},
+                "text": {"type": "string", "required": False,
+                         "desc": "把这一步改成新的说法"},
+                "add": {"type": "string", "required": False,
+                        "desc": "在末尾追加一步，写这一步要做什么"},
+            },
+            timeout=10.0,
+            output=ToolOutputDefinition(schema=PLAN_OUTPUT),
+        )
 
-    def _plan_set(self, items=None, **_) -> dict:
-        """plan__set 工具实现：整体覆盖当前计划；入参不合法时不改状态。
-
-        **_ 接收模型多传的未声明参数。
-        """
+    def _plan_session(self):
+        """当前一起玩会话；没有可写的计划时返回 None。"""
         session = TOOL_CTX.provider("playtogether")
         if session is None or not session.has_active_session():
+            return None
+        return session
+
+    def _plan_result(self, error: str, hint: str) -> dict:
+        """计划工具的失败回执。"""
+        return {"error": error, "code": "plan_invalid", "hint": hint}
+
+    def _plan_payload(self, session) -> dict:
+        """成功回执：计划头加节点，方便模型接上编号。"""
+        plan = session.plan_snapshot()
+        nodes = plan["nodes"]
+        if not nodes:
+            return {"headline": "计划已清空", "plan": plan}
+        done = sum(1 for item in nodes if item["status"] == "completed")
+        running = next((item for item in nodes if item["status"] == "in_progress"), None)
+        tail = f"，进行中：第 {running['id']} 步" if running else ""
+        return {"headline": f"计划 {done}/{len(nodes)} 完成{tail}", "plan": plan}
+
+    def _plan_create(self, goal="", steps=None, **_) -> dict:
+        """plan__create：新建计划并覆盖旧的。`**_` 接收模型多传的未声明参数。"""
+        session = self._plan_session()
+        if session is None:
             return {"error": "一起玩会话没在跑，计划无处可写", "code": "plan_unavailable"}
-        error = session.set_plan(items)
+        error = session.create_plan(steps, goal)
         if error:
-            hint = (f"按 items=[{{id, text, status}}] 整体重写，status 取 {' / '.join(PLAN_STATUSES)}，"
-                    f"最多 {PLAN_MAX_ITEMS} 步，同时最多一步 in_progress")
-            return {"error": error, "code": "plan_invalid", "hint": hint}
-        stored = session.plan_snapshot()
-        if not stored:
-            return {"headline": "计划已清空", "items": []}
-        running = sum(1 for item in stored if item["status"] == "in_progress")
-        return {"headline": f"计划已更新：{len(stored)} 步，{running} 步进行中", "items": stored}
+            return self._plan_result(
+                error, f"按 steps=['第一步要做什么', '第二步…'] 给，最多 {PLAN_MAX_ITEMS} 步")
+        return self._plan_payload(session)
+
+    def _plan_update(self, id=None, status=None, text=None, add=None, **_) -> dict:
+        """plan__update：推进单个节点或追加一步。"""
+        session = self._plan_session()
+        if session is None:
+            return {"error": "一起玩会话没在跑，计划无处可写", "code": "plan_unavailable"}
+        error = session.update_plan(seq=id, status=status, text=text, add=add)
+        if error:
+            return self._plan_result(
+                error, f"给 id 加 status（{'/'.join(PLAN_STATUSES)}）或 text 改一步；"
+                       "要加新步骤用 add")
+        return self._plan_payload(session)
 
     def _register_terminal_tools(self):
         """注册终端元工具（TERMINAL_ENABLED=True 时调用）。"""

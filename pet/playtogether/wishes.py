@@ -43,7 +43,7 @@ class WishBoard:
         return wish
 
     def active(self, now: float) -> list[Wish]:
-        """未过期的心愿；调用会顺手丢掉过期的。"""
+        """未过期的心愿；调用时丢弃过期的。"""
         self._items = [wish for wish in self._items if not wish.expired(now)]
         return list(self._items)
 

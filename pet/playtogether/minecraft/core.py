@@ -5,7 +5,8 @@ import math
 
 from pet.playtogether.adapter import PlaytogetherAdapter
 from pet.playtogether.minecraft.login import auth_directory, has_cache
-from pet.playtogether.minecraft.prompt_guide import feeling_note, guide_text, wish_text
+from pet.playtogether.minecraft.prompt_guide import (
+    feeling_note, guide_text, turn_steps as _turn_steps, wish_text)
 from pet.playtogether.minecraft.tools import attach_tools as install_tools
 from pet.playtogether.minecraft.tools import detach_tools as uninstall_tools
 
@@ -44,7 +45,7 @@ _BED_NAMES = tuple(f"{color}_bed" for color in (
     "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
     "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"))
 
-# 背包共 36 格（主背包加快捷栏），用到 32 格算接近满，腾回 28 格算整理完
+# 背包共 36 格，主背包加快捷栏；用到 32 格算接近满，腾回 28 格算整理完
 # 有箱子说明已经安顿过；床由名字后缀判断，含各种颜色
 _BASE_BLOCKS = frozenset({"chest", "trapped_chest", "barrel", "ender_chest"})
 
@@ -148,6 +149,10 @@ class MinecraftAdapter(PlaytogetherAdapter):
         catalog = getattr(self.client, "catalog", None) if self.client is not None else None
         return guide_text(catalog)
 
+    def turn_steps(self, types=()) -> str:
+        """本游戏每轮的行动步骤：动作都走 script，按对话与自驱取不同侧重。"""
+        return _turn_steps(types)
+
     def rhythm(self) -> dict:
         """节奏、挂起与心愿表读的环境观测；把快照还原成旧的平铺字段。"""
         if self.client is None:
@@ -248,10 +253,7 @@ class MinecraftAdapter(PlaytogetherAdapter):
         return bool(rhythm.get("position")) and (rhythm.get("health") or 0) > 0
 
     def self_start_wishes(self, rhythm: dict) -> list[dict]:
-        """按危险、需求、资源、兜底的顺序提议心愿；同一 key 由会话去重。
-
-        文案键与参数放在 `text_key` / `params`，句子在注入时由 `wish_text()` 取。
-        """
+        """按危险、需求、资源、兜底的顺序提议心愿；文案放 text_key 与 params，同一 key 由会话去重。"""
         inventory = self._inventory(rhythm)
         danger = rhythm.get("danger") or {}
         health = rhythm.get("health")
@@ -392,7 +394,7 @@ class MinecraftAdapter(PlaytogetherAdapter):
                 for item in rhythm.get("inventory") or []}
 
     def _now_text(self, rhythm: dict) -> str:
-        """自驱轮的现状摘要：只取影响「现在该做什么」的字段。"""
+        """自驱轮的现状摘要，只取决策需要的字段。"""
         parts = []
         time = rhythm.get("time") or {}
         if time:
@@ -418,18 +420,18 @@ class MinecraftAdapter(PlaytogetherAdapter):
         return "，".join(parts) or "什么都不知道"
 
     def hear_filter(self, kind: str, payload: dict) -> str | None:
-        """发言、靠近与受伤的去留：名单为空时全放行，非空时只认主人。"""
+        """发言、靠近与受伤的去留：名单只决定叫不叫醒她，不影响玩家进出的上报。"""
         if kind in ("spawn", "disconnected"):
             # 进出世界与掉线是状态上报，能不能动由 hold_note 读状态判
             return None
-        if kind not in ("chat", "whisper", "player_near", "owner_hurt"):
+        if kind not in ("minecraft_chat", "minecraft_whisper", "player_near", "owner_hurt"):
             return kind
         owners = self.option("owner_names", []) or []
         names = [str(n).strip().lower() for n in owners if str(n).strip()]
-        speaker = str(payload.get("from") or "").strip().lower()
         if not names:
-            return kind
-        if kind == "chat":
+            return None
+        speaker = str(payload.get("from") or "").strip().lower()
+        if kind == "minecraft_chat":
             if speaker in names or payload.get("addressed"):
                 return kind
             return "chat overheard"
@@ -585,7 +587,7 @@ def _snapshot_lines(snapshot: dict) -> list[str]:
         parts.append(f"主手 {held['name']}")
     armor = [name for name in (inventory.get("armor") or {}).values() if name]
     if armor:
-        parts.append("护甲 " + "、".join(armor[:3]))
+        parts.append("护甲 " + "、".join(armor))
     if inventory.get("full"):
         parts.append("背包已满")
     elif inventory.get("total_empty_slots") is not None:

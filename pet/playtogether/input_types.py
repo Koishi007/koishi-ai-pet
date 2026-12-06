@@ -102,7 +102,7 @@ def _end_session(session) -> None:
 # 系统包内置四个通用类型，首次查表时构造；文案在 playtogether_prompts 的 SYSTEM_HINTS
 # 每行：类型、投递档、恒急、玩家话语、不落库、打断、handler、优先级、完成回执、日志标题
 _SYSTEM_ROWS: tuple[tuple, ...] = (
-    ("query", Delivery.STEER, True, True, False, False, None, PRIORITY_EVENT, False,
+    ("normal_chat", Delivery.STEER, True, True, False, False, None, PRIORITY_EVENT, False,
      "玩家发言"),
     ("end", Delivery.CONTROL, False, False, True, False, _end_session, PRIORITY_EVENT, False,
      "结束会话"),
@@ -135,10 +135,7 @@ def register(type_id: str, delivery: Delivery, *, always_urgent: bool = False,
              handler: Callable | None = None, owner: str = "",
              priority: int = PRIORITY_EVENT, completion: bool = False,
              label: str = "", hint: str = "", log_title: str = "") -> None:
-    """登记一种输入类型。同一个 id 只能登记一次。
-
-    `label` / `hint` 给模型看，可以带人称；`log_title` 给运行记录看，用客观说法。
-    """
+    """登记一种输入类型，同一 id 只能登记一次；label 与 hint 给模型看，log_title 给运行记录看。"""
     _ensure_system_rows()
     if type_id in _TABLE:
         raise ValueError(f"输入类型已登记：{type_id}")

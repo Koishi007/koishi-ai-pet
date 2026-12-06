@@ -7,17 +7,14 @@ const name = 'stub';
 const OPS = [
   {
     name: 'state', async: false, timeout: 5, args: {},
-    desc: '状态快照：桩实现固定返回一个计数值',
   },
   {
     name: 'goto', async: true, timeout: 10,
     args: { x: 'number', y: 'number', z: 'number' },
-    desc: '寻路到坐标，受理即返回，完成推 task_done',
   },
   {
     name: 'echo', async: false, timeout: 5,
     args: { text: 'string' },
-    desc: '原样返回一段文本，用于验证参数透传',
   },
 ];
 

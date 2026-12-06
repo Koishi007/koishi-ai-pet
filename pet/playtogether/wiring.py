@@ -163,6 +163,7 @@ class PlaytogetherWiring:
             vision=lambda: self._agent.behavior.has_vision,
             steer=lambda token: get_playtogether_session().take_steering(token),
             plan=lambda: get_playtogether_session().plan_text(),
+            turn_steps=adapter.turn_steps,
         )
 
     def _note_activity(self, text: str, token: object | None = None) -> None:

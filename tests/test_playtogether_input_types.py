@@ -46,11 +46,11 @@ class TestSystemTypes:
     def test_system_package_registers_four_generic_types(self):
         system_types = {name: item for name, item in input_types().items()
                         if item.owner == "playtogether"}
-        assert set(system_types) == {"query", "end", "tick", "self_start"}
+        assert set(system_types) == {"normal_chat", "end", "tick", "self_start"}
 
     def test_self_start_is_lower_priority_than_events(self):
         assert lookup("self_start").priority == PRIORITY_SELF
-        for name in ("query", "end", "tick"):
+        for name in ("normal_chat", "end", "tick"):
             assert lookup(name).priority == PRIORITY_EVENT
 
     def test_every_type_maps_within_event_whitelist(self):
@@ -58,15 +58,15 @@ class TestSystemTypes:
             assert item.event_type == "" or item.event_type in EVENT_TYPES
 
     def test_query_maps_to_user_msg(self):
-        assert lookup("query").event_type == "user_msg"
+        assert lookup("normal_chat").event_type == "user_msg"
 
     def test_owner_speech_is_recorded_and_world_events_are_not(self):
         """玩家话语要跨轮可见；世界事件只在触发那一轮呈现，落库会与下一轮状态冲突。"""
         import pet.playtogether.minecraft as minecraft
 
         minecraft._register_types()
-        assert lookup("chat").event_type == "user_msg"
-        assert lookup("whisper").event_type == "user_msg"
+        assert lookup("minecraft_chat").event_type == "user_msg"
+        assert lookup("minecraft_whisper").event_type == "user_msg"
         for name in ("hurt", "weather", "dusk", "advancement", "tick", "self_start"):
             assert lookup(name).event_type == "", name
 

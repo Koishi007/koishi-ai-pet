@@ -2,7 +2,7 @@
 
 /** 环境快照：把 bot 的实时读数整理成 自身、世界、实体、方块、背包、交互、导航、风险 八块。 */
 
-const { isEdible } = require('./util');
+const { isEdible, LOW_OXYGEN } = require('./util');
 const perception = require('./perception');
 
 // 会主动打人的生物；与 reactions 的判定保持同一张名单
@@ -92,7 +92,8 @@ function agentState(bot) {
     health: typeof bot.health === 'number' ? round(bot.health) : null,
     food: typeof bot.food === 'number' ? round(bot.food) : null,
     saturation: typeof bot.foodSaturation === 'number' ? round(bot.foodSaturation) : null,
-    oxygenLevel: typeof bot.oxygenLevel === 'number' ? bot.oxygenLevel : null,
+    // 陆地上没有氧气条，这个字段省掉
+    ...(typeof bot.oxygenLevel === 'number' ? { oxygenLevel: bot.oxygenLevel } : {}),
     experience: bot.experience
       ? { level: bot.experience.level || 0, points: bot.experience.points || 0 } : null,
     gameMode: (bot.game && bot.game.gameMode) || null,
@@ -288,7 +289,7 @@ function safeCanDig(bot, block) {
   }
 }
 
-/** 主背包空位：inventory.slots 含合成格、护甲与副手，按窗口范围数才准。 */
+/** 主背包空位按窗口范围数；slots 含合成格、护甲与副手。 */
 function emptySlotCount(bot) {
   const inventory = bot && bot.inventory;
   if (!inventory || typeof inventory.emptySlotCount !== 'function') return null;
@@ -299,7 +300,6 @@ function emptySlotCount(bot) {
 function inventoryState(bot) {
   const items = (bot.inventory && bot.inventory.items()) || [];
   const held = bot.heldItem || null;
-  const equipment = (bot.entity && bot.entity.equipment) || {};
   const grouped = new Map();
   for (const item of items) {
     const row = grouped.get(item.name) || { name: item.name, count: 0, slots: [] };
@@ -312,10 +312,7 @@ function inventoryState(bot) {
   return {
     held_item: held ? { name: held.name, count: held.count,
       durability: durabilityOf(held) } : null,
-    armor: {
-      head: itemName(equipment[1]), torso: itemName(equipment[2]),
-      legs: itemName(equipment[3]), feet: itemName(equipment[4]),
-    },
+    armor: perception.armorState(bot),
     items: list,
     total_empty_slots: emptySlots,
     full: emptySlots === null ? null : emptySlots === 0,
@@ -325,10 +322,6 @@ function inventoryState(bot) {
     has_torch: items.some((item) => TORCH_BLOCKS.test(item.name)),
     has_building_blocks: items.some((item) => BUILDING_BLOCKS.test(item.name)),
   };
-}
-
-function itemName(item) {
-  return item ? item.name : null;
 }
 
 function durabilityOf(item) {
@@ -401,7 +394,8 @@ function hazards(bot, agent, entities) {
   const list = [];
   if ((feet || '').includes('lava')) list.push({ type: 'lava', severity: 'high', source: feet });
   if ((feet || '').includes('fire')) list.push({ type: 'fire', severity: 'high', source: feet });
-  if (agent.oxygenLevel !== null && agent.oxygenLevel <= 8 && agent.isInWater) {
+  if (typeof agent.oxygenLevel === 'number' && agent.oxygenLevel <= LOW_OXYGEN
+      && agent.isInWater) {
     list.push({ type: 'drowning', severity: 'high', source: 'oxygen' });
   }
   const drop = agent.ground_distance;

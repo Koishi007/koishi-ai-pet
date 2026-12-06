@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const Vec3 = require('vec3');
 
 const { FollowOp } = require('../src/games/minecraft/ops/movement');
+const { goalsFor } = require('../src/games/minecraft/primitives');
 
 function fakeCtx() {
   const target = {
@@ -32,4 +33,24 @@ test('follow 搬迁后公共件引用齐全', async () => {
   }
   assert.doesNotMatch(op.error, /not defined/);
   assert.equal(op.status, 'cancelled');
+});
+
+function floorBot(surface) {
+  return {
+    blockAt: (position) => {
+      if (position.y < 64) return { name: surface, boundingBox: 'block' };
+      if (surface === 'water' && position.y === 63) return { name: 'water', boundingBox: 'empty' };
+      return { name: 'air', boundingBox: 'empty' };
+    },
+  };
+}
+
+test('站得住的坐标按三维距离寻路', () => {
+  const goal = goalsFor(floorBot('stone'), 10, 64, 20, 2);
+  assert.equal(goal.constructor.name, 'GoalNear');
+});
+
+test('水面这类站不住的坐标只按水平距离寻路', () => {
+  const goal = goalsFor(floorBot('water'), 10, 63, 20, 2);
+  assert.equal(goal.constructor.name, 'GoalNearXZ');
 });

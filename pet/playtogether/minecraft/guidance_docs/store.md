@@ -4,12 +4,14 @@
 
 ## 三种处置
 
-1. 附近有箱子：`container({x,y,z, put:'sand,cobblestone'})`，`put` 支持逗号分隔的多个名字。
-2. 附近没有箱子：平地站开一格，`place({x,y,z, item:'chest'})` 放一个，再 `container` 存进去。
-3. 没有放箱子的材料：`toss` 处置明确无用的东西，例如腐肉、多余的泥土与沙子，空出 2 到 3 格。
+| 条件 | 做法 | 细节 |
+|---|---|---|
+| 附近有箱子 | `container({put:'sand,cobblestone'})` | 不传坐标会自己找 24 格内最近的容器；`put` 收逗号分隔的多个名字，背包里没有的跳过 |
+| 附近没有箱子 | `place({block:'chest'})` 加 `container` | 目标格与站位同列时 `place` 自己挪开一格再放 |
+| 没有放箱子的材料 | `toss` 处置明确无用的东西 | 例如腐肉、多余的泥土与沙子，空出 2 到 3 格 |
 
-`toss` 丢在脚下，狭窄处会被自己捡回来；回执写 `recollected` 时换个位置再丢。
+`toss` 丢在脚下，狭窄处会被自己捡回来；回执写 `recollected` 时那个位置丢不出去。
 
 ## 取东西
 
-`container({x,y,z, take:'iron_ingot'})` 取出该名字的全部数量。
+`container({take:'iron_ingot'})` 取出该名字的全部数量；箱子里没有的名字列在 `missingTake` 里，不影响其他名字。

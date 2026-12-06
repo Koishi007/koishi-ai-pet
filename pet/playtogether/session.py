@@ -260,7 +260,7 @@ class PlaytogetherSession:
         self._refresh_hold(before)
 
     def _refresh_hold(self, before: str) -> None:
-        """挂起说法一变就落一行；置挂起顺手作废在途的那一轮。"""
+        """挂起说法变化时落一行；置挂起同时作废在途的那一轮。"""
         after = self.hold
         if after == before:
             return
@@ -277,10 +277,7 @@ class PlaytogetherSession:
 
     def push(self, type: str, text: str, urgent: bool = False,
              tool_call_id: str = "", ok: bool = True):
-        """入队一条输入并落库；事件到达即让位，攒着的自驱条目丢掉、间隔重新算。
-
-        `tool_call_id` 是完成回执的配对键。
-        """
+        """入队一条输入并落库；事件到达即让位，丢弃攒着的自驱条目。"""
         entry = self._inbox.push(type, text, urgent=urgent)
         self._persist(entry, tool_call_id, ok)
         spec = lookup(type)
@@ -492,10 +489,7 @@ class PlaytogetherSession:
         return self._active and token is self._run_token
 
     def abort_current(self, reason: str = "abort") -> bool:
-        """作废当前轮并放开推进：在途计算的产出会被 `_owns` 与令牌一起拦掉。
-
-        不等待工作线程退出；它在下一次模型调用或工具轮次边界看到令牌失效就收手。
-        """
+        """作废当前轮并放开推进；在途计算靠令牌失效自行收手。"""
         if not self._busy:
             return False
         self._run_token = None
@@ -611,12 +605,16 @@ class PlaytogetherSession:
             return
         self._emit_output(output)
 
-    def set_plan(self, items) -> str:
-        """整体覆盖当前计划；入参不合法时返回错误说明。"""
-        return self._plan.set(items)
+    def create_plan(self, steps, goal: str = "") -> str:
+        """新建计划并覆盖旧的；入参不合法时返回错误说明。"""
+        return self._plan.create(steps, goal)
 
-    def plan_snapshot(self) -> list[dict]:
-        """当前计划的只读副本。"""
+    def update_plan(self, seq=None, status=None, text=None, add=None) -> str:
+        """推进单个节点或追加一步；入参不合法时返回错误说明。"""
+        return self._plan.update(seq=seq, status=status, text=text, add=add)
+
+    def plan_snapshot(self) -> dict:
+        """当前计划的只读副本：计划头加节点列表。"""
         return self._plan.snapshot()
 
     def plan_text(self) -> str:
@@ -784,7 +782,7 @@ class PlaytogetherSession:
             logger.warning(f"[PlaytogetherSession] rhythm failed: {e}")
             rhythm = None
         look = rhythm or {}
-        # 能不能动手每轮重问一次：事件漏报或迟到，下一次推进就会纠正回来
+        # 能不能动手每轮重问一次
         self.set_game_hold(self._adapter.hold_note(rhythm))
         reason = self._adapter.terminal(look)
         if reason:
@@ -794,7 +792,7 @@ class PlaytogetherSession:
         self.pump()
         delay = self._adapter.next_delay(look)
         if self._game_hold:
-            # 挂着的时候多问几次，别等满空闲间隔才知道能动
+            # 挂起时缩短重问间隔
             delay = min(delay, _HOLD_POLL_S)
         return delay
 

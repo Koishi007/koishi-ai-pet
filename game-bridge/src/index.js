@@ -100,7 +100,7 @@ async function main() {
   const port = await server.listen();
   process.stdout.write(`${readyLine(port, options.game)}\n`);
 
-  // 游戏库在连接失败等场景会抛未捕获异常，兜住它，桥不因单次连接失败退出。
+  // 游戏库在连接失败时抛未捕获异常，这里兜住
   // 同一异常可能每个 tick 重抛，按首行归并计数，超过上限只留一行汇总。
   const seen = new Map();
   const report = (label, value) => {
@@ -135,7 +135,7 @@ if (require.main === module) {
 }
 
 /**
- * 父进程退出后自行收场。Windows 不连带杀掉子进程，留下的桥会占端口并占着游戏账号。
+ * 父进程退出后自行收场；Windows 不连带杀掉子进程。
  */
 function watchParent(shutdown) {
   const parentPid = process.ppid;
