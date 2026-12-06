@@ -55,7 +55,7 @@ game-bridge/                      Node 侧，独立 npm 包
             ├── snapshot.js       八块环境快照 env_snapshot
             ├── reactions.js      本地反射弧
             ├── primitives.js     动作公共件：放置、采集、拾取、作物判定、手势常量
-            ├── navigation.js     寻路公共件：卡住判定、视线避让、分段探索
+            ├── navigation.js     寻路公共件：卡住判定、停滞开门、视线避让、分段探索、水中脱困与走不到的诊断
             ├── running.js        脚本与身体的停止入口
             ├── script.js         脚本子进程的启动、IPC、取消与回执
             ├── script_sandbox.js 脚本沙箱：注入 bot、log、sleep
@@ -84,12 +84,12 @@ pet/playtogether/                 一起玩运行时，一个包收全部
 ├── desktop_yield.py              让位判定 session_active()
 ├── activity.py                   面板活动流水，环形缓冲 200 条
 ├── plan.py                       计划表，按游戏名持久化到 pet.db
-├── wishes.py                     心愿表
 └── minecraft/
     ├── __init__.py               登记工具载体、命令、22 个输入类型与该游戏条目
-    ├── core.py                   MinecraftAdapter：观察、场面文本、节奏、挂起、收场、心愿
+    ├── core.py                   MinecraftAdapter：观察、场面文本、节奏、挂起、收场
+    ├── emergencies.py            生存危机表与注入块
     ├── tools.py                  会话期方法 script/cancel/view/guidance 的登记与移除
-    ├── prompt_guide.py           系统提示游戏块、op 清单、事件分块标题、心愿文案
+    ├── minecraft_prompt.py       系统提示游戏块、op 清单、事件分块标题、紧急事项文案
     ├── guidance.py               读取 guidance_docs/*.md 提供操作指引
     ├── guidance_docs/            按主题拆分的操作指引正文
     ├── voxel_view.py             体素快照渲染成 PNG
@@ -114,12 +114,12 @@ pet/playtogether/                 一起玩运行时，一个包收全部
 | `bridge_install` | 桥依赖安装进度 | 否 | 不改 |
 | `wiring` / `playtogether_catalog` / `launcher` | 接线、登记、发起与收场 | 否 | 不改 |
 | `adapter` | 游戏适配契约 | 否 | 不改 |
-| `plan` / `wishes` / `activity` / `desktop_yield` | 计划、心愿、活动流水、让位判定 | 否 | 不改 |
+| `plan` / `activity` / `desktop_yield` | 计划、活动流水、让位判定 | 否 | 不改 |
 | `qt_host` | 定时器、派发、会话持有 | 是 | 不改 |
 | `<game>/__init__.py` | 工具、命令与输入类型登记 | 否 | 新写 |
 | `<game>/core.py` | 适配器实现 | 否 | 新写 |
 | `<game>/tools.py` | 会话期方法 | 否 | 新写 |
-| `<game>/prompt_guide.py` | 提示文本与事件分块 | 否 | 新写 |
+| `<game>/minecraft_prompt.py` | 提示文本与事件分块；名字随游戏改，Minecraft 用 `minecraft_prompt.py` | 否 | 新写 |
 | `<game>/panel.py` | 设置与操作面板 | 是 | 新写 |
 | `game-bridge/src/games/<game>/` | 该游戏的 op、感知、事件、反射 | 不适用 | 新写 |
 
@@ -144,11 +144,14 @@ pet/playtogether/                 一起玩运行时，一个包收全部
 | 来源 | 原生线程 | 到主线程的方式 |
 |---|---|---|
 | 桥 WS 的 `event` 推送 | WS 读线程 | `on_event` 回调里调注入的 `dispatch(...)`，只入队不阻塞 |
+| 桥 WS 的 `reply` 唤醒 | WS 读线程 | 经 `reply_waker` 排进待办，保证先到的事件处理完再唤醒；等方是主线程时就地唤醒，见下方 |
 | 用户输入（聊天窗、面板、终端命令） | Qt 主线程 | 直接 `push()` 后 `pump()` |
 | 宿主定时器 | Qt 主线程 | `QTimer` 直接调 `session.tick()` |
 | 模型与工具回调 | 工作线程 | 结果经 `dispatch` 回主线程，再核对 `run_id` |
 
-`PlaytogetherSessionHost` 的派发实现：`dispatch(callable)` 把回调追加进待办列表，30 毫秒的 `QTimer` 在主线程清空该列表；`schedule(delay, callable)` 在主线程建一次性 `QTimer`，非主线程调用时先转派发。定时推进的基础间隔 20 秒，会话每次 `tick()` 返回的秒数会重设下一次间隔。
+`PlaytogetherSessionHost` 的派发实现：`dispatch(callable)` 把回调追加进待办列表，30 毫秒的 `QTimer` 在主线程清空该列表；`schedule(delay, callable)` 在主线程建一次性 `QTimer`，非主线程调用时先转派发。定时推进的基础间隔 20 秒，会话每次 `tick()` 返回的秒数会重设下一次间隔。启动时首次间隔取 `session.next_wake()`，有首轮自驱待办时按它提前唤醒，不再固定等满 20 秒。
+
+回执唤醒不能无条件排队：等方阻塞在主线程时，排空本身也跑不起来，会等满超时。`call()` 记下发起线程是否为主线程，是则 `_on_message` 就地 `set()`，否则交给 `reply_waker`。主线程的 `tick()` 走缓存快照，不再发起桥调用，这条分支是防回归用的兜底。
 
 ### 3.2 推进点
 
@@ -252,7 +255,7 @@ def _step(self) -> bool:
 | 7 | WS 握手，等 `ready` 事件取得 op 清单 |
 | 8 | `adapter.attach_tools(client)` 登记会话方法，`wiring.mark_started()` 记摘要起点，`session.attach()` 开始推进 |
 
-`session.attach()` 记录桥进程与客户端，把 `client.on_event` 指向 `on_bridge_event`，再调 `start()`：清空 hold、自驱状态与心愿表，读回该游戏的计划，启停定时器。
+`session.attach()` 记录桥进程与客户端，把 `client.on_event` 指向 `on_bridge_event`，再调 `start()`：清空 hold 与自驱状态，读回该游戏的计划，启停定时器。
 
 `end(reason)` 的顺序：
 
@@ -302,7 +305,7 @@ def _step(self) -> bool:
 | 1 | 会话不在运行则返回 0 |
 | 2 | 端点挂起时按 `_PROBE_TICKS=3` 计数，到点自动解除一次 |
 | 3 | 没有适配器时直接 `pump()` 并返回 0 |
-| 4 | 读 `adapter.rhythm()`，异常按空字典处理 |
+| 4 | 读 `adapter.rhythm()`（读缓存，不发桥调用），异常按空字典处理 |
 | 5 | `set_game_hold(adapter.hold_note(rhythm))` |
 | 6 | `adapter.terminal(rhythm)` 非空则结束会话 |
 | 7 | `_maybe_self_start(rhythm)` 判断自驱 |
@@ -478,7 +481,7 @@ def register(type_id: str, delivery: Delivery, *, always_urgent: bool = False,
 | `narrate` / `speak_aside` | 工具轮中间台词与 `aside` 通道 |
 | `max_rounds` | 工具轮次上限，缺省读 `LLM_TOOL_MAX_ROUNDS` |
 | `owns` / `steer` | 令牌校验与在途插话取件 |
-| `note` / `plan` / `turn_steps` | 活动流水、计划正文、本轮行动步骤 |
+| `note` / `plan` / `user_prompt` | 活动流水、计划正文、user 段游戏侧内容 |
 
 消息顺序固定为 system、历史对话、本轮 user：
 
@@ -532,14 +535,14 @@ user:
 
 台词与表情不经工具上下文：`session._emit_output` 调注入的 `speak` 与 `show_emotion`，`wiring` 接到 `agent.apply_speech_and_emotion()`。原因是一次性通道无法拦截迟到台词，而会话结束标记在宿主这一层。
 
-### 6.4 计划与心愿
+### 6.4 计划与游戏状态
 
 | 组件 | 职责 |
 |---|---|
 | `PlanBoard` | 当前计划：最多 5 步，节点状态 `pending` / `in_progress` / `completed`；同一时刻只允许一步在进行中；按游戏名存 `pet.db` 两张表 |
-| `WishBoard` | 自驱轮的心愿表：最多 8 条，按优先级与创建时间排序；同 key 刷新文本与期限 |
+| 游戏自持状态 | 由 `<game>/` 自己持有，通用层只调 `sync()` 与 `notice_text()`；Minecraft 的生存危机表见 §8.6 |
 
-计划正文逐轮注入 user 段的 `## 当前状态`，格式是“当前计划（状态；N/M 完成；目标：…）”加编号步骤。心愿达成或过期时 `notice` 记一句“复核计划”，由下一次 `plan_text()` 取走一次。
+计划正文逐轮注入 user 段的 `## 当前状态`，格式是“当前计划（状态；N/M 完成；目标：…）”加编号步骤。`sync()` 报回已结束的状态时 `notice` 记一句“复核计划”，由下一次 `plan_text()` 取走一次。
 
 ## §7 控制桥协议
 
@@ -612,7 +615,7 @@ Python 侧把 catalog 逐行写进系统提示的游戏段。
 
 ### 7.4 op 清单
 
-Minecraft 的 op 表共 49 个，按用途分组。参数与返回结构以 `catalog` 与 `guidance` 主题为准，下表只列名称、桥内预算与用途。
+Minecraft 的 op 表共 50 个，按用途分组。参数与返回结构以 `catalog` 与 `guidance` 主题为准，下表只列名称、桥内预算与用途。
 
 | 分组 | op | 秒 | 用途 |
 |---|---|---|---|
@@ -630,7 +633,7 @@ Minecraft 的 op 表共 49 个，按用途分组。参数与返回结构以 `cat
 | 移动 | `stop_follow` | 5 | 停止跟随 |
 | 移动 | `mount` | 30 | 走到载具旁坐上去 |
 | 移动 | `dismount` | 10 | 从载具上下来 |
-| 采集 | `dig` | 10 | 挖掉一格 |
+| 采集 | `dig` | 15 | 挖掉一格 |
 | 采集 | `collect` | 30 | 找、走、挖、捡，成批采一种方块 |
 | 采集 | `dig_area` | 40 | 清空长方体，最多 32 格 |
 | 采集 | `pickup` | 20 | 捡掉落物，背包满先丢杂物 |
@@ -654,6 +657,7 @@ Minecraft 的 op 表共 49 个，按用途分组。参数与返回结构以 `cat
 | 物品 | `eat` | 10 | 吃东西回饥饿 |
 | 物品 | `sleep` | 120 | 找空床睡到天亮 |
 | 交互 | `attack` | 20 | 打 16 格内目标直到倒下或到时限 |
+| 交互 | `use` | 8 | 右键方块、实体或手上的物品 |
 | 交互 | `look` | 5 | 按角度转向 |
 | 交互 | `look_at` | 5 | 看向玩家或坐标 |
 | 交互 | `chat` | 5 | 发一句游戏内聊天 |
@@ -781,8 +785,8 @@ Minecraft 的 op 表共 49 个，按用途分组。参数与返回结构以 `cat
 | `option(key, default)` | 读私有配置，`None` 取默认值 |
 | `observe()` | 返回 `{headline, body, data}`，读桥缓存 |
 | `scene_text(observation)` / `feeling_text(observation)` | 实时场面文本 / 状态压线时的方向提示 |
-| `prompt_guide()` | 系统提示的游戏块 |
-| `turn_steps(types=())` | 本轮 user 段末尾的行动步骤 |
+| `system_prompt_insert()` | 系统提示的游戏块 |
+| `user_prompt(dialog=False)` | user 段游戏侧内容 `{notice, steps}`：前者排在触发条目之前，后者接在末尾 |
 | `bridge_settings(settings)` | 交给桥的配置，补路径与派生键 |
 | `preflight(settings)` | 起桥前的前置检查，返回 `None` 表示可启动 |
 | `hear_filter(kind, payload)` | 他人发言的去留，返回新类型名或 `None` |
@@ -792,7 +796,8 @@ Minecraft 的 op 表共 49 个，按用途分组。参数与返回结构以 `cat
 | `urgent_gap_ms(type_id)` / `min_turn_gap_ms()` / `inbox_cap()` | 同类急件窗口 / 调用间隔 / 队列上限 |
 | `context_quota()` | `{entries, tokens}`，私有配置优先 |
 | `self_start_interval(rhythm)` / `self_start_max_interval()` / `self_start_ready(rhythm)` | 自驱间隔、封顶、是否适合自驱 |
-| `self_start_wishes(rhythm)` / `wish_text(item)` / `wish_done(wish, rhythm)` / `self_start_prompt(rhythm, wish)` | 心愿提议、文案、达成判定与注入文本 |
+| `self_start_prompt(rhythm)` | 自驱注入文本 |
+| `sync(rhythm, now)` | 刷新游戏自持的跨轮状态，返回已结束那些的正文 |
 
 ### 8.2 接入一款游戏
 
@@ -801,7 +806,8 @@ Minecraft 的 op 表共 49 个，按用途分组。参数与返回结构以 `cat
 | `<game>/__init__.py` | `register()`：工具载体、`start` / `stop` 方法、`:<game>` 命令、输入类型、游戏登记 |
 | `<game>/core.py` | 适配器实现 |
 | `<game>/tools.py` | 会话期方法的登记与移除 |
-| `<game>/prompt_guide.py` | 系统提示游戏块、op 清单、事件分块标题与应对方向、心愿文案 |
+| `<game>/minecraft_prompt.py` | 系统提示游戏块、op 清单、事件分块标题与应对方向、紧急事项文案；名字随游戏改 |
+| `<game>/emergencies.py` | 生存危机表与每轮注入块，按需拆分；没有这类状态的游戏不建 |
 | `<game>/panel.py` | 设置与操作面板 |
 | `<game>/config.example.json` | 私有配置模板；首次使用复制为 `config.json` |
 | `game-bridge/src/games/<game>/` | op 表、Op 子类、感知、事件映射与反射 |
@@ -815,7 +821,7 @@ Minecraft 的 op 表共 49 个，按用途分组。参数与返回结构以 `cat
 |---|---|
 | 观察 | `observe()` 调 `env_snapshot(mode="standard")`，headline 由坐标、血量拼；`scene_text()` 把八块快照压成“自身、世界、附近实体、周边、背包、交互、导航、风险”若干行 |
 | 数值提示 | 血量 ≤6 很低、≤12 偏低；饥饿 ≤6 太低、≤12 偏饿；只在压线时给方向 |
-| 节奏 | `rhythm()` 把快照还原成 `position`、`health`、`food`、`inventory`、`time`、`danger`、`nearby`、`farm`、`wide`、`effects`、`boss_bars`、`chat`、`commands`、`entities`、`players_online` |
+| 节奏 | `rhythm()` 只读缓存，不发桥调用；后台线程每 2 秒调 `env_snapshot(mode="standard")` 刷新，单次超时 5 秒，失败写空。还原字段为 `position`、`health`、`food`、`inventory`、`time`、`danger`、`effects`、`boss_bars`、`chat`、`commands`、`entities`、`players_online` |
 | 挂起 | 读不到状态为“读不到游戏状态，等重连”；没有位置为“还没进世界”；血量 ≤0 为“倒地不起，等重生” |
 | 收场 | `terminal()` 判 `bridge_gone`、`reconnect_exhausted`、`observe_failures>=3`，实际键见 §12 |
 | 间隔 | `next_delay()` 读 `wake_s`（2 秒）与 `idle_s`（20 秒），条件字段见 §12 |
@@ -824,7 +830,7 @@ Minecraft 的 op 表共 49 个，按用途分组。参数与返回结构以 `cat
 | 发言过滤 | `spawn` / `disconnected` 丢弃；`owner_names` 为空时丢弃四个发言类事件；非主人公共聊天改记为 `chat overheard`，带 `addressed` 的仍算对话；非主人的私聊、靠近、受击丢弃 |
 | 桥配置 | 补 `event_merge_ms=2000`、`event_urgent_ms=1000`；正版认证补 `profiles_folder` |
 | 前置检查 | 正版认证缺账号或没有缓存时返回 `auth_required`，离线模式直接放行 |
-| 步骤 | `turn_steps()` 按本轮是否有玩家话语选“对话”或“自驱”两份步骤 |
+| 步骤 | `user_prompt()` 的 `steps` 按本轮是否有玩家话语，选“对话”或“自驱”两份 |
 
 ### 8.4 自驱
 
@@ -834,50 +840,38 @@ Minecraft 的 op 表共 49 个，按用途分组。参数与返回结构以 `cat
 |---|---|---|
 | 退避 | 挂起，或正在跑一轮 | 不开轮，只记 `drive_deferred`，事件轮结束后不补跑 |
 | 让位 | 队列里有事件急件 | 不开轮，也不往队列里排自驱 |
-| 到点 | 距上次活动满间隔，且 `self_start_ready()` 为真 | 推一条 `self_start` 开轮 |
+| 到点 | 首轮距连接成功满 5 秒，之后距上次活动满间隔，且 `self_start_ready()` 为真 | 推一条 `self_start` 开轮 |
 
-间隔按 `base * 2 ** 连续自驱次数` 递增，封顶 `self_start_max_interval`。任何非自驱输入入队都会把计数与上次时刻归零，并清掉队列里攒着的自驱条目。
+首轮只等 `_FIRST_DRIVE_S=5` 秒，不走翻倍周期；开过一轮后转入 `base * 2 ** 连续自驱次数`，封顶 `self_start_max_interval`。首轮待办由 `next_wake()` 提前唤醒定时器，玩家发言会清掉它，进世界、天亮这类系统事件不会。任何非自驱输入入队都会把计数与上次时刻归零，并清掉队列里攒着的自驱条目。
 
-注入文本由游戏给：`self_start_prompt(rhythm, wish)` 返回“这一轮的心愿 / 现在 / 先做”三段，会话在 user 段按 `self_start` 类型成块。
+注入文本由游戏给：`self_start_prompt(rhythm)` 返回自驱提示，会话在 user 段按 `self_start` 类型成块。自驱轮不依赖生存危机：计划主导日常行动，没有计划或计划已完成时由模型新建一份。
 
-### 8.5 心愿表
+### 8.5 游戏提示块
 
-自驱每轮从心愿表挑一条，避免多阶段作业每轮重新起步。
+会话每轮 tick 调一次 `sync(rhythm, now)`，让游戏刷新自持的跨轮状态，返回值是这一轮结束的状态正文，交给 `PlanBoard.note_cleared()` 记一句“复核计划”，由下一次 `plan_text()` 取走一次。
+
+`user_prompt(dialog)` 返回两段内容。`notice` 是已经拼好的提示块，自带块标题，原样放进 `## 你需要关注的信息` 的第一个位置；`steps` 是行动步骤，接在整条 user 消息末尾。`dialog` 表示本轮有玩家话语，由类型登记表的 `from_owner` 判定后传入，游戏据此取不同的步骤段落。对话轮、事件轮和自驱轮都会带这两段。块里的文案与排序归游戏，通用层不认识块名。
+
+### 8.6 Minecraft 的生存危机表
+
+`minecraft/emergencies.py` 的 `EmergencyBoard` 只在 Minecraft 子包内使用，通用层不引用。
 
 | 方法 | 行为 |
 |---|---|
-| `propose(key, kind, text, priority, ttl_s, now)` | 同 key 已存在则刷新文本、优先级与期限，否则新建；按优先级与创建时间排序，超出 8 条截断 |
-| `active(now)` / `pick(now)` | 丢掉过期后返回全部 / 返回第一条 |
-| `close(key)` / `clear()` / `snapshot()` | 移除一条 / 清空 / 只读副本 |
+| `refresh(rhythm, now)` | 并入本轮提议、丢掉已解除与过期的，返回丢掉那些的正文 |
+| `text()` | 优先级最小的一条正文，没有返回空串 |
 
-职责划分：
+生命周期跟着适配器：`adapter_factory()` 每局新建适配器，表随之从空开始。
 
-| 谁 | 管什么 |
-|---|---|
-| 游戏包 | 按状态提议心愿，`key` 稳定、`priority` 跨游戏可比；判定是否达成 |
-| 会话 | 去重、丢过期、丢达成、挑一条、拼注入文本、把心愿变化交给计划表提示 |
-| 上限 | 8 条；条件持续存在时游戏包每次提议都会刷新期限 |
+提议字段为 `key`、`text_key`、`params`、`priority`、`ttl_s`；同 `key` 刷新文案与期限，超过 8 条按优先级截断。
 
-Minecraft 的心愿与优先级：
-
-| key | 何时出现 | 优先级 | 达成判定 |
+| key | 何时出现 | 优先级 | 解除判定 |
 |---|---|---|---|
 | `escape` | 岩浆里，或在水里且氧气 ≤6 | 0 | 脱离这两种状态 |
 | `heal` | 血量 ≤8；8 格内有敌对生物时文案换成先脱身 | 1 | 血量 ≥14 |
 | `feed` | 血量 >8 且饥饿 ≤8 | 2 | 饥饿 ≥14 |
-| `shelter` | 夜晚；背包有床时文案是放床睡 | 3 | 天亮 |
-| `harvest` | 12 格内有成熟作物 | 4 | 不再有成熟作物 |
-| `workbench` | 原木 ≥4 且没有工作台 | 6 | 背包里有工作台 |
-| `wood` | 一根原木都没有；附近无树时文案改成先找林子 | 7 | 原木 ≥8 |
-| `pickaxe` | 没有任何镐 | 8 | 背包里有镐 |
-| `farm` | 有种子、有水、有据点、有锄头，且附近没有耕地 | 9 | 耕地数 >0 |
-| `breed` | 附近有两只以上同类动物且带了对口食物 | 10 | 不判定，靠期限 |
-| `stash` | 背包用到 32 格 | 11 | 降到 28 格以下 |
-| `wander` | 永远有 | 12 | 不判定，靠期限 |
 
-`wander` 是兜底，表里至少有一条，避免没有条件成立时退化成发呆。
-
-心愿判断读 `state` 的两段：`danger`（岩浆、水、氧气、敌对生物、手持物、护甲）与 `farm`（耕地、空耕地、成熟作物、附近动物）。第三段 `wide` 是地带画像，按步长 4 采样半径 48 格，缓存 20 秒；`farm` 缓存 5 秒，连发 `state` 不会每次重扫。
+生存危机只覆盖岩浆、溺水、低血与饥饿。`danger` 提供岩浆、水、氧气与敌对生物读数。天黑不算危机，夜间照常行动，要不要避险由模型按计划判。日常行动由计划驱动。
 
 ## §9 提示词与输出
 
@@ -910,8 +904,7 @@ Minecraft 的心愿与优先级：
 | 时间前缀 | 排队超过 5 秒的条目在正文前加 `[N 秒前]`、`[N 分钟前]`、`[N 小时前]` |
 | 块尾 | 该类型的 `hint`，即到达时的应对方向 |
 | 丢弃提示 | 队列溢出记的那句“其间还有约 N 件事没有记下” |
-| 行动步骤 | 游戏给的 `turn_steps()`，接在整段末尾 |
-
+| 行动步骤 | 游戏给的 `user_prompt().steps`，接在整段末尾 |
 一次调用会带走队列里所有可带的条目，因此一批里常混有不同时刻发生的事。状态是这一轮现读的，事件是排队时发生的，时间前缀与 `## 当前状态` 的说明共同给出先后关系：以状态为当前值，带前缀的条目是历史。
 
 ### 9.3 输出规范

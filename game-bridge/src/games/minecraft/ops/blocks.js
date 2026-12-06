@@ -4,7 +4,7 @@
 
 const Vec3 = require('vec3');
 const { requireBot, itemByName, unknownBlock, haltPath, pointOf, nameOf, vecOf,
-  notFoundResult, TREE_BLOCK, treeLike } = require('../util');
+  notFoundResult, loneValue, ENTITY_KEYS, TREE_BLOCK, treeLike } = require('../util');
 const perception = require('../perception');
 const { walkNear, walkTo } = require('../navigation');
 const {
@@ -37,6 +37,15 @@ const CONTAINER_SCAN = 24;
 
 // 挖完等一下再确认方块是否真的消失
 const DIG_CONFIRM_MS = 200;
+
+// 手能够到的距离：mineflayer 的 canDigBlock 用 5.1，这里留一点余量给站位误差
+const DIG_REACH = 4.5;
+
+// 挖之前先走到这么近；走不到就报够不着，不去等一个永远不会来的回执
+const DIG_APPROACH_RANGE = 3;
+
+// 挖前的走近时限；走不过去由够不着判断收尾
+const DIG_APPROACH_MS = 8000;
 
 // 没有时限的 op 也用这个上限
 const DIG_RETRY_MAX_MS = 15000;
@@ -116,6 +125,18 @@ class DigOp extends Op {
     if (block.boundingBox === 'empty') {
       throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 是 ${block.name}，没有可挖的方块`);
     }
+    // 够不着时服务器根本不认这次挖掘，bot.dig 会等到超时；先走近再判断
+    if (!inReach(bot, block)) {
+      await walkNear(this.ctx, dest, DIG_APPROACH_RANGE,
+        this.within(DIG_APPROACH_MS));
+    }
+    if (!inReach(bot, block)) {
+      const dy = Math.round(block.position.y - bot.entity.position.y);
+      const hint = Math.abs(dy) > 2
+        ? `${Math.abs(dy)} 格${dy < 0 ? '深' : '高'}，先逐格挖通或搭路过去`
+        : '先 goto 到它旁边再试';
+      throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 的 ${block.name} 够不着：${hint}`);
+    }
     // 工具插件按方块类型挑最快且不会损坏的镐/铲，省去模型自己判断
     if (bot.tool && typeof bot.tool.equipForBlock === 'function') {
       await bot.tool.equipForBlock(block, { requireHarvest: true }).catch(() => {});
@@ -129,6 +150,14 @@ class DigOp extends Op {
       position: vecOf(block),
     } };
   }
+}
+
+/** 目标方块是否在手的范围内；与 mineflayer 的 canDigBlock 用同一套眼高基准。 */
+function inReach(bot, block) {
+  const here = bot && bot.entity && bot.entity.position;
+  if (!here || !block) return false;
+  const eye = here.offset(0, bot.entity.eyeHeight || 1.65, 0);
+  return eye.distanceTo(block.position.offset(0.5, 0.5, 0.5)) <= DIG_REACH;
 }
 
 // 挖掉会毁掉功能或里面的东西，place 遇到这些方块就拒绝
@@ -161,15 +190,22 @@ async function digUntilGone(bot, block, budgetMs) {
     if (Date.now() >= deadline) break;
     const current = bot.blockAt(position);
     if (!current) break;
+    // 够不着时服务器不认这次挖掘，等下去只会耗光预算
+    if (!inReach(bot, current)) {
+      throw new Error(`挖不掉 ${name}：够不着，要走过去才能挖`);
+    }
     attempts += 1;
     try {
-      await bot.dig(current);
+      // second arg true：转向到位但不等动画走完，否则每格都要多等一次视角转动
+      await bot.dig(current, true);
       lastError = null;
     } catch (error) {
       lastError = error;
       // 挖不动的方块重试多少次都一样
       if (/is Infinity/.test(String(error && error.message))) break;
     }
+    // 正常路径下 bot.dig 返回即方块已消失，只有服务器没认时才需要等到下一次确认
+    if (blockGone(bot, position, name)) break;
     await pause(DIG_CONFIRM_MS);
   }
   if (blockGone(bot, position, name)) return attempts;
@@ -1050,6 +1086,121 @@ class ContainerOp extends Op {
   }
 }
 
-module.exports = { DigOp, PlaceOp, CollectOp, FillOp, DigAreaOp, PlaceManyOp, PillarOp, PickupOp, EquipOp, TossOp, ContainerOp };
+// 右键能碰到的距离；与挖方块同一套眼高基准
+const USE_REACH = 4.5;
+
+// 右键前先走到这么近；走不到就报够不着
+const USE_APPROACH_RANGE = 3;
+const USE_APPROACH_MS = 6000;
+
+// 右键方块后实体与方块得在这么近才认
+const USE_ENTITY_SCAN = 8;
+
+// 右键后等界面弹出来再收尾
+const USE_WINDOW_WAIT_MS = 400;
+
+/**
+ * 右键方块可能弹窗：等一下再看，弹了就记下名字并关掉。
+ * 开着界面会挡住后续动作，要存取东西另有 container。
+ */
+async function settleWindow(bot, waitMs = USE_WINDOW_WAIT_MS) {
+  await pause(waitMs);
+  const window = bot.currentWindow;
+  if (!window) return '';
+  const label = window.title
+    || String(window.type || '').replace('minecraft:', '')
+    || '界面';
+  try {
+    await bot.closeWindow(window);
+  } catch (error) { /* 已经关了 */ }
+  return label;
+}
+
+class UseOp extends Op {
+  async execute() {
+    const bot = this.ctx.bot;
+    // 只传一个非数字值时它是实体名；给了 y/z 或 position 就按坐标处理
+    const lone = loneValue(this.args);
+    if (lone !== undefined && !Number.isFinite(Number(lone))) {
+      return this.useEntity(bot, String(lone).trim());
+    }
+    const named = nameOf(this.args, ENTITY_KEYS);
+    if (lone === undefined && this.args.position === undefined
+        && this.args.x === undefined && named) {
+      return this.useEntity(bot, named);
+    }
+    if (lone === undefined && this.args.position === undefined
+        && this.args.x === undefined) {
+      return this.useHeld(bot);
+    }
+    return this.useBlock(bot);
+  }
+
+  /** 对着方块右键：按钮、拉杆、门、工作台、熔炉一类。 */
+  async useBlock(bot) {
+    const missed = notFoundResult(this.args);
+    if (missed) return missed;
+    const dest = pointOf(this.args);
+    const block = bot.blockAt(dest);
+    if (!block) throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 不在已加载的区块里`);
+    if (block.boundingBox === 'empty') {
+      throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 是 ${block.name}，没有能右键的东西`);
+    }
+    await this.approach(bot, dest, block.name);
+    await bot.lookAt(block.position.offset(0.5, 0.5, 0.5), true);
+    await bot.activateBlock(block);
+    const window = await settleWindow(bot);
+    return { ok: true, data: {
+      headline: window
+        ? `用了 ${block.name}，弹出了 ${window}（已关掉；要存取东西用 container）`
+        : `用了 ${block.name}`,
+      action: 'block',
+      target: block.name,
+      position: vecOf(block),
+    } };
+  }
+
+  /** 对着实体右键：喂食、剪羊毛、交易、上船这类都走 activateEntity。 */
+  async useEntity(bot, wanted) {
+    const here = bot.entity.position;
+    const target = Object.values(bot.entities || {})
+      .filter((entity) => entity && entity.name === wanted && entity.position
+        && here.distanceTo(entity.position) <= USE_ENTITY_SCAN)
+      .sort((left, right) => here.distanceTo(left.position) - here.distanceTo(right.position))[0];
+    if (!target) throw new Error(`${USE_ENTITY_SCAN} 格内没有 ${wanted}`);
+    await this.approach(bot, target.position, wanted);
+    await bot.lookAt(target.position.offset(0, (target.height || 1) * 0.5, 0), true);
+    await bot.activateEntity(target);
+    return { ok: true, data: {
+      headline: `用了 ${wanted}`,
+      action: 'entity',
+      target: wanted,
+      position: vecOf(target),
+    } };
+  }
+
+  /** 手上东西右键：放种子、用骨粉、吃东西、拉弓这类。 */
+  async useHeld(bot) {
+    const held = bot.heldItem;
+    await bot.activateItem();
+    return { ok: true, data: {
+      headline: held ? `用了手上的 ${held.name}` : '空手右键了一下',
+      action: 'item',
+      target: held ? held.name : '',
+    } };
+  }
+
+  /** 够不着就先走过去；走过去也不够就报出来，不去空等。 */
+  async approach(bot, dest, label) {
+    const near = () => bot.entity.position.distanceTo(dest) <= USE_REACH;
+    if (near()) return;
+    await walkNear(this.ctx, dest, USE_APPROACH_RANGE, this.within(USE_APPROACH_MS));
+    if (!near()) {
+      throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 的 ${label} 够不着，先 goto 过去`);
+    }
+  }
+}
+
+module.exports = { DigOp, PlaceOp, CollectOp, FillOp, DigAreaOp, PlaceManyOp, PillarOp, PickupOp, EquipOp, TossOp, ContainerOp, UseOp };
 
 

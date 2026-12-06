@@ -54,3 +54,14 @@ test('水面这类站不住的坐标只按水平距离寻路', () => {
   const goal = goalsFor(floorBot('water'), 10, 63, 20, 2);
   assert.equal(goal.constructor.name, 'GoalNearXZ');
 });
+
+test('埋在地下的实心方块按三维距离寻路', () => {
+  // 目标格本身是矿石这类实心方块，站不上去；若退回水平判定，站地表就会误判为已到达
+  const bot = {
+    blockAt: (position) => (position.y <= 41
+      ? { name: 'iron_ore', boundingBox: 'block' }
+      : { name: 'air', boundingBox: 'empty' }),
+  };
+  const goal = goalsFor(bot, 818, 41, -1370, 3);
+  assert.equal(goal.constructor.name, 'GoalNear');
+});

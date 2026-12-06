@@ -355,8 +355,9 @@ class PlaytogetherBridgeClient:
         if slot is None:
             return
         slot["result"] = message
+        # 主线程在 wait 上阻塞时排空不会发生，唤醒必须就地完成，否则等满超时
         waker = self.reply_waker
-        if waker is None:
+        if waker is None or slot.get("inline"):
             slot["event"].set()
         else:
             waker(slot["event"].set)
@@ -390,7 +391,8 @@ class PlaytogetherBridgeClient:
         with self._lock:
             request_id = f"call-{self._next_id}"
             self._next_id += 1
-            slot = {"event": threading.Event(), "result": None}
+            slot = {"event": threading.Event(), "result": None,
+                    "inline": threading.current_thread() is threading.main_thread()}
             self._pending[request_id] = slot
 
         async def _send():
@@ -419,9 +421,13 @@ class PlaytogetherBridgeClient:
         with self._lock:
             slots = list(self._pending.values())
             self._pending.clear()
+        waker = self.reply_waker
         for slot in slots:
             slot["result"] = {"ok": False, "code": error.code, "reason": error.reason}
-            slot["event"].set()
+            if waker is None or slot.get("inline"):
+                slot["event"].set()
+            else:
+                waker(slot["event"].set)
 
     def stop(self) -> None:
         """关闭连接；WS 那条循环随上下文管理器退出。"""

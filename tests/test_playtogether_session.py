@@ -60,6 +60,9 @@ class StateAdapter:
     def self_start_interval(self, rhythm):
         return 0.0
 
+    def sync(self, rhythm, now):
+        return []
+
 
 class FakeClock:
     def __init__(self):
@@ -108,6 +111,65 @@ def harness(**kwargs) -> Harness:
 
 
 class TestStartRun:
+    def test_self_start_needs_no_notice(self):
+        class PromptAdapter(StateAdapter):
+            def __init__(self):
+                super().__init__({"position": [0, 64, 0]})
+
+            def self_start_interval(self, rhythm):
+                return 30.0
+
+            def self_start_ready(self, rhythm):
+                return True
+
+            def self_start_max_interval(self):
+                return 120.0
+
+            def self_start_prompt(self, rhythm):
+                return "按计划推进"
+
+        h = harness(adapter=PromptAdapter())
+        h.clock.advance(60.0)
+        h.session.tick()
+        assert [entry.text for entry in h.turns[0]] == ["按计划推进"]
+
+    def test_first_self_start_waits_five_seconds(self):
+        """连接成功后首轮只等 5 秒，不走翻倍周期。"""
+        class PromptAdapter(StateAdapter):
+            def __init__(self):
+                super().__init__({"position": [0, 64, 0]})
+
+            def self_start_interval(self, rhythm):
+                return 30.0
+
+            def self_start_ready(self, rhythm):
+                return True
+
+            def self_start_max_interval(self):
+                return 120.0
+
+            def self_start_prompt(self, rhythm):
+                return "按计划推进"
+
+        h = harness(adapter=PromptAdapter())
+        h.clock.advance(4.0)
+        h.session.tick()
+        assert h.turns == []
+        h.clock.advance(1.0)
+        h.session.tick()
+        assert [entry.text for entry in h.turns[0]] == ["按计划推进"]
+
+    def test_startup_events_keep_first_drive_due(self):
+        """进世界、天亮这类系统事件紧随连接到达，不能把首轮加速冲掉。"""
+        h = harness()
+        h.session.push("tick", "天亮了")
+        assert h.session.next_wake() < 20.0
+
+    def test_player_speech_cancels_first_drive_due(self):
+        h = harness()
+        h.session.push("normal_chat", "过来帮我")
+        assert h.session.next_wake() == 20.0
+
     def test_urgent_entry_starts_run(self):
         h = harness()
         h.session.push("normal_chat", "过来帮我")

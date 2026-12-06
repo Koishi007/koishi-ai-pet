@@ -139,13 +139,13 @@ class PlanBoard:
             notice, self._notice = self._notice, ""
         return notice
 
-    def note_wish_closed(self, texts: list[str]) -> None:
-        """记下已达成或已过期的心愿，提示模型复核计划。"""
+    def note_cleared(self, texts: list[str]) -> None:
+        """记下游戏侧已结束的状态，提示模型复核计划。"""
         listed = "、".join(text for text in texts if text)
         if not listed:
             return
         with self._lock:
-            self._notice = f"心愿已达成或过期：{listed}；复核计划"
+            self._notice = f"状况已结束：{listed}；复核计划"
 
     def snapshot(self) -> dict:
         """面板与工具回执用的只读副本：计划头加节点列表。"""

@@ -199,32 +199,52 @@ class TestMessages:
         assert "## 你需要关注的信息" in current
         assert current.index(spec.label) < current.index("挖了 10 个石头") < current.index(spec.hint)
 
-    def test_turn_steps_close_the_user_message(self):
+    def test_user_prompt_notice_precedes_trigger_entries(self):
+        """游戏给的 user 段内容：危机提示排在触发条目之前，块标题由游戏给。"""
+        import pet.playtogether.minecraft as minecraft
+        from pet.playtogether.input_queue import Entry
+        from pet.playtogether.playtogether_prompts import block
+
+        minecraft._register_types()
+        notice = block("紧急事项") + "\n血低，先回血"
+        game, gateway = turn([Completion(content="Summary: ok\n")],
+                             user_prompt=lambda dialog: {"notice": notice, "steps": ""})
+        game([Entry(seq=1, type="minecraft_chat", text="帮我砍树",
+                    ts=0.0, urgent=True)], None)
+        current = gateway.calls[0][0][-1]["content"]
+        assert notice in current
+        assert current.index(notice) < current.index("帮我砍树")
+
+    def test_user_prompt_steps_close_the_message(self):
         steps = "行动步骤：\n1. 探测在前。"
         game, gateway = turn([Completion(content="Summary: ok\n")],
-                             turn_steps=lambda types: steps)
+                             user_prompt=lambda dialog: {"notice": "", "steps": steps})
         game([], None)
         current = gateway.calls[0][0][-1]["content"]
         assert current.endswith(steps)
 
-    def test_no_turn_steps_means_no_tail(self):
+    def test_no_user_prompt_means_no_tail(self):
         game, gateway = turn([Completion(content="Summary: ok\n")])
         game([], None)
         current = gateway.calls[0][0][-1]["content"]
         assert "行动步骤" not in current
 
-    def test_turn_steps_receive_entry_types(self):
-        """场景判定归游戏侧，运行时只交本轮类型。"""
+    def test_user_prompt_dialog_flag_follows_from_owner(self):
+        """玩家话语由类型登记表的 from_owner 判定，不靠类型名列举。"""
+        import pet.playtogether.minecraft as minecraft
         from pet.playtogether.input_queue import Entry
 
+        minecraft._register_types()
         seen = []
         game, gateway = turn([Completion(content="Summary: ok\n"),
+                              Completion(content="Summary: ok\n"),
                               Completion(content="Summary: ok\n")],
-                             turn_steps=lambda types: seen.append(types) or "步骤")
+                             user_prompt=lambda dialog: seen.append(dialog) or {})
         game([Entry(seq=1, type="minecraft_chat", text="在吗", ts=1.0, urgent=False),
               Entry(seq=2, type="hurt", text="受伤", ts=1.0, urgent=True)], None)
+        game([Entry(seq=3, type="hurt", text="受伤", ts=2.0, urgent=True)], None)
         game([], None)
-        assert seen == [("minecraft_chat", "hurt"), ()]
+        assert seen == [True, False, False]
 
     def test_queued_entry_carries_age_prefix(self):
         from pet.playtogether.input_queue import Entry
@@ -287,11 +307,11 @@ class TestBudget:
 
 
 class TestSystemPromptPlumbing:
-    def test_adapter_guide_reaches_system_message(self):
+    def test_adapter_insert_reaches_system_message(self):
         adapter = MinecraftAdapter()
         game, gateway = turn([Completion(content="Summary: 好\n")],
-                             guide=adapter.prompt_guide)
+                             guide=adapter.system_prompt_insert)
         game([], None)
         system = gateway.calls[0][0][0]
         assert system["role"] == "system"
-        assert adapter.prompt_guide() in system["content"]
+        assert adapter.system_prompt_insert() in system["content"]

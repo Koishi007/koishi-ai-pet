@@ -12,7 +12,6 @@ from pet.playtogether.playtogether_output import PlaytogetherSessionOutput
 from pet.playtogether.input_types import (
     PRIORITY_EVENT, PRIORITY_SELF, interrupt_types, lookup)
 from pet.playtogether.plan import PlanBoard
-from pet.playtogether.wishes import WishBoard
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +50,12 @@ _PROBE_TICKS = 3
 
 # 挂起期间的推进秒数：什么时候能动没人通知，只能多问几次
 _HOLD_POLL_S = 2.0
+
+# 连接成功后的首次自驱延迟：先让模型看一眼局面，再按周期走
+_FIRST_DRIVE_S = 5.0
+
+# 没有更近的待办时的推进间隔上限；有首轮到期待办时按它提前唤醒
+BASE_WAKE_S = 20.0
 
 
 class PlaytogetherSession:
@@ -111,12 +116,11 @@ class PlaytogetherSession:
         self._tool_name = ""
         self._process = None
         self._client = None
-        # 自驱：上一次开轮时刻、连续自驱次数、跑事件轮期间到点的记账
+        # 自驱：首轮到期时刻、上一次开轮时刻、连续自驱次数、跑事件轮期间到点的记账
         self._last_drive_at: float | None = None
         self._drive_level = 0
+        self._drive_first_due: float | None = None
         self._drive_deferred = False
-        self._wishes = WishBoard()
-        self._wish = None
         self._plan = PlanBoard()
         self._self_run = False
         # 正在执行的回合令牌；工具在线程池里跑，读不到工作线程的线程局部量
@@ -158,6 +162,12 @@ class PlaytogetherSession:
         """会话是否在运行；生命周期由持有者开关。"""
         return self._active
 
+    def next_wake(self) -> float:
+        """下一次推进该在几秒后：首轮待办离得比基础间隔近时按它算。"""
+        if self._drive_first_due is None:
+            return BASE_WAKE_S
+        return max(0.0, min(BASE_WAKE_S, self._drive_first_due - self._now()))
+
     def start(self) -> None:
         """建立会话：此后队列可推进。"""
         self._active = True
@@ -166,17 +176,16 @@ class PlaytogetherSession:
         self._probe_ticks = 0
         self._urgent_at.clear()
         self._urgent_pending = False
-        # 刚开局的间隔从此刻算起：进世界之后不该马上自驱
-        self._last_drive_at = self._now()
+        # 连接成功后先等一小段再自驱：首轮从 _FIRST_DRIVE_S 起算，之后按周期
+        self._last_drive_at = None
+        self._drive_first_due = self._now() + _FIRST_DRIVE_S
         self._drive_level = 0
         self._drive_deferred = False
-        self._wishes.clear()
-        self._wish = None
         self._plan.load(self._playtogether_id)
         self.sync_ticker()
 
     def attach(self, playtogether_id: str, process=None, client=None) -> None:
-        """接上桥与游戏：记下持有物，注册事件回调后开始推进。"""
+        """接上桥与游戏：记下持有物，注册事件回调后开始推进；启动失败时回收已建立的连接。"""
         self._playtogether_id = playtogether_id
         self._process = process
         self._client = client
@@ -188,7 +197,11 @@ class PlaytogetherSession:
         if client is not None:
             client.on_event = self.on_bridge_event
             client.reply_waker = self._dispatch
-        self.start()
+        try:
+            self.start()
+        except Exception:
+            self._release_bridge()
+            raise
 
     @property
     def client(self):
@@ -287,6 +300,9 @@ class PlaytogetherSession:
         if type != "self_start":
             self._drive_level = 0
             self._last_drive_at = self._now()
+            # 只有玩家开口才算打断首轮加速；进世界这类系统事件紧随连接到达，不能冲掉它
+            if spec.from_owner:
+                self._drive_first_due = None
             self._inbox.clear_types("self_start")
         if entry.urgent and self._model_hold:
             self.set_model_hold(False)
@@ -619,7 +635,7 @@ class PlaytogetherSession:
         return self._plan.snapshot()
 
     def plan_text(self) -> str:
-        """注入「当前状态」的计划正文；心愿变化的提示只出现一次。"""
+        """注入「当前状态」的计划正文；游戏状态结束的提示只出现一次。"""
         parts = [self._plan.text(), self._plan.take_notice()]
         return "\n".join(part for part in parts if part)
 
@@ -790,12 +806,16 @@ class PlaytogetherSession:
         if reason:
             self.end(reason=reason)
             return 0.0
+        self._refresh_notice(look)
         self._maybe_self_start(look)
         self.pump()
         delay = self._adapter.next_delay(look)
         if self._game_hold:
             # 挂起时缩短重问间隔
             delay = min(delay, _HOLD_POLL_S)
+        if self._drive_first_due is not None:
+            # 首轮待办比常规间隔近时按它算，否则 5 秒会被拖到下一个周期
+            delay = min(delay, self.next_wake())
         return delay
 
     def _maybe_self_start(self, rhythm: dict) -> None:
@@ -813,39 +833,33 @@ class PlaytogetherSession:
         if base <= 0 or not adapter.self_start_ready(rhythm):
             return
         now = self._now()
-        gap = min(adapter.self_start_max_interval(), base * (2 ** self._drive_level))
-        if self._last_drive_at is not None and now - self._last_drive_at < gap:
-            return
-        wish = self._refresh_wishes(adapter, rhythm, now)
-        prompt = (adapter.self_start_prompt(rhythm, wish) or "").strip() if wish else ""
+        if self._drive_first_due is not None:
+            # 首轮只等一个固定短延迟，不走翻倍周期
+            if now < self._drive_first_due:
+                return
+        else:
+            gap = min(adapter.self_start_max_interval(), base * (2 ** self._drive_level))
+            if self._last_drive_at is not None and now - self._last_drive_at < gap:
+                return
+        prompt = (adapter.self_start_prompt(rhythm) or "").strip()
         if not prompt:
             return
+        self._drive_first_due = None
         self._last_drive_at = now
         self._drive_level += 1
-        self._wish = wish
         self.push("self_start", prompt)
 
-    def _refresh_wishes(self, adapter, rhythm: dict, now: float):
-        """并入游戏包提议的心愿、去掉已达成的，返回当前该做的那条。"""
-        gone = {item["key"]: item["text"] for item in self._wishes.snapshot()}
-        for item in adapter.self_start_wishes(rhythm) or []:
-            if not isinstance(item, dict) or not item.get("key"):
-                continue
-            text = adapter.wish_text(item)
-            self._wishes.propose(
-                item["key"], item.get("kind", ""), text,
-                int(item.get("priority", 5)), float(item.get("ttl_s", 300)), now)
-            gone[item["key"]] = text
-        for wish in self._wishes.active(now):
-            try:
-                if adapter.wish_done(wish, rhythm):
-                    self._wishes.close(wish.key)
-            except Exception as e:
-                logger.warning(f"[PlaytogetherSession] wish_done failed: {e}")
-        picked = self._wishes.pick(now)
-        after = {item["key"] for item in self._wishes.snapshot()}
-        self._plan.note_wish_closed([text for key, text in gone.items() if key not in after])
-        return picked
+    def _refresh_notice(self, rhythm: dict) -> None:
+        """让游戏刷新自持状态，已结束的部分交给计划表提示复核。"""
+        adapter = self._adapter
+        if adapter is None:
+            return
+        try:
+            closed = adapter.sync(rhythm, self._now()) or []
+        except Exception as e:
+            logger.warning(f"[PlaytogetherSession] sync failed: {e}")
+            return
+        self._plan.note_cleared(closed)
 
     def snapshot(self) -> dict:
         """面板用的只读快照。"""
@@ -859,8 +873,6 @@ class PlaytogetherSession:
                 "deferred": self._drive_deferred,
                 "since_last": None if self._last_drive_at is None
                 else round(self._now() - self._last_drive_at, 1),
-                "wish": self._wish.text if self._wish is not None else "",
-                "wishes": self._wishes.snapshot(),
             },
             "plan": self._plan.snapshot(),
         }

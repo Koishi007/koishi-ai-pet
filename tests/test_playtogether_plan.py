@@ -176,19 +176,19 @@ class TestPlanText:
 
     def test_notice_is_taken_once(self):
         board = PlanBoard()
-        board.note_wish_closed(["附近有树，去砍几棵"])
-        assert "附近有树，去砍几棵" in board.take_notice()
+        board.note_cleared(["血低：找个安全的地方"])
+        assert "血低：找个安全的地方" in board.take_notice()
         assert board.take_notice() == ""
 
     def test_blank_notice_is_dropped(self):
         board = PlanBoard()
-        board.note_wish_closed([""])
+        board.note_cleared([""])
         assert board.take_notice() == ""
 
     def test_clear_drops_plan_and_notice(self):
         board = PlanBoard()
         board.create(["砍木头"])
-        board.note_wish_closed(["砍树"])
+        board.note_cleared(["血低"])
         board.clear()
         assert board.snapshot()["nodes"] == []
         assert board.take_notice() == ""
@@ -241,44 +241,13 @@ class TestPlanTool:
         assert f"{_STATUS_LABELS['in_progress']}｜砍木头" in session.plan_text()
 
 
-class _WishAdapter:
-    """够 `_refresh_wishes` 用的最小适配器。"""
-
-    def __init__(self, wishes, done=()):
-        self._wishes = wishes
-        self._done = set(done)
-
-    def self_start_wishes(self, rhythm):
-        return list(self._wishes)
-
-    def wish_text(self, item):
-        return str(item.get("text") or "")
-
-    def wish_done(self, wish, rhythm):
-        return wish.key in self._done
-
-
-class TestWishNotice:
-    def test_reached_wish_asks_for_plan_review(self):
+class TestClearedNotice:
+    def test_closed_state_asks_for_plan_review(self):
         session = PlaytogetherSession()
         session.start()
-        adapter = _WishAdapter([{"key": "wood", "text": "去砍几棵"}], done={"wood"})
-        session._refresh_wishes(adapter, {}, now=0.0)
-        assert "去砍几棵" in session.plan_text()
-        assert "去砍几棵" not in session.plan_text()
-
-    def test_expired_wish_asks_for_plan_review(self):
-        session = PlaytogetherSession()
-        session.start()
-        session._refresh_wishes(_WishAdapter([{"key": "wood", "text": "去砍几棵"}]), {}, now=0.0)
-        session._refresh_wishes(_WishAdapter([]), {}, now=1000.0)
-        assert "去砍几棵" in session.plan_text()
-
-    def test_kept_wish_leaves_no_notice(self):
-        session = PlaytogetherSession()
-        session.start()
-        session._refresh_wishes(_WishAdapter([{"key": "wood", "text": "去砍几棵"}]), {}, now=0.0)
-        assert session.plan_text() == ""
+        session._plan.note_cleared(["血低：找个安全的地方"])
+        assert "血低：找个安全的地方" in session.plan_text()
+        assert "血低：找个安全的地方" not in session.plan_text()
 
 
 class TestPlanPersistence:

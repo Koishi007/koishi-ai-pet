@@ -14,7 +14,7 @@ const {
   FindBlockOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp,
   GotoOp, GotoBlockOp, ExploreOp, FollowOp, StopFollowOp, MountOp, DismountOp,
   DigOp, PlaceOp, CollectOp, FillOp, DigAreaOp, PlaceManyOp, PillarOp, PickupOp, EquipOp,
-  TossOp, ContainerOp,
+  TossOp, ContainerOp, UseOp,
   CraftOp, SmeltOp, RecipeOp,
   TillOp, PlantOp, SowOp, HarvestOp, BonemealOp, BreedOp,
   SleepOp, FishOp, EatOp, AttackOp, GiveToPlayerOp, SneakOp, JumpOp, WaitOp,
@@ -60,7 +60,7 @@ const OPS = {
     returns: "{position:{x,y,z}}",
   },
   dig: {
-    op: DigOp, timeout: 10,
+    op: DigOp, timeout: 15,
     args: { x: 'number', y: 'number', z: 'number', position: 'object?' },
     brief: '挖掉一格',
     returns: "{item, attempts, position}",
@@ -84,6 +84,13 @@ const OPS = {
             x: 'number?', y: 'number?', z: 'number?', position: 'object?' },
     brief: '就近装满一桶水或岩浆',
     returns: "{item, count, liquid, position:{x,y,z}}",
+  },
+  use: {
+    op: UseOp, timeout: 8,
+    // 只传一个非数字值时 x 装的是实体名，与 look_at 同一套还原
+    args: { x: 'number?', y: 'number?', z: 'number?', position: 'object?', name: 'string?' },
+    brief: '右键方块、实体或手上的物品：按钮、拉杆、门、工作台、喂食、交易都走这里',
+    returns: "{action, target, position}",
   },
   attack: {
     op: AttackOp, timeout: 20,
@@ -444,6 +451,9 @@ const RESULT_FIELDS = ['found', 'item', 'headline', 'count', 'skipped'];
 // 所有 op 都认的超时参数：毫秒，覆盖声明的 timeout
 const UNIVERSAL_ARGS = ['timeoutMs'];
 
+// 摊开传参时只给一个值，这个值装的是实体名而不是 x 坐标
+const LONE_NAME_OPS = new Set(['look_at', 'use']);
+
 /** 调 op 前的参数校验：不认识的键、类型不对与越界的数字都报出来。 */
 function validateArgs(name, args) {
   const entry = OPS[name];
@@ -468,8 +478,8 @@ function validateArgs(name, args) {
     return { ok: false, code: 'bad_args',
       reason: `${name} 没有参数 ${unknown.join('、')}；可用参数：${declared.join('、') || '无'}` };
   }
-  // look_at 摊开只传一个非数字值时，x 装的是玩家名
-  const lone = name === 'look_at' ? loneValue(args) : undefined;
+  // look_at 与 use 摊开只传一个非数字值时，x 装的是实体名
+  const lone = LONE_NAME_OPS.has(name) ? loneValue(args) : undefined;
   const loneIsName = lone !== undefined && !Number.isFinite(Number(lone));
   for (const [key, value] of Object.entries(args || {})) {
     if (key === 'aside' || key === '__extra' || value === undefined || value === null) continue;

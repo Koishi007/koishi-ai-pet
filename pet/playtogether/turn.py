@@ -67,6 +67,18 @@ def _entry_types(entries: list) -> tuple:
     return tuple(getattr(entry, "type", "") for entry in entries)
 
 
+def _player_spoke(entries: list) -> bool:
+    """本轮有没有玩家话语；由类型登记表的 `from_owner` 判定。"""
+    for type_id in _entry_types(entries):
+        try:
+            spec = lookup(type_id)
+        except KeyError:
+            continue
+        if spec.from_owner:
+            return True
+    return False
+
+
 def _image_parts(images: list) -> list:
     """工具返回的图片排成一条 user 消息；tool 角色只承载文本。"""
     parts = [{"type": "text", "text": "附图：本轮工具读取到的画面。"}]
@@ -84,7 +96,7 @@ class PlaytogetherTurn:
                  history=None, record_tool_events=None, memory=None,
                  narrate=None, speak_aside=None, max_rounds: int | None = None,
                  now=None, owns=None, note=None, vision=None, steer=None, plan=None,
-                 turn_steps=None):
+                 user_prompt=None):
         self._complete = complete
         self._playtogether_name = playtogether_name
         self._guide = guide or (lambda: "")
@@ -102,7 +114,7 @@ class PlaytogetherTurn:
         self._vision = vision or (lambda: False)
         self._steer = steer
         self._plan = plan
-        self._turn_steps = turn_steps or (lambda scene: "")
+        self._user_prompt = user_prompt
 
     @property
     def max_rounds(self) -> int:
@@ -119,7 +131,10 @@ class PlaytogetherTurn:
         state = "\n\n".join(part for part in (self._scene(), self._plan_text()) if part)
         blocks = [prompts.section(prompts.STATE_TITLE) + prompts.STATE_NOTE
                   + ("\n" + state if state else "")]
+        game = self._game_prompt(entries)
         why = [prompts.section(prompts.WHY_TITLE)]
+        if game["notice"]:
+            why.append(game["notice"])
         for label, hint, texts in _block_of(entries, self._now()):
             why.append(prompts.block(label) + "\n" + "\n".join(texts))
             if hint:
@@ -129,21 +144,24 @@ class PlaytogetherTurn:
         if len(why) > 1:
             blocks.append("\n\n".join(why))
         current = "\n\n".join(blocks)
-        steps = self._steps_text(entries)
-        if steps:
-            current = current + "\n\n" + steps
+        if game["steps"]:
+            current = current + "\n\n" + game["steps"]
         return [
             *self._merge_system(self._history(skip)),
             {"role": "user", "content": current},
         ]
 
-    def _steps_text(self, entries: list) -> str:
-        """本游戏给的行动步骤：把本轮条目类型交给游戏，场景由它自己判。"""
+    def _game_prompt(self, entries: list) -> dict:
+        """本局 user 段的游戏侧内容：危机提示与行动步骤；取不到按空处理。"""
+        if self._user_prompt is None:
+            return {"notice": "", "steps": ""}
         try:
-            return self._turn_steps(_entry_types(entries)) or ""
+            prompt = self._user_prompt(_player_spoke(entries)) or {}
         except Exception as e:
-            logger.warning(f"[PlaytogetherTurn] turn_steps failed: {e}")
-            return ""
+            logger.warning(f"[PlaytogetherTurn] user_prompt failed: {e}")
+            return {"notice": "", "steps": ""}
+        return {"notice": str(prompt.get("notice") or "").strip(),
+                "steps": str(prompt.get("steps") or "").strip()}
 
     def _merge_system(self, history: list) -> list:
         """把历史里的 system 消息并进主 system 提示：部分后端要求 system 唯一且位于首位。"""

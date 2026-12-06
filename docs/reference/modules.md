@@ -98,10 +98,11 @@
 | `pet/playtogether/launcher.py` | 会话发起与收场：依赖检查、桥拉起、适配器装配。本模块不导入 Qt。 | `MissingDependency` `bridge_directory()` `check_dependencies()` `missing_report()` `can_auto_install()` `start_playtogether()` |
 | `pet/playtogether/minecraft/__init__.py` | Minecraft 子包：工具载体、start/stop 方法、终端命令、输入类型与游戏条目登记。 | `register()` |
 | `pet/playtogether/minecraft/core.py` | Minecraft 适配器：观察字段、节奏与收场判定。本模块零 Qt，不描述界面。 | `MinecraftAdapter` |
+| `pet/playtogether/minecraft/emergencies.py` | Minecraft 的紧急事项：生存危机提议、解除判定与注入正文。 | `_Emergency` `EmergencyBoard` |
 | `pet/playtogether/minecraft/guidance.py` | 操作指引：按主题取 guidance_docs 目录下的 markdown 正文。 | `topics()` `names()` `index_text()` `resolve()` `text()` |
 | `pet/playtogether/minecraft/login.py` | 正版登录：拉起设备码授权子进程，把验证码与进度交给面板；凭据落在 app_dir()/minecraft_auth。 | `login_script()` `auth_directory()` `node_available()` `has_cache()` `clear_cache()` `remember_account()` |
+| `pet/playtogether/minecraft/minecraft_prompt.py` | Minecraft 的提示文本：系统提示块、op 清单、事件分块标题与紧急事项文案。 | `turn_steps()` `catalog_text()` `guidance_index()` `guide_text()` `event_hint()` `emergency_text()` |
 | `pet/playtogether/minecraft/panel.py` | Minecraft 面板：连接设置、运行参数、状态显示与开始结束。 | `config_path()` `example_path()` `load_game_config()` `save_game_config()` `MinecraftPanel` |
-| `pet/playtogether/minecraft/prompt_guide.py` | Minecraft 的提示文本：系统提示块、op 清单、事件分块标题与心愿文案。 | `turn_steps()` `catalog_text()` `guidance_index()` `guide_text()` `event_hint()` `wish_text()` |
 | `pet/playtogether/minecraft/style.py` | Minecraft 面板样式：选择器留在本模块，取值走 `pet.theme`。 |  |
 | `pet/playtogether/minecraft/tools.py` | 会话工具：脚本入口与配套方法，随会话登记、结束后移除。 | `attach_tools()` `detach_tools()` |
 | `pet/playtogether/minecraft/voxel_view.py` | 第一人称体素视图：DDA 射线遍历把桥端的方块快照渲染成 RGB 图。 | `color_legend()` `render_view()` `render_png_base64()` |
@@ -114,7 +115,6 @@
 | `pet/playtogether/session_window.py` | 会话窗口：进入与离开游戏会话、启动恢复、会话内滚动摘要与结束摘要写回。事件按 `session_id` 隔离，切会话即切窗口。 | `start_text()` `end_text()` `enter_session()` `leave_session()` `recover_on_startup()` `session_transcript()` |
 | `pet/playtogether/turn.py` | 单轮计算：拼上下文、带工具调模型、执行工具、解析输出。在工作线程执行，不修改会话状态。 | `PlaytogetherTurn` `describe_tool_call()` `_Recorder` `history_messages()` `playtogether_budget()` |
 | `pet/playtogether/wiring.py` | 装配：把会话内核接到桌宠的说话通道、事件日志与 LLM 网关；接线只在 `install()` 一处。 | `_StreamSink` `PlaytogetherWiring` `install()` |
-| `pet/playtogether/wishes.py` | 心愿表：自驱轮「这一步要做什么」的跨轮状态。会话持有，游戏包提议与判定完成。 | `Wish` `WishBoard` |
 | `pet/pulse/__init__.py` | Pulse 层 — 生理与心理状态引擎：vitals(饱食度/精力)、mood(好感/愉悦/理智)，含数值衰减与 SQLite 持久化。 |  |
 | `pet/pulse/mood.py` | 情绪 — 心理数值引擎：好感度、愉悦度、理智值 | `MoodThresholds` `MoodDecayConfig` `Mood` |
 | `pet/pulse/vitals.py` | 体征 — 生理数值引擎：饱食度、精力 | `Thresholds` `Vitals` |

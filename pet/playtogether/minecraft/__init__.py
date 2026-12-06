@@ -6,7 +6,7 @@ from pet.playtogether.playtogether_catalog import register_playtogether
 from pet.playtogether.launcher import start_playtogether, stop_playtogether
 from pet.playtogether.input_types import Delivery, register as register_type
 from pet.playtogether.minecraft.core import MinecraftAdapter
-from pet.playtogether.minecraft.prompt_guide import event_hint
+from pet.playtogether.minecraft.minecraft_prompt import event_hint
 from pet.playtogether.minecraft.tools import OUTPUT_SCHEMA
 from pet.tools.output import ToolOutputDefinition
 from pet.tools.registry import TOOL_REGISTRY
@@ -27,7 +27,7 @@ PYTHON_MODULES = ("websockets",)
 # 游戏专属输入类型：名字是 Minecraft 的概念，换一款游戏由那款游戏的子包登记
 # 每行：类型、投递档、恒急、打断当前动作、玩家话语、只活这一轮、运行记录标题。
 # 世界事件只在触发它的那一轮呈现；chat 与 whisper 是玩家话语，要跨轮可见。
-# 运行记录标题用客观说法，不带人称：模型看着的 label 在 prompt_guide 的 _EVENT_HINTS
+# 运行记录标题用客观说法，不带人称：模型看着的 label 在 minecraft_prompt 的 _EVENT_HINTS
 _PLAYTOGETHER_EVENT_TYPES = (
     ("minecraft_chat", Delivery.STEER, True, True, True, False, "玩家发言"),
     ("chat overheard", Delivery.AMBIENT, False, False, False, True, "旁人闲聊"),

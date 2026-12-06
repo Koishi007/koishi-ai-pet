@@ -48,13 +48,13 @@ class PlaytogetherAdapter:
         """身体状态的感受描述，没有则返回空串。"""
         return ""
 
-    def prompt_guide(self) -> str:
+    def system_prompt_insert(self) -> str:
         """本游戏的系统提示块；注入位置紧跟人格段，逐轮不变的空串表示没有。"""
         return ""
 
-    def turn_steps(self, types=()) -> str:
-        """本轮 user 段末尾的行动步骤；哪些类型算玩家话语由各游戏自己定。"""
-        return ""
+    def user_prompt(self, dialog: bool = False) -> dict:
+        """本局 user 段的游戏侧内容：`notice` 排在触发条目之前，`steps` 接在末尾；`dialog` 表示本轮有用户消息。"""
+        return {"notice": "", "steps": ""}
 
     def bridge_settings(self, settings: dict) -> dict:
         """交给桥的配置：需要补的绝对路径与派生键由游戏自己填。"""
@@ -94,21 +94,13 @@ class PlaytogetherAdapter:
         """是否适合自发行动：活着、空闲、没在跑动作。"""
         return True
 
-    def self_start_wishes(self, rhythm: dict) -> list[dict]:
-        """这一轮适合做的心愿，字段 key、kind、text、priority、ttl_s；文案用 text_key 与 params 表达。"""
-        return []
-
-    def wish_text(self, item: dict) -> str:
-        """把一条心愿的文案键与参数换成句子；没有文案返回空串。"""
-        return str(item.get("text") or "")
-
-    def wish_done(self, wish, rhythm: dict) -> bool:
-        """这条心愿是否已经达成；达成的从表里去掉。"""
-        return False
-
-    def self_start_prompt(self, rhythm: dict, wish) -> str:
-        """把本轮挑中的那条心愿写成注入文本；`wish` 为空表示这次不开轮。"""
+    def self_start_prompt(self, rhythm: dict) -> str:
+        """自驱轮的注入文本；返回空表示这次不开轮。"""
         return ""
+
+    def sync(self, rhythm: dict, now: float) -> list[str]:
+        """按当前状态刷新游戏自持的跨轮状态，返回已结束那些的正文。"""
+        return []
 
     def terminal(self, rhythm: dict) -> str | None:
         """返回非空即收场，字符串是原因。"""

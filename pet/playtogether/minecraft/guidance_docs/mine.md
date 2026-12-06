@@ -2,19 +2,14 @@
 
 ## 找矿
 
-露头与洞里用 `find_block({block:'iron_ore', maxDistance:40})` 拿到坐标，再 `goto` 与 `dig`。
-
-批量采露头矿脉用 `collect`，它自己走过去挖。
-
-附近没有目标时 `explore({distance:64})` 换一块地方再看。
+露头和洞内先用 `find_block({block:'iron_ore', maxDistance:40})` 查坐标，再 `goto` 和 `dig`。批量采露头矿脉用 `collect`，会自动走过去挖并捡掉落物。附近没有目标时，`explore({distance:64})` 换片区再找。
 
 ## 阶梯下挖
 
-每下 2 格、向前 2 格，留出台阶方便回程。`dig` 与 `goto` 只收绝对坐标，
-坐标从 `state` 的当前站位算：
+每下 1 格向前 2 格，留台阶方便回程。`dig` 和 `goto` 只认绝对坐标，起点从 `state` 当前站位取：
 
 ```js
-let s = await bot.state({});
+const s = await bot.state({});
 let x = Math.round(s.position.x);
 let y = Math.floor(s.position.y);
 let z = Math.round(s.position.z);
@@ -27,12 +22,12 @@ for (let step = 0; step < 8; step += 1) {
 }
 ```
 
-矿层参考：铁常见于 y 16 以下，钻石接近 y -59。挖到 `lava` 即为深度下限。
+铁矿常见于 `y` 16 以下，钻石接近 `y` -59。挖到 `lava` 即停。
 
 ## 安全
 
-| 情况 | 表现 |
+| 情况 | 表现与应对 |
 |---|---|
-| 挖到 `lava` 或 `water` 的边缘 | 回执写明方块名 |
-| 背包满 | 挖下来的东西掉在地上；`state.empty_slots` 为 0 即满，有空位才捡得起来 |
-| 工具耐久见底 | 推 `durability` 事件 |
+| 遇到 `lava` 或 `water` | 液体格挖不动会报错；挖穿流出液体应改道或用实体方块封口 |
+| 背包满 | 矿物掉在地上；`state.empty_slots` 为 0 时先存箱或丢杂物再捡 |
+| 工具耐久见底 | 收到 `durability` 事件后及时换备用工具或合成新工具 |

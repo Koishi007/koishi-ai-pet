@@ -160,7 +160,7 @@
 | `src/games/minecraft/snapshot.js` | 八块环境快照 |
 | `src/games/minecraft/reactions.js` | 本地反射弧 |
 | `src/games/minecraft/primitives.js` | 放置、采集、拾取、作物判定、手势常量 |
-| `src/games/minecraft/navigation.js` | 卡住判定、视线避让、分段探索 |
+| `src/games/minecraft/navigation.js` | 卡住判定、停滞开门、视线避让、分段探索、水中脱困、走不到的诊断 |
 | `src/games/minecraft/running.js` | 脚本与身体的停止入口 |
 | `src/games/minecraft/script.js` | 脚本子进程的启动、IPC 与取消 |
 | `src/games/minecraft/script_sandbox.js` | 脚本沙箱注入 |

@@ -82,10 +82,21 @@ class PlaytogetherSessionHost:
         if self._ticker is not None:
             return
         timer = self._qt.QTimer()
-        timer.setInterval(max(1, int(BASE_INTERVAL_S * 1000)))
+        timer.setInterval(self._interval_ms())
         timer.timeout.connect(self._tick)
         self._ticker = timer
         timer.start()
+
+    def _interval_ms(self) -> int:
+        """首次间隔按会话给出的唤醒时刻算，避免固定从基础间隔起步错过更近的待办。"""
+        wake = getattr(self._session, "next_wake", None)
+        seconds = BASE_INTERVAL_S
+        if callable(wake):
+            try:
+                seconds = float(wake())
+            except Exception as e:
+                logger.warning(f"[PlaytogetherHost] next_wake failed: {e}")
+        return max(1, int(seconds * 1000))
 
     def stop_ticking(self) -> None:
         if self._ticker is None:

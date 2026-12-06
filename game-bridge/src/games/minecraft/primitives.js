@@ -400,13 +400,25 @@ function standableAt(bot, point) {
   return true;
 }
 
+/** 该格是挡路的实心方块：非空气、非液体。 */
+function isSolidAt(bot, point) {
+  const cell = bot.blockAt(point);
+  if (!cell) return false;
+  return cell.boundingBox !== 'empty' && !LIQUID_BLOCK.test(cell.name);
+}
+
 /**
  * 到某点的寻路目标：能站人时按三维距离走，水面、悬空这类站不住的点只按水平距离。
+ *
+ * 目标格本身是实心方块（矿石、树干这类要挖要碰的对象）时站不上去，但纵向距离必须算进去，
+ * 否则站在地表会被判成「已经到了地下的目标」。液体与空气格仍按水平距离。
  */
 function goalsFor(bot, x, y, z, range) {
   const { goals } = require('mineflayer-pathfinder');
   const point = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
-  if (standableAt(bot, point)) return new goals.GoalNear(x, y, z, range);
+  if (standableAt(bot, point) || isSolidAt(bot, point)) {
+    return new goals.GoalNear(x, y, z, range);
+  }
   return new goals.GoalNearXZ(x, z, range);
 }
 

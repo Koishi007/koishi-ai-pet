@@ -150,7 +150,7 @@ class PlaytogetherWiring:
         return PlaytogetherTurn(
             complete=self._call_llm,
             playtogether_name=self._label(),
-            guide=adapter.prompt_guide,
+            guide=adapter.system_prompt_insert,
             tools=self._tools,
             observe=self._observe_scene,
             history=self._history,
@@ -163,7 +163,7 @@ class PlaytogetherWiring:
             vision=lambda: self._agent.behavior.has_vision,
             steer=lambda token: get_playtogether_session().take_steering(token),
             plan=lambda: get_playtogether_session().plan_text(),
-            turn_steps=adapter.turn_steps,
+            user_prompt=adapter.user_prompt,
         )
 
     def _note_activity(self, text: str, token: object | None = None) -> None:

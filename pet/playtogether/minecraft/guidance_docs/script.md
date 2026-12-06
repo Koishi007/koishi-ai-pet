@@ -1,24 +1,18 @@
 # 脚本：语法、失败语义与写法
 
-沙箱只有 `bot`、`log()`、`sleep(毫秒)`。整段顺序执行，默认上限 120 秒，`timeout` 可改到 300 秒以内。
+沙箱只有 `bot`、`log()` 和 `sleep(毫秒)`。脚本顺序执行，默认上限 120 秒，`timeout` 最大 300 秒；`sleep` 单次最多等 30,000 毫秒。
 
-三种调用写法等价：`bot.dig({x:1,y:64,z:2})`、`bot.dig(1, 64, 2)`、`bot.dig([1, 64, 2])`。
+三种传参写法等价：`bot.dig({x:1, y:64, z:2})`、`bot.dig(1, 64, 2)` 和 `bot.dig([1, 64, 2])`。
 
-## 失败
+## 失败与结构
 
-| 情况 | 表现 |
+| 主题 | 要点 |
 |---|---|
-| 任一步失败 | 抛异常，脚本停在原地，前面执行的步骤已经在游戏里生效 |
-| 查看失败原因 | 回执的 `reason` 含出错行原文、异常消息与已跑步骤 |
-| 可预期的失败 | `try/catch` 能接住，例如找不到方块、缺料；`catch` 里的 `log()` 留下原因后脚本继续 |
-
-## 结构
-
-| 位置 | 内容 |
-|---|---|
-| 开头 | `const s = await bot.state({})` 给出坐标、背包与附近实体 |
-| 循环 | 带显式上限，例如 `for (let i = 0; i < 6; i += 1)`；无上限的循环会撞上 120 秒时限 |
-| 结尾 | `log()` 写进度，`return` 给结果；回执正文就是这些日志 |
+| 任一步失败 | 抛异常并停在原地，前面已执行步骤在游戏里依然生效 |
+| 排查原因 | 回执 `reason` 含出错行原文、异常消息和已跑步骤 |
+| 可预期失败 | 用 `try/catch` 接住缺料或找不到的情况，`catch` 里 `log()` 后继续 |
+| 开头与循环 | 先 `await bot.state({})` 读现场；循环加显式上限，避免死循环撞上时限 |
+| 结尾 | `log()` 写进度，`return` 给汇总；回执正文只取最近 20 条日志 |
 
 ```js
 const s = await bot.state({});
@@ -34,7 +28,7 @@ for (let i = 0; i < 3; i += 1) {
 return '砍完了';
 ```
 
-## 示例：配方、采集、合成
+## 示例：配方、采集与合成
 
 ```js
 const plan = await bot.recipe({ item: 'wooden_pickaxe', count: 1 });
@@ -45,7 +39,7 @@ const made = await bot.craft({ item: 'wooden_pickaxe', count: 1 });
 return `合成 ${made.count} 把 ${made.item}`;
 ```
 
-## 示例：找玩家、等掉落、捡取、回血
+## 示例：找玩家、等掉落、捡取与回血
 
 ```js
 const now = await bot.state({});
@@ -60,10 +54,10 @@ if (now.food < 18) {
   await bot.wait({ until: [{ path: 'health', op: 'gte', value: 16 }] });
 }
 const after = await bot.state({});
-return `血量 ${now.health}→${after.health}，背包 ${after.inventory.length} 格`;
+return `血量 ${now.health}→${after.health}，背包 ${after.inventory.length} 种`;
 ```
 
-## 示例：state 的字段喂给别的 op
+## 示例：把 state 字段喂给其他 op
 
 ```js
 const now = await bot.state({});

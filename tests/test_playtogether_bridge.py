@@ -85,9 +85,9 @@ class TestProtocolContract:
 class TestReplyWaking:
     """回执唤醒排在先到的事件之后：事件入队、回执唤醒、按队列顺序执行。"""
 
-    def client_with_pending_reply(self, waker):
+    def client_with_pending_reply(self, waker, inline=False):
         client = PlaytogetherBridgeClient(0, "t")
-        slot = {"event": threading.Event(), "result": None}
+        slot = {"event": threading.Event(), "result": None, "inline": inline}
         client._pending["call-1"] = slot
         client.reply_waker = waker
         client._on_message(json.dumps({"type": "reply", "id": "call-1", "ok": True}))
@@ -101,6 +101,13 @@ class TestReplyWaking:
         queue[0]()
         assert slot["event"].is_set() is True
 
+    def test_main_thread_waiter_is_woken_inline(self):
+        """主线程在 wait 上阻塞时排空不会发生，唤醒必须就地完成。"""
+        queue = []
+        client, slot = self.client_with_pending_reply(queue.append, inline=True)
+        assert queue == []
+        assert slot["event"].is_set() is True
+
     def test_reply_wakes_directly_without_waker(self):
         client, slot = self.client_with_pending_reply(None)
         assert slot["event"].is_set() is True
@@ -111,7 +118,7 @@ class TestReplyWaking:
         client = PlaytogetherBridgeClient(0, "t")
         client.on_event = lambda name, _payload: queue.append(lambda: handled.append(name))
         client.reply_waker = queue.append
-        slot = {"event": threading.Event(), "result": None}
+        slot = {"event": threading.Event(), "result": None, "inline": False}
         client._pending["call-1"] = slot
         client._on_message(json.dumps({"type": "event", "event": "minecraft_chat"}))
         client._on_message(json.dumps({"type": "reply", "id": "call-1", "ok": True}))

@@ -2,32 +2,29 @@
 
 ## 载具与座位
 
-| 载具 | 座位 |
+| 载具 | 座位数 |
 |---|---|
-| 船、木筏、箱子船 | 2 |
-| 骆驼 | 2 |
+| 船、木筏、箱子船、骆驼 | 2 |
 | 矿车、马、驴、骡、羊驼、猪、炽足兽 | 1 |
 
-`mount(name?)` 找 8 格内的载具，没有就扩到 32 格，走到 3 格内再坐上去；`name` 可写 `boat`、`minecart`、`horse`，不写就找最近的载具。载具满员会在走过去之前报错。
+`mount(name?)` 先找 8 格内载具，没有再扩到 32 格，走到 3 格内坐上去；`name` 可传 `boat`、`minecart`、`horse` 等，省略则找最近可用载具。满员时在走过去前报错。
 
-`dismount()` 从当前载具下来。两个动作都要等服务器回执，3 秒没确认按失败报。
+`dismount()` 下车。上下车都要等服务器确认，3 秒未确认按失败报出。
 
-## 骑乘时能做什么
+## 骑乘时的动作
 
-| 可以直接做 | 会先下车 |
+| 可直接做 | 执行前自动下车 |
 |---|---|
-| `fish`、`attack`、`dig`、`place`、`craft`、`equip`、`eat`、`state`、`chat`、`look`、`wait` | `goto`、`goto_block`、`explore`、`follow`、`collect`、`pillar`、`fill`、`dig_area`、`place_many`、`container`、`smelt`、`take_liquid`、`give_to_player`、`pickup`、`breed`、`sleep`、`read_sign` |
+| `fish`、`attack`、`dig`、`place`、`craft`、`equip`、`eat`、`state`、`chat`、`look`、`look_at`、`wait`、`sow`、`bonemeal` | `goto`、`goto_block`、`explore`、`follow`、`collect`、`pillar`、`fill`、`dig_area`、`place_many`、`container`、`smelt`、`take_liquid`、`give_to_player`、`pickup`、`breed`、`sleep`、`read_sign` |
 
-右列动作在脚本里执行前会自动下车，不需要先写 `dismount()`。
+右列动作在脚本里触发前自动下车，不用手写 `dismount()`。
 
 ## 移动与限制
 
-载具没有驾驶动作：`mount` 只负责坐上去，不会开船、骑马或推矿车。要移动先 `dismount()`，再用 `goto` 走。
+`mount` 只负责坐上去，不会驾驶移动；要移动先 `dismount()` 再 `goto`。
 
-骑乘时 `attack` 的索敌范围是 16 格、近战距离 4 格；目标超出 4 格会尝试走近，骑乘状态下走不动，先下来再追。
+骑乘时 `attack` 索敌 16 格、近战 4 格；目标超出 4 格时在骑乘状态下走不动，需先下车追击。
 
-`fish` 找 5x5、深 2 的静止水域。在船上时，水域在 4 格内直接抛竿；水域太远会报「船离合格水域 N 格」，不会先尝试上岸。
+`fish` 找 5×5、深 2 的静止水域。在船上时水域在 4 格内可直接抛竿，太远报“船离合格水域 N 格，先划过去或下船”。
 
-猪、炽足兽要有鞍，马要先驯服。`mount` 只发一次交互，没鞍或没驯服时坐不上去，3 秒后报「没能坐上」。
-
-当前载具看 `state.vehicle` 或 `env_snapshot.agent.vehicle`，不在载具上是 `null`。
+猪和炽足兽要有鞍，马要先驯服，不满足时 3 秒后报“没能坐上”。当前载具看 `state.vehicle` 或 `env_snapshot.agent.vehicle`，未骑乘为 `null`。

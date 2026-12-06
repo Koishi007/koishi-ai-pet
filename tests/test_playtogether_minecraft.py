@@ -1,10 +1,11 @@
 """Minecraft 适配器：观察字段、实时场面、节奏与收场判定。"""
 
-from types import SimpleNamespace
 
 from pet.playtogether.minecraft.core import (
     OBSERVE_FAIL_LIMIT, PLAYTOGETHER_NAME, SNAPSHOT_UNAVAILABLE, MinecraftAdapter,
 )
+from pet.playtogether.minecraft.emergencies import EmergencyBoard
+from pet.playtogether.minecraft.minecraft_prompt import emergency_text
 
 SNAPSHOT = {
     "meta": {"completeness": "complete", "mode": "standard"},
@@ -61,8 +62,10 @@ class FakeClient:
 
 
 def make_adapter(client=None, settings=None):
+    """装配一个适配器；后台快照循环由用例按需启动，避免跨用例的桥调用记录。"""
     adapter = MinecraftAdapter()
-    adapter.connect(settings or dict(SETTINGS), client or FakeClient())
+    adapter.settings = dict(settings or SETTINGS)
+    adapter.client = client or FakeClient()
     return adapter
 
 
@@ -116,9 +119,9 @@ class TestSceneText:
         assert SNAPSHOT_UNAVAILABLE in text
 
 
-class TestPromptGuide:
+class TestSystemPromptInsert:
     def test_guide_teaches_script_ops(self):
-        text = make_adapter().prompt_guide()
+        text = make_adapter().system_prompt_insert()
         assert "bot.<op名>" in text
         assert "script" in text
 
@@ -133,7 +136,7 @@ class TestPromptGuide:
             {"name": "voxel_snapshot", "args": {},
              "scriptable": False},
         ]
-        text = adapter.prompt_guide()
+        text = adapter.system_prompt_insert()
         # 清单给签名、回执字段与一句用途，完整说明在 guidance 里
         assert "goto(x num?:range) -> position" in text
         assert "走到坐标旁" in text
@@ -144,7 +147,7 @@ class TestPromptGuide:
         """脚本规范只留骨架，可照抄的示例在 guidance 的 script 主题里。"""
         from pet.playtogether.minecraft import guidance
 
-        text = make_adapter().prompt_guide()
+        text = make_adapter().system_prompt_insert()
         section = text.split("[脚本规范]")[-1]
         assert "guidance" in section
         assert "await bot.<op名>" in section
@@ -176,63 +179,56 @@ class TestRhythm:
         assert adapter.urgent_gap_ms("minecraft_chat") == 0
         assert adapter.urgent_gap_ms("normal_chat") == 0
 
-    def test_rhythm_reads_bridge_cache(self):
+    def test_rhythm_reads_cached_snapshot(self):
+        """节奏读缓存：采样在后台完成，rhythm() 本身不发桥调用。"""
         client = FakeClient()
         adapter = make_adapter(client)
+        adapter._fetch_snapshot()
+        assert client.calls == ["env_snapshot"]
         rhythm = adapter.rhythm()
         assert client.calls == ["env_snapshot"]
         assert rhythm["position"] == {"x": 1, "y": 64, "z": 2}
         assert rhythm["health"] == 20
         assert rhythm["danger"]["inLava"] is False
 
+    def test_rhythm_is_empty_before_first_sample(self):
+        assert make_adapter().rhythm() == {}
 
-class TestSelfStartWishes:
-    """自驱心愿：背包接近满时提议整理。"""
 
-    @staticmethod
-    def inventory(slots):
-        return [{"name": f"item_{index}", "count": 1} for index in range(slots)]
-
-    def keys(self, slots):
-        return [item["key"] for item in
-                make_adapter().self_start_wishes({"inventory": self.inventory(slots)})]
-
-    def test_stash_wish_appears_when_nearly_full(self):
-        assert "stash" in self.keys(32)
-
-    def test_stash_wish_absent_below_threshold(self):
-        assert "stash" not in self.keys(31)
-
-    def test_stash_ranks_before_wander(self):
-        keys = self.keys(32)
-        assert keys.index("stash") < keys.index("wander")
-
-    def test_stash_done_after_slots_freed(self):
-        adapter = make_adapter()
-        wish = SimpleNamespace(key="stash")
-        assert adapter.wish_done(wish, {"inventory": self.inventory(28)}) is True
-        assert adapter.wish_done(wish, {"inventory": self.inventory(29)}) is False
+class TestEmergencies:
+    """紧急事项只覆盖生存危机。"""
 
     @staticmethod
-    def heal_wish(rhythm):
-        wishes = make_adapter().self_start_wishes(rhythm)
-        return next(item for item in wishes if item["key"] == "heal")
+    def board(rhythm, now=0.0):
+        board = EmergencyBoard()
+        board.refresh(rhythm, now)
+        return board
+
+    def test_only_survival_keys(self):
+        board = self.board({"health": 6, "food": 6, "time": {"daytime": False},
+                            "danger": {"hostiles": []}, "inventory": []})
+        assert board.text() == emergency_text("heal_quiet")
+
+    def test_night_alone_proposes_nothing(self):
+        """天黑不是危机：夜间照常行动，不该被提示拦下。"""
+        board = self.board({"health": 20, "food": 20, "time": {"daytime": False},
+                            "danger": {}, "inventory": [{"name": "red_bed", "count": 1}]})
+        assert board.text() == ""
 
     def test_heal_points_at_the_close_hostile(self):
-        wish = self.heal_wish({"health": 6,
-                               "danger": {"hostiles": [{"name": "zombie", "distance": 3}]}})
-        assert wish["text_key"] == "heal_near"
-        assert wish["params"] == {"hostile": "zombie"}
+        board = self.board({"health": 6, "danger": {
+            "hostiles": [{"name": "zombie", "distance": 3}]}})
+        assert board.text() == emergency_text("heal_near", {"hostile": "zombie"})
 
-    def test_heal_falls_back_to_cover_when_quiet(self):
-        wish = self.heal_wish({"health": 6, "danger": {"hostiles": []}})
-        assert wish["text_key"] == "heal_quiet"
+    def test_cleared_hazard_is_reported_once(self):
+        board = EmergencyBoard()
+        board.refresh({"health": 6, "danger": {}}, 0.0)
+        assert board.refresh({"health": 20, "danger": {}}, 1.0) == [emergency_text("heal_quiet")]
+        assert board.refresh({"health": 20, "danger": {}}, 2.0) == []
 
     def test_unknown_text_key_renders_empty(self):
-        from pet.playtogether.minecraft.prompt_guide import wish_text
-
-        assert wish_text("no_such_key") == ""
-        assert wish_text("heal_near", {}) == ""
+        assert emergency_text("no_such_key") == ""
+        assert emergency_text("heal_near", {}) == ""
 
 
 class TestTools:
@@ -423,7 +419,14 @@ class TestGuidance:
         from pet.playtogether.minecraft import guidance
 
         assert {"script", "build", "mine", "farm", "store", "craft", "fight",
-                "travel", "night", "inventory", "state", "limits"} <= set(guidance.topics())
+                "travel", "night", "inventory", "state", "limits",
+                "theme"} <= set(guidance.topics())
+
+    def test_theme_topic_is_reachable_by_display_name(self):
+        from pet.playtogether.minecraft import guidance
+
+        display = dict(guidance.names())["theme"]
+        assert guidance.text(display) == guidance.text("theme")
 
     def test_every_topic_renders_markdown(self):
         from pet.playtogether.minecraft import guidance
@@ -449,30 +452,23 @@ class TestGuidance:
             assert topic in body
 
     def test_system_prompt_indexes_every_topic(self):
-        from pet.playtogether.minecraft import guidance, prompt_guide
+        from pet.playtogether.minecraft import guidance, minecraft_prompt
 
-        text = prompt_guide.guide_text([])
+        text = minecraft_prompt.guide_text([])
         for topic in guidance.topics():
             assert topic in text
 
 
 class TestTurnSteps:
-    def test_dialog_when_player_speaks(self):
-        from pet.playtogether.minecraft.prompt_guide import turn_steps
+    def test_dialog_and_self_drive_differ(self):
+        from pet.playtogether.minecraft.minecraft_prompt import turn_steps
 
-        for kind in ("minecraft_chat", "minecraft_whisper", "normal_chat"):
-            assert turn_steps((kind,)) == turn_steps(("minecraft_chat",)), kind
+        assert turn_steps(dialog=True) != turn_steps(dialog=False)
 
-    def test_self_drive_without_player_talk(self):
-        from pet.playtogether.minecraft.prompt_guide import turn_steps
+    def test_default_is_self_drive(self):
+        from pet.playtogether.minecraft.minecraft_prompt import turn_steps
 
-        assert turn_steps(("self_start",)) != turn_steps(("minecraft_chat",))
-        assert turn_steps(()) == turn_steps(("self_start",))
-
-    def test_other_events_stay_on_self_drive(self):
-        from pet.playtogether.minecraft.prompt_guide import turn_steps
-
-        assert turn_steps(("hurt", "targeted")) == turn_steps(())
+        assert turn_steps() == turn_steps(dialog=False)
 
 
 class TestTerminal:

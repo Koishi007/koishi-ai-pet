@@ -184,7 +184,13 @@ def start_playtogether(playtogether_id: str):
         return {"headline": str(e), "data": {"code": "tool_missing"}}
 
     wiring.mark_started()
-    session.attach(playtogether_id=playtogether_id, process=process, client=client)
+    try:
+        session.attach(playtogether_id=playtogether_id, process=process, client=client)
+    except Exception as e:
+        # attach 失败已自行回收连接；这里补收场，避免摘要器与会话窗口停在半启动状态
+        logger.warning(f"[playtogether] attach failed: {e}")
+        wiring.finish_now("attach_failed")
+        return {"headline": f"会话启动失败：{e}", "data": {"code": "attach_failed"}}
     return {"headline": f"开始一起玩 {entry.label}",
             "data": {"playtogether": playtogether_id, "ops": [op.get("name") for op in catalog]}}
 

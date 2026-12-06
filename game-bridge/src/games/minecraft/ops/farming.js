@@ -229,7 +229,7 @@ class HarvestOp extends Op {
           bot.pathfinder.setGoal(goalsNear(live.position.x, live.position.y, live.position.z, 2));
           await waitForGoal(bot, this.within(12000));
         }
-        await bot.dig(live);
+        await bot.dig(live, true);
         done += 1;
         harvested.set(live.name, (harvested.get(live.name) || 0) + 1);
       } catch (error) { /* 单个作物够不着不算整次失败 */ }

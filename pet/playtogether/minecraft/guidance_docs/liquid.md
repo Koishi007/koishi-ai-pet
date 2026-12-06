@@ -2,25 +2,21 @@
 
 ## 取液体
 
-`take_liquid({liquid:'water'})` 就近找源头，装成 `water_bucket`；`liquid:'lava'` 装成 `lava_bucket`，
-`liquid` 省略时先找水再找岩浆。背包里有 `bucket` 时才装得成。
+`take_liquid({liquid:'water'})` 在 32 格内找水源装成 `water_bucket`，`liquid:'lava'` 装成 `lava_bucket`；省略 `liquid` 先找水再找岩浆。背包要有空桶 `bucket`。
 
-已知坐标直接写成 `take_liquid({x:822,y:74,z:1383})`，`find_block` 的结果可整段传进去。
+已知坐标可传 `take_liquid({x:822, y:74, z:1383})`，也能直接把 `find_block` 结果整段传进去。
 
-| code | 触发条件 | 决策依据 |
+| code | 触发条件 | 处置方式 |
 |---|---|---|
-| `not_liquid` | 坐标上是别的方块 | `find_block({block:'water'})` 给液体格坐标 |
-| `not_source` | 液体是流动的 | 只有 level 0 的源头装得满 |
-| `item_missing` | 背包没有空桶 | `craft({item:'bucket'})` 能补上 |
-| `too_far` | 站位超过 5 格 | 寻路没走到液体旁边 |
+| `not_found` | 范围内没有目标液体 | 扩大 `maxDistance` 或换处寻找 |
+| `not_liquid` | 坐标上不是液体 | 用 `find_block({block:'water'})` 查准确坐标 |
+| `not_source` | 液体在流动 | 只有 `level` 为 0 的源头能装满 |
+| `item_missing` | 背包没有空桶 | 用 3 个铁锭 `craft({item:'bucket'})` 补上 |
+| `too_far` | 站位超过 5 格 | 寻路没到岸边，换一侧靠近 |
+| `fill_failed` | 用桶后背包未出现满桶 | 确认目标是源头且上方无遮挡 |
 
-成功时 `item` 是成品名，`count` 是装到的数量，`position` 是源头坐标。
+成功时返回 `item`、`count`、`liquid` 和源头 `position`。
 
-## 放液体
+## 放液体与灌溉
 
-装满的桶用 `place` 放到一格空气上：`place({x:829,y:71,z:1381, block:'water_bucket'})`。
-目标格得是空气，液体格挖不动，参照块只能是相邻的实心方块。
-
-## 与农业的关系
-
-开垦处 4 格内需要水，`farm` 的引水就是 `take_liquid` 加 `place`。
+满桶用 `place({x:829, y:71, z:1381, block:'water_bucket'})` 放到空气格，附近需有实心方块作参照面；液体格本身挖不动。`farm` 要求开垦处 4 格内有水，引水即 `take_liquid` 配 `place`。

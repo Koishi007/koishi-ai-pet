@@ -2,11 +2,14 @@
 
 import logging
 import math
+import threading
 
 from pet.playtogether.adapter import PlaytogetherAdapter
+from pet.playtogether.minecraft.emergencies import EmergencyBoard
 from pet.playtogether.minecraft.login import auth_directory, has_cache
-from pet.playtogether.minecraft.prompt_guide import (
-    feeling_note, guide_text, turn_steps as _turn_steps, wish_text)
+from pet.playtogether.minecraft.minecraft_prompt import (
+    feeling_note, guide_text, turn_steps as _turn_steps)
+from pet.playtogether.playtogether_prompts import block
 from pet.playtogether.minecraft.tools import attach_tools as install_tools
 from pet.playtogether.minecraft.tools import detach_tools as uninstall_tools
 
@@ -26,44 +29,71 @@ OBSERVE_FAIL_LIMIT = 3
 # 主人走近自带滞回与离场计时，这里再挡一道：离开又折返不至于连续开轮。
 _URGENT_GAP_MS = {"hurt": 5000, "targeted": 10000, "player_near": 30000, "owner_hurt": 8000}
 
-# 方位：以「东/南/西/北」八向给，模型比原始坐标更容易直接用
-_COMPASS = ("东", "东南", "南", "西南", "西", "西北", "北", "东北")
-
-# 自驱判断用的方块名：原木、床
-_LOG_NAMES = ("oak_log", "birch_log", "spruce_log", "jungle_log",
-              "acacia_log", "dark_oak_log", "mangrove_log", "cherry_log")
-_PICKAXE_NAMES = ("wooden_pickaxe", "stone_pickaxe", "iron_pickaxe",
-                  "golden_pickaxe", "diamond_pickaxe", "netherite_pickaxe")
-# 能种下去的东西：种子与块茎作物
-_SEED_NAMES = ("wheat_seeds", "beetroot_seeds", "melon_seeds", "pumpkin_seeds",
-               "carrot", "potato")
-# 动物的繁殖食物，与桥侧 breed op 的默认一致
-_ANIMAL_FOOD = {"cow": "wheat", "sheep": "wheat", "chicken": "wheat_seeds",
-                "rabbit": "carrot", "horse": "golden_apple",
-                "donkey": "golden_apple", "llama": "wheat"}
-_BED_NAMES = tuple(f"{color}_bed" for color in (
-    "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
-    "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"))
-
-# 背包共 36 格，主背包加快捷栏；用到 32 格算接近满，腾回 28 格算整理完
-# 有箱子说明已经安顿过；床由名字后缀判断，含各种颜色
-_BASE_BLOCKS = frozenset({"chest", "trapped_chest", "barrel", "ender_chest"})
-
-_INVENTORY_FULL_AT = 32
-_INVENTORY_CLEAR_AT = 28
+# 后台快照的轮询间隔与单次超时：推进定时器最短 2 秒，这里取同量级保证读数新鲜
+SNAPSHOT_INTERVAL_S = 2.0
+SNAPSHOT_TIMEOUT_S = 5.0
 
 
-def _drowning(danger: dict) -> bool:
-    """氧气读数有效且不足 6 时算溺水。"""
-    oxygen = danger.get("oxygen")
-    return bool(danger.get("inWater")) and oxygen is not None and oxygen <= 6
-
+def _flatten(snap: dict) -> dict:
+    """把环境快照还原成节奏判定用的平铺字段；没有数据时各字段为空。"""
+    if not snap:
+        return {}
+    agent = snap.get("agent") or {}
+    world = snap.get("world") or {}
+    extras = snap.get("extras") or {}
+    inventory_block = snap.get("inventory") or {}
+    inventory = []
+    for item in inventory_block.get("items") or []:
+        for slot in item.get("slots") or []:
+            inventory.append({"name": item.get("name"),
+                              "count": item.get("count"), "slot": slot})
+    hostiles = [
+        {"name": entity.get("name"), "distance": entity.get("distance")}
+        for entity in (snap.get("entities") or []) if entity.get("isHostile")
+    ]
+    held = inventory_block.get("held_item") or {}
+    armor = inventory_block.get("armor") or {}
+    return {
+        "position": agent.get("position"),
+        "health": agent.get("health"),
+        "food": agent.get("food"),
+        "inventory": inventory,
+        "time": {
+            "timeOfDay": (world.get("time") or {}).get("timeOfDay"),
+            "daytime": (world.get("time") or {}).get("isDay"),
+        },
+        "danger": {
+            "inLava": agent.get("isInLava"),
+            "inWater": agent.get("isInWater"),
+            "oxygen": agent.get("oxygenLevel"),
+            "hostiles": hostiles,
+            "nearest_hostile": hostiles[0] if hostiles else None,
+            "hand": held.get("name"),
+            "armor": [name for name in armor.values() if name],
+        },
+        "effects": extras.get("effects"),
+        "boss_bars": extras.get("boss_bars"),
+        "chat": extras.get("chat"),
+        "commands": extras.get("commands"),
+        "entities": snap.get("entities") or [],
+        "players_online": [entity for entity in snap.get("entities") or []
+                           if entity.get("type") == "player"],
+    }
 
 class MinecraftAdapter(PlaytogetherAdapter):
     """Minecraft 的游戏语义；节奏参数读该游戏私有配置。"""
 
     playtogether_id = PLAYTOGETHER_ID
     tool_group = PLAYTOGETHER_ID
+
+    def __init__(self):
+        super().__init__()
+        self._emergencies = EmergencyBoard()
+        # 最近一次环境观测；写者是后台快照线程，读者是节奏判定
+        self._snapshot_data: dict = {}
+        self._snapshot_lock = threading.Lock()
+        self._snapshot_thread: threading.Thread | None = None
+        self._snapshot_stop: threading.Event | None = None
 
     def attach_tools(self, client) -> None:
         """会话开始：登记 script 与各配套入口。"""
@@ -72,6 +102,18 @@ class MinecraftAdapter(PlaytogetherAdapter):
     def detach_tools(self) -> None:
         """会话结束：移除本局登记的方法。"""
         uninstall_tools()
+
+    def connect(self, settings: dict, client) -> None:
+        """注入配置与桥客户端，并开始后台取快照。"""
+        super().connect(settings, client)
+        self._snapshot_data = {}
+        self._start_snapshot_loop()
+
+    def disconnect(self) -> None:
+        """停掉后台快照并释放客户端。"""
+        self._stop_snapshot_loop()
+        self._snapshot_data = {}
+        super().disconnect()
 
     def observe(self) -> dict:
         """读桥的环境观测，返回 {headline, body, data}；data 是 env_snapshot 的八块。"""
@@ -147,65 +189,62 @@ class MinecraftAdapter(PlaytogetherAdapter):
             return ""
         return "你的状态：" + "，".join(parts)
 
-    def prompt_guide(self) -> str:
+    def system_prompt_insert(self) -> str:
         """本游戏的系统提示块：脚本入口、op 清单与游戏内约定的起点。"""
         catalog = getattr(self.client, "catalog", None) if self.client is not None else None
         return guide_text(catalog)
 
-    def turn_steps(self, types=()) -> str:
-        """本游戏每轮的行动步骤：动作都走 script，按对话与自驱取不同侧重。"""
-        return _turn_steps(types)
+    def user_prompt(self, dialog: bool = False) -> dict:
+        """生存危机块排在触发条目之前，行动步骤接在 user 段末尾。"""
+        return {"notice": self._notice_text(), "steps": _turn_steps(dialog)}
 
     def rhythm(self) -> dict:
-        """节奏、挂起与心愿表读的环境观测；把快照还原成旧的平铺字段。"""
+        """节奏、挂起与生存危机读的缓存快照；由后台线程刷新，本方法不碰网络。"""
+        return self._snapshot()
+
+    def _snapshot(self) -> dict:
+        """最近一次环境观测还原成的平铺字段；还没读到返回空。"""
+        with self._snapshot_lock:
+            data = self._snapshot_data
+        return _flatten(data)
+
+    def _fetch_snapshot(self) -> None:
+        """后台线程取一次环境观测写进缓存；失败时记空，让挂起说法如实反映。"""
         if self.client is None:
-            return {}
-        snap = self.client.call("env_snapshot", {"mode": "standard"}) or {}
-        agent = snap.get("agent") or {}
-        world = snap.get("world") or {}
-        extras = snap.get("extras") or {}
-        inventory_block = snap.get("inventory") or {}
-        items = inventory_block.get("items") or []
-        inventory = []
-        for item in items:
-            for slot in item.get("slots") or []:
-                inventory.append({"name": item.get("name"),
-                                  "count": item.get("count"), "slot": slot})
-        hostiles = [
-            {"name": entity.get("name"), "distance": entity.get("distance")}
-            for entity in (snap.get("entities") or []) if entity.get("isHostile")
-        ]
-        held = inventory_block.get("held_item") or {}
-        armor = inventory_block.get("armor") or {}
-        return {
-            "position": agent.get("position"),
-            "health": agent.get("health"),
-            "food": agent.get("food"),
-            "inventory": inventory,
-            "time": {
-                "timeOfDay": (world.get("time") or {}).get("timeOfDay"),
-                "daytime": (world.get("time") or {}).get("isDay"),
-            },
-            "danger": {
-                "inLava": agent.get("isInLava"),
-                "inWater": agent.get("isInWater"),
-                "oxygen": agent.get("oxygenLevel"),
-                "hostiles": hostiles,
-                "nearest_hostile": hostiles[0] if hostiles else None,
-                "hand": held.get("name"),
-                "armor": [name for name in armor.values() if name],
-            },
-            "nearby": (snap.get("blocks") or {}).get("nearby"),
-            "farm": extras.get("farm"),
-            "wide": extras.get("wide"),
-            "effects": extras.get("effects"),
-            "boss_bars": extras.get("boss_bars"),
-            "chat": extras.get("chat"),
-            "commands": extras.get("commands"),
-            "entities": snap.get("entities") or [],
-            "players_online": [entity for entity in snap.get("entities") or []
-                               if entity.get("type") == "player"],
-        }
+            return
+        try:
+            data = self.client.call("env_snapshot", {"mode": "standard"},
+                                    timeout_s=SNAPSHOT_TIMEOUT_S) or {}
+        except Exception as e:
+            logger.warning(f"[minecraft] snapshot failed: {e}")
+            data = {}
+        with self._snapshot_lock:
+            self._snapshot_data = data
+
+    def _start_snapshot_loop(self) -> None:
+        """按固定间隔后台取快照；重复调用只保留一个线程。"""
+        if self._snapshot_thread is not None:
+            return
+        stop = threading.Event()
+        self._snapshot_stop = stop
+
+        def loop():
+            while not stop.is_set():
+                # 先等一个间隔再取，装配后的首个 tick 不会额外占一次桥调用
+                if stop.wait(SNAPSHOT_INTERVAL_S):
+                    break
+                self._fetch_snapshot()
+
+        self._snapshot_thread = threading.Thread(target=loop, daemon=True)
+        self._snapshot_thread.start()
+
+    def _stop_snapshot_loop(self) -> None:
+        stop, self._snapshot_stop = self._snapshot_stop, None
+        if stop is not None:
+            stop.set()
+        thread, self._snapshot_thread = self._snapshot_thread, None
+        if thread is not None:
+            thread.join(timeout=SNAPSHOT_TIMEOUT_S + 1)
 
     def bridge_settings(self, settings: dict) -> dict:
         """交给桥的配置：节流窗口补默认值，正版登录补缓存目录。"""
@@ -255,146 +294,23 @@ class MinecraftAdapter(PlaytogetherAdapter):
         """没进世界或血空时不自驱。"""
         return bool(rhythm.get("position")) and (rhythm.get("health") or 0) > 0
 
-    def self_start_wishes(self, rhythm: dict) -> list[dict]:
-        """按危险、需求、资源、兜底的顺序提议心愿；文案放 text_key 与 params，同一 key 由会话去重。"""
-        inventory = self._inventory(rhythm)
-        danger = rhythm.get("danger") or {}
-        health = rhythm.get("health")
-        food = rhythm.get("food")
-        wishes = []
-        if danger.get("inLava") or _drowning(danger):
-            wishes.append({"key": "escape", "kind": "survive",
-                           "text_key": "escape", "params": {},
-                           "priority": 0, "ttl_s": 120})
-        if health is not None and health <= 8:
-            close = [item for item in danger.get("hostiles") or []
-                     if (item.get("distance") or 0) <= 8]
-            if close:
-                wishes.append({"key": "heal", "kind": "survive",
-                               "text_key": "heal_near",
-                               "params": {"hostile": close[0].get("name") or "怪物"},
-                               "priority": 1, "ttl_s": 180})
-            else:
-                wishes.append({"key": "heal", "kind": "survive",
-                               "text_key": "heal_quiet", "params": {},
-                               "priority": 1, "ttl_s": 180})
-        elif food is not None and food <= 8:
-            wishes.append({"key": "feed", "kind": "survive",
-                           "text_key": "feed", "params": {},
-                           "priority": 2, "ttl_s": 240})
-        if (rhythm.get("time") or {}).get("daytime") is False:
-            wishes.append({"key": "shelter", "kind": "survive",
-                           "text_key": ("shelter_bed"
-                                        if any(inventory.get(name) for name in _BED_NAMES)
-                                        else "shelter_hide"),
-                           "params": {}, "priority": 3, "ttl_s": 900})
-        wood = sum(inventory.get(name, 0) for name in _LOG_NAMES)
-        if wood >= 4 and not inventory.get("crafting_table"):
-            wishes.append({"key": "workbench", "kind": "build",
-                           "text_key": "workbench", "params": {},
-                           "priority": 6, "ttl_s": 900})
-        wide = rhythm.get("wide") or {}
-        if not wood:
-            # 周围有没有树决定这句是「去砍」还是「先去找林子」
-            wishes.append({"key": "wood", "kind": "collect",
-                           "text_key": "wood_near" if wide.get("trees") else "wood_far",
-                           "params": {}, "priority": 7, "ttl_s": 600})
-        if not any(inventory.get(name) for name in _PICKAXE_NAMES):
-            wishes.append({"key": "pickaxe", "kind": "build",
-                           "text_key": "pickaxe", "params": {},
-                           "priority": 8, "ttl_s": 900})
-        farm = rhythm.get("farm") or {}
-        mature = [item for item in farm.get("mature") or [] if int(item.get("count") or 0) > 0]
-        if mature:
-            listed = "、".join(f"{item['name']}×{item['count']}" for item in mature)
-            wishes.append({"key": "harvest", "kind": "farm",
-                           "text_key": "harvest", "params": {"listed": listed},
-                           "priority": 4, "ttl_s": 600})
-        seeds = [name for name in _SEED_NAMES if inventory.get(name)]
-        # 旱地种下去也长不出来；没有落脚点的地方随手开垦同样没意义
-        nearby = rhythm.get("nearby") or {}
-        water_near = bool((nearby.get("resources") or {}).get("water"))
-        interact_names = {str(item.get("name") or "")
-                          for item in nearby.get("interactables") or []}
-        has_base = bool(interact_names & _BASE_BLOCKS) \
-            or any(name.endswith("_bed") for name in interact_names) \
-            or any(inventory.get(name) for name in _BED_NAMES)
-        ready = water_near and has_base
-        if seeds and not int(farm.get("farmland") or 0) and ready \
-                and any(name.endswith("_hoe") for name in inventory):
-            wishes.append({"key": "farm", "kind": "farm",
-                           "text_key": "farm", "params": {},
-                           "priority": 9, "ttl_s": 900})
-        pairs = [item for item in farm.get("animals") or [] if int(item.get("count") or 0) >= 2]
-        if pairs:
-            animal = pairs[0]["name"]
-            animal_food = _ANIMAL_FOOD.get(animal, "wheat")
-            if inventory.get(animal_food):
-                wishes.append({"key": "breed", "kind": "farm",
-                               "text_key": "breed",
-                               "params": {"animal": animal, "food": animal_food},
-                               "priority": 10, "ttl_s": 600})
-        slots = len(rhythm.get("inventory") or [])
-        if slots >= _INVENTORY_FULL_AT:
-            wishes.append({"key": "stash", "kind": "idle",
-                           "text_key": "stash", "params": {"slots": slots},
-                           "priority": 11, "ttl_s": 600})
-        wishes.append({"key": "wander", "kind": "idle",
-                       "text_key": "wander", "params": {},
-                       "priority": 12, "ttl_s": 300})
-        wishes.sort(key=lambda item: item["priority"])
-        return wishes
+    def sync(self, rhythm: dict, now: float) -> list[str]:
+        """刷新生存危机表，返回已解除或已过期那些的正文。"""
+        return self._emergencies.refresh(rhythm, now)
 
-    def wish_text(self, item: dict) -> str:
-        """把一条心愿的文案键与参数换成句子；未登记的键返回空串。"""
-        return wish_text(str(item.get("text_key") or ""), item.get("params"))
-
-    def wish_done(self, wish, rhythm: dict) -> bool:
-        """按 key 判定这条心愿是不是已经达成。"""
-        inventory = self._inventory(rhythm)
-        danger = rhythm.get("danger") or {}
-        farm = rhythm.get("farm") or {}
-        key = getattr(wish, "key", "")
-        if key == "escape":
-            return not danger.get("inLava") and not _drowning(danger)
-        if key == "heal":
-            return (rhythm.get("health") or 0) >= 14
-        if key == "feed":
-            return (rhythm.get("food") or 0) >= 14
-        if key == "shelter":
-            return (rhythm.get("time") or {}).get("daytime") is not False
-        if key == "workbench":
-            return bool(inventory.get("crafting_table"))
-        if key == "wood":
-            return sum(inventory.get(name, 0) for name in _LOG_NAMES) >= 8
-        if key == "pickaxe":
-            return any(inventory.get(name) for name in _PICKAXE_NAMES)
-        if key == "harvest":
-            return not any(int(item.get("count") or 0) > 0
-                           for item in farm.get("mature") or [])
-        if key == "farm":
-            return int(farm.get("farmland") or 0) > 0
-        if key == "stash":
-            return len(rhythm.get("inventory") or []) <= _INVENTORY_CLEAR_AT
-        return False
-
-    def self_start_prompt(self, rhythm: dict, wish) -> str:
-        """把这一轮挑中的心愿写成注入文本；没有心愿就不开轮。"""
-        if wish is None:
-            return ""
-        text = str(getattr(wish, "text", "") or "").strip()
+    def _notice_text(self) -> str:
+        """生存危机块；没有危机返回空串。"""
+        text = self._emergencies.text()
         if not text:
             return ""
-        return "\n".join([
-            "这一轮的心愿：",
-            f"现在：{self._now_text(rhythm)}",
-            f"先做：{text}",
-        ])
+        return block("紧急事项") + "\n" + text + "\n先处理紧急事项，再继续计划。"
 
-    def _inventory(self, rhythm: dict) -> dict:
-        """背包按名字计数；自驱判定都读它。"""
-        return {item.get("name"): int(item.get("count") or 0)
-                for item in rhythm.get("inventory") or []}
+    def self_start_prompt(self, rhythm: dict) -> str:
+        """自驱轮的注入文本：按当前计划推进，没有计划就先定一份。"""
+        return "\n".join([
+            f"现在：{self._now_text(rhythm)}",
+            "按当前计划推进；没有计划或计划已完成，先查 guidance({topic:'theme'}) 再定一份。",
+        ])
 
     def _now_text(self, rhythm: dict) -> str:
         """自驱轮的现状摘要，只取决策需要的字段。"""
