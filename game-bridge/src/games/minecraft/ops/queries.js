@@ -3,7 +3,7 @@
 /** 查询与轻交互类 op：类内自实现，生命周期在基类。 */
 
 const { requireBot, unknownBlock, pointOf, nameOf, vecOf, findPlayerEntity,
-  notFoundResult, loneValue } = require('../util');
+  notFoundResult, loneValue, TREE_BLOCK, treeLike } = require('../util');
 const perception = require('../perception');
 const { checkCommand, looksFailed } = require('../commands');
 const { waitReplies, pause } = require('../primitives');
@@ -57,6 +57,9 @@ class StateOp extends Op {
         ? bot.inventory.emptySlotCount() : null,
       held_item: held ? { name: held.name, count: held.count } : null,
       armor: perception.armorState(bot),
+      vehicle: bot.vehicle
+        ? { name: bot.vehicle.name || '', position: vecOf(bot.vehicle) }
+        : null,
       entities: perception.nearbyEntities(bot),
       players_online: perception.onlinePlayers(bot),
     } };
@@ -198,10 +201,30 @@ class FindBlockOp extends Op {
         reason: `${skipped.join('、')} 都不是方块名` };
     }
     const distance = Number(this.args.maxDistance || 32);
-    const block = bot.findBlock({
+    let block = bot.findBlock({
       matching: (candidate) => candidate && known.includes(candidate.name),
       maxDistance: distance,
     });
+    if (block && TREE_BLOCK.test(block.name)) {
+      // 建筑也用同名木头，没有树叶或连续树干就不算树
+      const positions = bot.findBlocks({
+        matching: (candidate) => candidate && known.includes(candidate.name),
+        maxDistance: distance,
+        count: 32,
+      }) || [];
+      const tree = positions.map((position) => bot.blockAt(position))
+        .find((candidate) => candidate && treeLike(bot, candidate));
+      if (!tree) {
+        return { ok: true, data: {
+          headline: `${distance} 格内没有树`,
+          found: false,
+          item: block.name,
+          position: null,
+          skipped,
+        } };
+      }
+      block = tree;
+    }
     const label = known.join('、');
     const skipNote = skipped.length ? `，跳过了不认识的 ${skipped.join('、')}` : '';
     if (!block) {

@@ -96,6 +96,9 @@ class MinecraftAdapter(PlaytogetherAdapter):
             body_parts.append(f"血量 {round(health)}/20")
         if food is not None:
             body_parts.append(f"饥饿 {round(food)}/20")
+        vehicle = agent.get("vehicle")
+        if vehicle:
+            body_parts.append(f"在 {vehicle.get('name') or '载具'} 上")
         return {
             "headline": headline,
             "body": "，".join(body_parts),
@@ -523,6 +526,9 @@ def _snapshot_lines(snapshot: dict) -> list[str]:
         parts.append(_MOVEMENT_NAMES.get(agent["movement_state"], agent["movement_state"]))
     if agent.get("ground_distance") is not None:
         parts.append(f"离地 {agent['ground_distance']} 格")
+    if agent.get("vehicle"):
+        vehicle = agent["vehicle"]
+        parts.append(f"在 {vehicle.get('name') or '载具'} 上")
     if parts:
         lines.append("自身：" + "，".join(parts))
 

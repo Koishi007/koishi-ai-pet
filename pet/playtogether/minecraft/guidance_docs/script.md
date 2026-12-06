@@ -22,11 +22,11 @@
 
 ```js
 const s = await bot.state({});
-const target = await bot.find_block({ name: 'oak_log', maxDistance: 32 });
+const target = await bot.find_block({ block: 'oak_log', maxDistance: 32 });
 if (!target.found) return '附近没有树';
 await bot.goto(target);
 for (let i = 0; i < 3; i += 1) {
-  const near = await bot.find_block({ name: 'oak_log', maxDistance: 8 });
+  const near = await bot.find_block({ block: 'oak_log', maxDistance: 8 });
   if (!near.found) break;
   await bot.goto(near.position);
   try { await bot.dig(near.position); } catch (e) { log('这块挖不动：' + e.message); }

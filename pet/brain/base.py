@@ -323,6 +323,8 @@ class BrainMixin:
             call_id = call.get("id", "")
             payload = {"name": call.get("name", ""),
                        "side_effect": bool(call.get("side_effect", False))}
+            if call.get("thought_signature"):
+                payload["thought_signature"] = call["thought_signature"]
             refs = {"tool_call_id": call_id}
             self._store_call_args(call.get("args"), payload, refs)
             try:

@@ -404,6 +404,8 @@ class BehaviorParser:
                     tool_calls_map[idx]["id"] = delta.id
                 if delta.name:
                     tool_calls_map[idx]["name"] = delta.name
+                if delta.thought_signature:
+                    tool_calls_map[idx]["thought_signature"] = delta.thought_signature
                 if delta.arguments:
                     # complete 为真表示该序号已完整到达，替换而不是追加
                     if delta.complete:
@@ -550,7 +552,10 @@ def ordered_tool_calls(tool_calls_map: dict) -> list:
         call = tool_calls_map[idx]
         clean = clean_arguments(call.get("arguments"))
         call["arguments"] = clean
-        calls.append({"id": call["id"], "name": call["name"], "arguments": clean})
+        row = {"id": call["id"], "name": call["name"], "arguments": clean}
+        if call.get("thought_signature"):
+            row["thought_signature"] = call["thought_signature"]
+        calls.append(row)
     return calls
 
 

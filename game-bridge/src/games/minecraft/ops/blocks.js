@@ -4,7 +4,7 @@
 
 const Vec3 = require('vec3');
 const { requireBot, itemByName, unknownBlock, haltPath, pointOf, nameOf, vecOf,
-  notFoundResult } = require('../util');
+  notFoundResult, TREE_BLOCK, treeLike } = require('../util');
 const perception = require('../perception');
 const { walkNear, walkTo } = require('../navigation');
 const {
@@ -276,9 +276,18 @@ class CollectOp extends Op {
     const positions = bot.findBlocks({
       matching: (candidate) => candidate && candidate.name === name,
       maxDistance: distance,
-      count: wanted,
+      count: Math.max(wanted, 32),
     });
-    const targets = positions.map((position) => bot.blockAt(position)).filter(Boolean);
+    let targets = positions.map((position) => bot.blockAt(position)).filter(Boolean);
+    if (TREE_BLOCK.test(name)) {
+      // 建筑也用同名木头，没有树就不采
+      const trees = targets.filter((block) => treeLike(bot, block));
+      if (!trees.length) {
+        throw new Error(`${distance} 格内没有树，${name} 的那块可能是建筑`);
+      }
+      targets = trees;
+    }
+    targets = targets.slice(0, wanted);
     if (!targets.length) throw new Error(`${distance} 格内没找到 ${name}`);
     // 一个方块走不过去不该拖垮整批：逐个采，记成功的个数
     const deadline = Date.now() + this.remainingMs();
@@ -635,9 +644,17 @@ class PickupOp extends Op {
       });
     }
     if (!targets.length) {
-      throw new Error(wanted
-        ? `${radius} 格内没有掉落物 ${wanted}`
-        : `${radius} 格内没有掉落物`);
+      return { ok: true, data: {
+        headline: wanted
+          ? `${radius} 格内没有掉落物 ${wanted}`
+          : `${radius} 格内没有掉落物`,
+        item: wanted || '',
+        count: 0,
+        picked: 0,
+        freed: 0,
+        timedOut: false,
+        items: [],
+      } };
     }
     targets.sort((left, right) => left.distance - right.distance);
     // 背包满时捡不起来：先丢明确没用的东西腾空位
@@ -809,6 +826,61 @@ function furnaceStateOf(box, block) {
   };
 }
 
+/** 单格堆叠上限；取不到的按 64。 */
+function stackSizeOf(item) {
+  const size = Number(item && item.stackSize);
+  return Number.isFinite(size) && size > 0 ? size : 64;
+}
+
+/** 容器剩余容量，按 type 匹配：同类半堆剩余加空格容量；无槽位信息时返回 Infinity。 */
+function containerRoom(box, item) {
+  const start = Number(box.inventoryStart);
+  if (!Number.isFinite(start)) return Infinity;
+  const size = stackSizeOf(item);
+  const used = (typeof box.containerItems === 'function' && box.containerItems()) || [];
+  const room = used
+    .filter((entry) => entry.type === item.type)
+    .reduce((sum, entry) => sum + Math.max(0, size - (Number(entry.count) || 0)), 0);
+  const empty = Math.max(0, start - used.length);
+  return room + empty * size;
+}
+
+/** 背包剩余容量，按 type 匹配：同类半堆剩余加空格容量；无槽位信息时返回 Infinity。 */
+function inventoryRoom(box, item) {
+  const slots = box.slots;
+  const start = Number(box.inventoryStart);
+  const end = Number(box.inventoryEnd);
+  if (!Array.isArray(slots) || !Number.isFinite(start) || !Number.isFinite(end)) {
+    return Infinity;
+  }
+  const size = stackSizeOf(item);
+  let room = 0;
+  for (let index = start; index < end; index += 1) {
+    const entry = slots[index];
+    if (!entry) room += size;
+    else if (entry.type === item.type) {
+      room += Math.max(0, size - (Number(entry.count) || 0));
+    }
+  }
+  return room;
+}
+
+/** 容器里这类物品的件数；窗口没有计数能力时返回 null。 */
+function containerCount(box, item) {
+  if (typeof box.containerCount !== 'function') return null;
+  return box.containerCount(item.type, null);
+}
+
+const NO_CONTAINER_ROOM = '容器没有可叠的位置';
+
+/** 存取失败的原因：容量类错误换成可操作的说明。 */
+function roomReason(error) {
+  const message = String((error && error.message) || error || '');
+  if (/destination full|chest is full/i.test(message)) return NO_CONTAINER_ROOM;
+  if (/inventory is full/i.test(message)) return '背包没有空格';
+  return message || '存取失败';
+}
+
 class ContainerOp extends Op {
   async execute() {
   
@@ -855,6 +927,7 @@ class ContainerOp extends Op {
       let stored = 0;
       const missing = [];
       const missingTake = [];
+      const skippedTake = [];
       for (const name of namesOf(this.args.take)) {
         const stacks = box.containerItems().filter((item) => item.name === name);
         if (!stacks.length) {
@@ -862,12 +935,55 @@ class ContainerOp extends Op {
           missing.push(name);
           continue;
         }
-        for (const item of stacks) await box.withdraw(item.type, null, item.count);
-        const got = stacks.reduce((sum, item) => sum + item.count, 0);
-        taken += got;
-        moved += `取出 ${name}×${got}；`;
+        const wanted = stacks.reduce((sum, item) => sum + item.count, 0);
+        const first = stacks[0];
+        const before = containerCount(box, first);
+        const room = inventoryRoom(box, first);
+        if (room <= 0) {
+          skippedTake.push({ name, count: wanted, reason: '背包没有空格' });
+          continue;
+        }
+        if (typeof bot.inventory.emptySlotCount === 'function'
+            && bot.inventory.emptySlotCount() === 0) {
+          // mineflayer 的 withdraw 在无空格时拒绝，同类半堆可叠也不执行
+          const stackRoom = Number.isFinite(room) ? room : 0;
+          skippedTake.push({
+            name, count: wanted,
+            reason: stackRoom > 0
+              ? `背包没有空格，同类物品还能叠 ${stackRoom} 个，需先腾一格`
+              : '背包没有空格，需先腾一格',
+          });
+          continue;
+        }
+        let left = Math.min(wanted, room);
+        let planned = 0;
+        let failure = null;
+        for (const item of stacks) {
+          if (left <= 0) break;
+          const take = Math.min(item.count, left);
+          try {
+            await box.withdraw(item.type, null, take);
+            planned += take;
+            left -= take;
+          } catch (error) {
+            failure = error;
+            break;
+          }
+        }
+        const after = containerCount(box, first);
+        const got = before !== null && after !== null
+          ? Math.max(0, before - after) : planned;
+        if (got > 0) {
+          taken += got;
+          moved += `取出 ${name}×${got}；`;
+        }
+        if (got < wanted) {
+          skippedTake.push({ name, count: wanted - got,
+            reason: failure ? roomReason(failure) : '背包放不下' });
+        }
       }
       const missingPut = [];
+      const skippedPut = [];
       for (const name of namesOf(this.args.put)) {
         const stacks = bot.inventory.items().filter((item) => item.name === name);
         if (!stacks.length) {
@@ -875,26 +991,55 @@ class ContainerOp extends Op {
           missing.push(name);
           continue;
         }
-        for (const item of stacks) await box.deposit(item.type, null, item.count);
-        const movedCount = stacks.reduce((sum, item) => sum + item.count, 0);
-        stored += movedCount;
-        moved += `存入 ${name}×${movedCount}；`;
+        const wanted = stacks.reduce((sum, item) => sum + item.count, 0);
+        const first = stacks[0];
+        const before = containerCount(box, first);
+        let planned = 0;
+        let failure = null;
+        for (const item of stacks) {
+          const room = containerRoom(box, item);
+          if (room <= 0) break;
+          const take = Math.min(item.count, room);
+          try {
+            await box.deposit(item.type, null, take);
+            planned += take;
+          } catch (error) {
+            failure = error;
+            break;
+          }
+        }
+        const after = containerCount(box, first);
+        const storedNow = before !== null && after !== null
+          ? Math.max(0, after - before) : planned;
+        if (storedNow > 0) {
+          stored += storedNow;
+          moved += `存入 ${name}×${storedNow}；`;
+        }
+        if (storedNow < wanted) {
+          skippedPut.push({ name, count: wanted - storedNow,
+            reason: failure ? roomReason(failure) : NO_CONTAINER_ROOM });
+        }
       }
       if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
       const state = furnaceStateOf(box, block);
       const note = missing.length ? `；缺 ${[...new Set(missing)].join('、')}` : '';
+      const blocked = [
+        skippedPut.length ? `没存下 ${skippedPut.length} 种` : '',
+        skippedTake.length ? `没取出 ${skippedTake.length} 种` : '',
+      ].filter(Boolean).join('、');
+      const movedNote = moved ? `；${moved.replace(/；$/, '')}` : '';
       const burn = state.burning === undefined ? ''
         : (state.burning ? `；在烧，燃料还剩 ${state.fuelSeconds} 秒` : '；炉子没在烧');
       return {
         ok: true,
         data: {
           headline: `打开${block.name}：${items.length} 种物品${burn}`
-            + `${moved ? '；' + moved : ''}${note}`,
+            + `${movedNote}${blocked ? `；${blocked}` : ''}${note}`,
           position: vecOf(block),
           window: box.type || '',
           items,
           taken, stored,
-          missingTake, missingPut,
+          missingTake, missingPut, skippedTake, skippedPut,
           empty: missing.length > 0,
           ...state,
         },

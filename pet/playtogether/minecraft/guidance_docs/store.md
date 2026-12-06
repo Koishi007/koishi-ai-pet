@@ -6,12 +6,20 @@
 
 | 条件 | 做法 | 细节 |
 |---|---|---|
-| 附近有箱子 | `container({put:'sand,cobblestone'})` | 不传坐标会自己找 24 格内最近的容器；`put` 收逗号分隔的多个名字，背包里没有的跳过 |
+| 附近有箱子 | `container({put:'sand,cobblestone'})` | 不传坐标会自己找 24 格内最近的容器；`put` 收逗号分隔的多个名字 |
 | 附近没有箱子 | `place({block:'chest'})` 加 `container` | 目标格与站位同列时 `place` 自己挪开一格再放 |
 | 没有放箱子的材料 | `toss` 处置明确无用的东西 | 例如腐肉、多余的泥土与沙子，空出 2 到 3 格 |
 
 `toss` 丢在脚下，狭窄处会被自己捡回来；回执写 `recollected` 时那个位置丢不出去。
 
-## 取东西
+## 容器回执
 
-`container({take:'iron_ingot'})` 取出该名字的全部数量；箱子里没有的名字列在 `missingTake` 里，不影响其他名字。
+容量按堆叠算：同类半堆补齐到堆叠上限，空格放一整堆。`put` 每个名字只存能放下的数量。放不下时跳过该名字，继续处理下一个。
+
+| 字段 | 内容 |
+|---|---|
+| `stored`、`taken` | 实际存入、取出的件数 |
+| `missingPut`、`missingTake` | 背包或容器里没有的名字 |
+| `skippedPut`、`skippedTake` | 存不下或取不出的名字，附未完成的件数与原因 |
+
+`container({take:'iron_ingot'})` 按背包剩余容量取出该名字的物品。背包没有空格时 `take` 不执行。箱子里没有的名字列在 `missingTake` 里，不影响其他名字。

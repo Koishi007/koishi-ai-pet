@@ -254,20 +254,59 @@ function collectWithin(bot, targets, timeoutMs) {
 async function pickupDrops(bot, radius, timeoutMs, names) {
   if (!bot.collectBlock) return;
   const wanted = names && names.length ? new Set(names) : null;
-  const drops = [];
-  for (const entity of Object.values(bot.entities || {})) {
-    if (!entity || !entity.position || entity === bot.entity) continue;
-    if (typeof entity.getDroppedItem !== 'function') continue;
-    const dropped = entity.getDroppedItem();
-    if (!dropped) continue;
-    if (wanted && !wanted.has(dropped.name)) continue;
-    if (bot.entity.position.distanceTo(entity.position) > radius) continue;
-    drops.push(entity);
+  // 刚挖掉的方块要等服务器把掉落物实体同步过来
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const drops = [];
+    for (const entity of Object.values(bot.entities || {})) {
+      if (!entity || !entity.position || entity === bot.entity) continue;
+      if (typeof entity.getDroppedItem !== 'function') continue;
+      const dropped = entity.getDroppedItem();
+      if (!dropped) continue;
+      if (wanted && !wanted.has(dropped.name)) continue;
+      if (bot.entity.position.distanceTo(entity.position) > radius) continue;
+      drops.push(entity);
+    }
+    if (drops.length) {
+      try {
+        await collectWithin(bot, drops, timeoutMs);
+      } catch (error) { /* 捡不到留着 */ }
+      return;
+    }
+    if (attempt < 3) await pause(250);
   }
-  if (!drops.length) return;
+}
+
+/** 发一次下马交互并等 dismount 事件；返回是否已经离开载具。 */
+function waitDismount(bot, timeoutMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      bot.removeListener('dismount', onDismount);
+      resolve(!bot.vehicle);
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    const onDismount = () => finish();
+    bot.once('dismount', onDismount);
+    try { bot.dismount(); } catch (error) { /* 已断开 */ }
+  });
+}
+
+/** 从当前载具下来，等服务器确认；没骑乘返回空串。 */
+async function dismountVehicle(bot) {
+  if (!bot.vehicle) return '';
+  const name = bot.vehicle.name || '';
+  if (await waitDismount(bot, 800)) return name;
+  // 新版下船按潜行，dismount 的 jump 包不一定生效
   try {
-    await collectWithin(bot, drops, timeoutMs);
-  } catch (error) { /* 捡不到留着 */ }
+    bot.setControlState('sneak', true);
+    await pause(800);
+    bot.setControlState('sneak', false);
+  } catch (error) { /* 已断开 */ }
+  if (await waitDismount(bot, 1200)) return name;
+  throw new Error(`没能从 ${name || '载具'} 上下来`);
 }
 
 /** 目标格是否压着身体：同列且占着脚下或头顶那两格。 */
@@ -374,7 +413,7 @@ function goalsFor(bot, x, y, z, range) {
 module.exports = {
   waitReplies, placeAt, blocksSelf, hasSupport, cropAge, bestBlock, waitForClear,
   waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear, goalsFor,
-  standableAt, collectWithin, pickupDrops, pickupFailure,
+  standableAt, collectWithin, pickupDrops, pickupFailure, dismountVehicle,
   relativeTo,
   MATURE_AGE, CROP_NAMES, CROP_DROPS, HOE, ANIMAL_FOOD, MAX_FILL, MAX_BONEMEAL, BUILD_PREFERENCE, MAX_DIG_AREA, MAX_PLACE_MANY,
   GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT, PICKUP_RADIUS, PICKUP_TIMEOUT_MS,

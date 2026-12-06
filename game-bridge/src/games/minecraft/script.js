@@ -200,12 +200,15 @@ async function run(ctx, args, current, callOp) {
   });
 
   const body = outcome.logs.slice(-20).join('\n');
+  const skipped = [...new Set(Array.isArray(outcome.skipped) ? outcome.skipped : [])];
+  const note = skipped.length ? `跳过了未知 op：${skipped.join('、')}` : '';
   return {
     ok: true,
     data: {
-      headline: outcome.summary,
+      headline: note ? `${outcome.summary}（${note}）` : outcome.summary,
       result: outcome.hasValue ? outcome.value : undefined,
       logs: outcome.logs.slice(-20),
+      skipped,
       lines: outcome.logs.length,
     },
     body,

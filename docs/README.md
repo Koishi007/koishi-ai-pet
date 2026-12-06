@@ -61,8 +61,8 @@
 | [specs/2026-11-20-ui-style-refactor-design.md](specs/2026-11-20-ui-style-refactor-design.md) | 设计文档 | 手写 | 手绘风 UI 样式改造：令牌分层、QSS 表达边界、28 个文件的内联样式收敛、工具样式自包含约定 | 动手前写，落地后补齐结论 |
 | [specs/2026-11-23-llm-provider-abstraction-design.md](specs/2026-11-23-llm-provider-abstraction-design.md) | 设计文档 | 手写 | 模型供应商抽象：中性消息与错误类型、provider 协议与工厂、OpenAI 与 Gemini 的编码映射、配置面与界面派生 | 改供应商边界或新增通道时对照 |
 | [specs/2026-11-25-reasoning-effort-design.md](specs/2026-11-25-reasoning-effort-design.md) | 设计文档 | 手写 | 通用推理强度：中性档位词表、模型预设与端点清单、通道协议值映射、逐字段降级阶梯、界面派生 | 改推理强度或新增通道的档位时对照 |
-| [specs/2026-11-28-playtogether-runtime-design.md](specs/2026-11-28-playtogether-runtime-design.md) | 设计文档 | 手写 | 一起玩运行时：`pet/playtogether/` 独立成包的分层理由、单队列投递档与急件、单推进点 pump、run 与 hold、动作异步回流、自建 WS 控制桥、上下文按 session 隔离、Qt 按导入链隔离 | 接入游戏或调整唤醒节奏时对照 |
-| [specs/2026-11-29-game-bridge-layering-design.md](specs/2026-11-29-game-bridge-layering-design.md) | 设计文档 | 手写 | 控制桥分层：协议层与运行时层的边界、`RuntimeContext` 的五项共享状态、任务执行器接口、游戏子包的五项导出、op 表取代分发链、四阶段迁移与测试缝 | 改动 `game-bridge/` 结构时对照 |
+| [specs/2026-11-28-playtogether-runtime-design.md](specs/2026-11-28-playtogether-runtime-design.md) | 设计文档 | 手写 | 一起玩运行时：`pet/playtogether/` 独立成包的分层理由、单队列与投递档、单推进点 pump、run 边界与 hold、输入类型与事件日志映射、自建 WS 控制桥、上下文按 session 隔离、滚动与结束摘要、Qt 按导入链隔离 | 接入游戏或调整唤醒节奏时对照 |
+| [specs/2026-11-29-game-bridge-layering-design.md](specs/2026-11-29-game-bridge-layering-design.md) | 设计文档 | 手写 | 控制桥分层：协议层、运行时层与游戏子包的边界、`RuntimeContext` 的共享字段、Op 生命周期与超时取消、游戏子包的五项导出、op 表取代分发链、目录结构与状态边界 | 改动 `game-bridge/` 结构时对照 |
 | [specs/2026-11-30-playtogether-capability-gaps.md](specs/2026-11-30-playtogether-capability-gaps.md) | 实施计划 | 手写 | 五类能力与事件的逐条实现状态、按序排列的待办与验收方式、暂缓与不做的事项 | 落地一项就更新对应行 |
 | [../CHANGELOG.md](../CHANGELOG.md) | 事实参考 | 生成 | 按版本分组的变更记录 | `python scripts/gen_changelog.py` |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | 操作指南 | 手写 | 开发流程、测试、提交与 PR 规范 | 流程变化时人工更新 |

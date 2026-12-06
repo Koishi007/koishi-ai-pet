@@ -309,9 +309,8 @@ function attachHandlers(ctx, hooks) {
     // 真玩家在 tab 列表里，不在列表的按系统发言处理
     if (!username || username === bot.username) return;
     if (!(bot.players && username in bot.players)) return;
+    if (typeof message === 'string' && message.trim().startsWith('/')) return;
     perception.pushChat(ctx.state, username, message);
-    // 主人说话就地停脚本，不等 Python 侧的 cancel
-    if (isOwnerName(username)) abortRunning(ctx, '主人说话');
     const addressed = typeof message === 'string'
       && message.toLowerCase().includes(String(bot.username || '').toLowerCase());
     // 档位由 Python 侧按主人名单判定，桥只报事实
@@ -324,13 +323,14 @@ function attachHandlers(ctx, hooks) {
       urgent: addressed,
       key: `chat:${username}`,
     });
+    // 主人说话就地停脚本，不等 Python 侧的 cancel
+    if (isOwnerName(username)) abortRunning(ctx, '主人说话');
   });
 
   // 私聊：公共聊天之外的单聊，主人常用它单独叫你
   bot.on('whisper', (username, message) => {
     if (!username || username === bot.username) return;
     perception.pushChat(ctx.state, username, message);
-    if (isOwnerName(username)) abortRunning(ctx, '主人私聊');
     ctx.emit('minecraft_whisper', {
       headline: `${username} 私聊：${message}`,
       from: username,
@@ -338,6 +338,7 @@ function attachHandlers(ctx, hooks) {
       urgent: true,
       key: `whisper:${username}`,
     });
+    if (isOwnerName(username)) abortRunning(ctx, '主人私聊');
   });
 
   // 上下线：进服那一刻的名单同步不算，真实进出才报

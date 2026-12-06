@@ -9,9 +9,9 @@ const {
 } = require('../navigation');
 const {
   findNearestBlock, findPlayerEntity, unknownBlock, physicsStalled, haltPath, vecOf,
-  pointOf, nameOf, ENTITY_KEYS, notFoundResult,
+  pointOf, nameOf, ENTITY_KEYS, notFoundResult, TREE_BLOCK, treeLike,
 } = require('../util');
-const { goalsNear, goalsFor } = require('../primitives');
+const { goalsNear, goalsFor, dismountVehicle } = require('../primitives');
 const { log } = require('../../../log');
 const { Op } = require('../../../runtime/op');
 
@@ -23,6 +23,14 @@ class GotoOp extends Op {
     if (missed) return missed;
     const range = Number(this.args.range || 1);
     const target = pointOf(this.args);
+    // 已经在目标范围内：不发寻路，回执要说明没有移动
+    if (bot.entity.position.distanceTo(target) <= range) {
+      return { ok: true, data: {
+        headline: `已经在 (${target.x}, ${target.y}, ${target.z})，没有移动`,
+        position: vecOf({ position: target }),
+        already: true,
+      } };
+    }
     await walkTo(this.ctx, `goto (${target.x}, ${target.y}, ${target.z})`,
                  goalsFor(bot, target.x, target.y, target.z, range),
                  this.within(Number(this.args.timeoutMs || this.remainingMs())));
@@ -30,6 +38,7 @@ class GotoOp extends Op {
     return { ok: true, data: {
       headline: `走到 (${target.x}, ${target.y}, ${target.z})`,
       position: vecOf({ position: target }),
+      already: false,
     } };
   }
 }
@@ -57,8 +66,21 @@ class GotoBlockOp extends Op {
     const wanted = nameOf(this.args);
     const bad = unknownBlock(bot, wanted);
     if (bad) throw new Error(bad);
-    const block = findNearestBlock(bot, wanted, distance);
-    if (!block) throw new Error(`${distance} 格内没找到 ${wanted}`);
+    let block;
+    if (TREE_BLOCK.test(wanted)) {
+      // 建筑也用同名木头，没有树就不走
+      const positions = bot.findBlocks({
+        matching: (candidate) => candidate && candidate.name === wanted,
+        maxDistance: distance,
+        count: 32,
+      }) || [];
+      block = positions.map((position) => bot.blockAt(position))
+        .find((candidate) => candidate && treeLike(bot, candidate));
+      if (!block) throw new Error(`${distance} 格内没有树，${wanted} 的那块可能是建筑`);
+    } else {
+      block = findNearestBlock(bot, wanted, distance);
+      if (!block) throw new Error(`${distance} 格内没找到 ${wanted}`);
+    }
     const position = block.position;
     await walkTo(this.ctx, `goto_block ${wanted}`,
                  goalsFor(bot, position.x, position.y, position.z, 2),
@@ -219,4 +241,120 @@ class StopFollowOp extends Op {
   }
 }
 
-module.exports = { GotoOp, GotoBlockOp, ExploreOp, FollowOp, StopFollowOp };
+// 可骑乘的实体：船、木筏、矿车与可骑动物
+const VEHICLE_NAME = /(^|_)(boat|raft|minecart|horse|donkey|mule|pig|strider|llama|camel)$/;
+
+/** 实体名是否匹配载具名；wanted 为空时按内置名单。 */
+function isVehicle(entity, wanted) {
+  if (!entity || !entity.name) return false;
+  if (!wanted) return VEHICLE_NAME.test(entity.name);
+  return entity.name === wanted || entity.name.endsWith(`_${wanted}`)
+    || entity.name.includes(wanted);
+}
+
+// 船、木筏与骆驼有两个座位，其余载具只坐一人
+const TWO_SEAT_VEHICLE = /(^|_)(boat|raft|camel)$/;
+
+function seatCount(name) {
+  return TWO_SEAT_VEHICLE.test(name) ? 2 : 1;
+}
+
+/** 乘客数少于座位数才算有空位。 */
+function hasFreeSeat(entity) {
+  const taken = Array.isArray(entity.passengers) ? entity.passengers.length : 0;
+  return taken < seatCount(entity.name || '');
+}
+
+function vehiclesNear(bot, wanted, radius) {
+  const here = bot.entity.position;
+  return Object.values(bot.entities || {})
+    .filter((entity) => entity && entity !== bot.entity && entity.position)
+    .filter((entity) => isVehicle(entity, wanted)
+      && here.distanceTo(entity.position) <= radius)
+    .sort((left, right) => here.distanceTo(left.position)
+      - here.distanceTo(right.position));
+}
+
+/** 先找 8 格内，再扩到 32 格；优先挑还有空位的。 */
+function nearestVehicle(bot, wanted) {
+  const near = vehiclesNear(bot, wanted, 8);
+  const list = near.length ? near : vehiclesNear(bot, wanted, 32);
+  return list.find(hasFreeSeat) || list[0] || null;
+}
+
+/** 发一次上车交互，等服务器把乘客状态同步回来。 */
+function waitMount(bot, vehicle) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`没能坐上 ${vehicle.name || '载具'}`));
+    }, 3000);
+    const onMount = () => { cleanup(); resolve(); };
+    const cleanup = () => {
+      clearTimeout(timer);
+      bot.removeListener('mount', onMount);
+    };
+    bot.once('mount', onMount);
+    bot.mount(vehicle);
+  });
+}
+
+class MountOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    if (bot.vehicle) {
+      return { ok: true, data: {
+        headline: `已经坐在 ${bot.vehicle.name || '载具'} 上`,
+        vehicle: bot.vehicle.name || '',
+        position: vecOf(bot.entity),
+      } };
+    }
+    const wanted = nameOf(this.args);
+    const vehicle = nearestVehicle(bot, wanted);
+    if (!vehicle) {
+      throw new Error(wanted
+        ? `32 格内没有 ${wanted}`
+        : '32 格内没有可乘坐的载具');
+    }
+    if (!hasFreeSeat(vehicle)) {
+      throw new Error(`${vehicle.name || '载具'} 已经坐满，换一个`);
+    }
+    if (bot.entity.position.distanceTo(vehicle.position) > 3) {
+      await walkTo(this.ctx, `载具 ${vehicle.name}`,
+                   goalsNear(vehicle.position.x, vehicle.position.y, vehicle.position.z, 2),
+                   this.within(20000));
+      if (this.cancelled) throw new Error('已取消');
+    }
+    await waitMount(bot, vehicle);
+    return { ok: true, data: {
+      headline: `坐上了 ${vehicle.name || '载具'}`,
+      vehicle: vehicle.name || '',
+      position: vecOf(bot.entity),
+    } };
+  }
+}
+
+class DismountOp extends Op {
+  async execute() {
+  
+    const bot = this.ctx.bot;
+    const name = await dismountVehicle(bot);
+    if (!name) {
+      return { ok: true, data: {
+        headline: '没有坐在载具上',
+        vehicle: '',
+        position: vecOf(bot.entity),
+      } };
+    }
+    return { ok: true, data: {
+      headline: `从 ${name} 上下来了`,
+      vehicle: name,
+      position: vecOf(bot.entity),
+    } };
+  }
+}
+
+module.exports = {
+  GotoOp, GotoBlockOp, ExploreOp, FollowOp, StopFollowOp, MountOp, DismountOp,
+};

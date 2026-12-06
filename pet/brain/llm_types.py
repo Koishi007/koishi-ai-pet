@@ -23,6 +23,8 @@ class ToolCall:
     id: str
     name: str
     arguments: str = "{}"
+    # Gemini 3 的 functionCall 要原样带回签名，其他 provider 为空
+    thought_signature: str = ""
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,7 @@ class ToolCallDelta:
     id: str = ""
     name: str = ""
     arguments: str = ""
+    thought_signature: str = ""
     complete: bool = False
 
 

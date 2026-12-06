@@ -2,7 +2,7 @@
 
 /** 农业类 op：开垦、播种、收割、催熟与繁殖。 */
 
-const { itemByName, waitForGoal, nameOf, vecOf } = require('../util');
+const { itemByName, waitForGoal, nameOf, pointOf, vecOf } = require('../util');
 const perception = require('../perception');
 const {
   cropAge, pause, goalsNear, pickupDrops, HARVEST_PICKUP_RADIUS,
@@ -12,6 +12,20 @@ const { Op } = require('../../../runtime/op');
 
 // 判定「附近没有可耕地」时附带的现场说明，区分开没地和水面、路面这些
 const UNTILLABLE = /^(dirt_path|grass_path|gravel|cobblestone|stone|water|lava|farmland)$/;
+
+// 作物方块名与种子物品名不同源：harvest 返回方块名，plant 要物品名
+const CROP_SEEDS = {
+  wheat: 'wheat_seeds', carrots: 'carrot', potatoes: 'potato', beetroots: 'beetroot_seeds',
+};
+const CROP_BLOCKS = {
+  wheat_seeds: 'wheat', carrot: 'carrots', potato: 'potatoes', beetroot_seeds: 'beetroots',
+};
+
+/** 把作物方块名换成种子物品名。 */
+function seedName(bot, asked) {
+  if (itemByName(bot, asked)) return asked;
+  return CROP_SEEDS[asked] || asked;
+}
 
 /** 脚下周边是什么地面，用于说明为什么开不了垦；看不出返回空串。 */
 function nearbyGround(bot) {
@@ -75,17 +89,28 @@ class PlantOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const name = nameOf(this.args);
+    const asked = nameOf(this.args);
+    const name = seedName(bot, asked);
     const seeds = itemByName(bot, name);
-    if (!seeds) throw new Error(`背包里没有 ${name}`);
-    const farmlands = bot.findBlocks({
+    if (!seeds) throw new Error(`背包里没有 ${asked}`);
+    const spot = this.args.position ? pointOf(this.args) : null;
+    const ground = spot ? bot.blockAt(spot) : null;
+    if (spot && (!ground || ground.name !== 'farmland')) {
+      throw new Error(`(${spot.x}, ${spot.y}, ${spot.z}) 不是耕地`);
+    }
+    const farmlands = spot ? [spot] : (bot.findBlocks({
       matching: (block) => block && block.name === 'farmland',
       maxDistance: 4,
       count: 6,
-    }) || [];
+    }) || []);
     const free = farmlands.map((position) => bot.blockAt(position))
       .filter((block) => block && (bot.blockAt(block.position.offset(0, 1, 0)) || {}).name === 'air');
-    if (!free.length) throw new Error('4 格内没有空着的耕地');
+    if (!free.length) {
+      if (spot) throw new Error(`(${spot.x}, ${spot.y}, ${spot.z}) 的耕地上方不是空的`);
+      throw new Error(farmlands.length
+        ? `4 格内 ${farmlands.length} 块耕地都种着作物`
+        : '4 格内没有耕地');
+    }
     await bot.equip(seeds, 'hand');
     for (const soil of free.slice(0, 3)) {
       await bot.lookAt(soil.position.offset(0.5, 0.5, 0.5), true);
@@ -111,7 +136,7 @@ class SowOp extends Op {
 
     const bot = this.ctx.bot;
     const wanted = nameOf(this.args, 'seed');
-    const seeds = wanted ? itemByName(bot, wanted)
+    const seeds = wanted ? itemByName(bot, seedName(bot, wanted))
       : bot.inventory.items().find((item) => /_seeds$/.test(item.name));
     if (!seeds) throw new Error('背包里没有种子');
     const hoe = bot.inventory.items().find((item) => HOE.test(item.name));
@@ -171,7 +196,8 @@ class HarvestOp extends Op {
   
     const bot = this.ctx.bot;
     const cropArg = nameOf(this.args, 'crop');
-    const wanted = cropArg ? [cropArg] : CROP_NAMES;
+    const crop = cropArg ? (CROP_BLOCKS[cropArg] || cropArg) : '';
+    const wanted = crop ? [crop] : CROP_NAMES;
     const distance = Number(this.args.maxDistance || 16);
     const mature = [];
     for (const name of wanted) {
@@ -219,7 +245,7 @@ class HarvestOp extends Op {
       headline: `收了 ${done} 株作物${detail ? `：${detail}` : ''}`
         + `${expired ? '（到时限）' : ''}，掉落物已捡起`,
       count: done,
-      item: cropArg || (items[0] ? items[0].name : ''),
+      item: crop || (items[0] ? items[0].name : ''),
       items,
       timedOut: expired,
     } };

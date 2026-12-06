@@ -2,14 +2,16 @@
 
 /** 生存、姿态与社交类 op：睡、钓、吃、打、递东西、蹲、跳。 */
 
+const Vec3 = require('vec3');
 const {
   itemByName, findPlayerEntity, isEdible, waitForGoal, swingAt, nameOf, vecOf,
   ENTITY_KEYS, ITEM_KEYS,
 } = require('../util');
 const { compile, snapshotOf } = require('../wait');
 const perception = require('../perception');
+const { walkTo } = require('../navigation');
 const {
-  waitForGround, waitForAirborne, pause, goalsNear,
+  waitForGround, waitForAirborne, pause, goalsNear, standableAt,
   GESTURE_HOLD_MS, GESTURE_GAP_MS, MAX_GESTURE_COUNT,
 } = require('../primitives');
 const { Op } = require('../../../runtime/op');
@@ -17,6 +19,11 @@ const { Op } = require('../../../runtime/op');
 // 拦着睡觉的敌对生物：只清床边这一圈，远处的够不着
 const MONSTER_NAMES = /^(zombie|husk|drowned|skeleton|stray|spider|cave_spider|witch|pillager|vindicator|phantom|creeper|slime|magma_cube|zombie_villager)$/;
 const MONSTER_RADIUS = 8;
+
+// 近战范围与两次攻击的间隔
+const ATTACK_RANGE = 16;
+const ATTACK_REACH = 4;
+const ATTACK_COOLDOWN_MS = 600;
 
 // 找床的扫描半径
 const BED_SCAN = 32;
@@ -52,10 +59,24 @@ class SleepOp extends Op {
       }
       throw error;
     }
+    // 睡下后等到醒来：天亮或被人叫醒，期间别的脚本不该动身体
+    while (bot.isSleeping) {
+      if (this.cancelled) throw new Error('已取消');
+      if (this.remainingMs() <= 0) {
+        return { ok: true, data: {
+          headline: '还在睡，到时限没醒',
+          position: vecOf(bot.entity),
+          cleared: killed,
+          sleeping: true,
+        } };
+      }
+      await pause(500);
+    }
     return { ok: true, data: {
-      headline: killed ? `清掉 ${killed} 只怪后睡下了` : '睡下了',
+      headline: killed ? `清掉 ${killed} 只怪后睡了一觉` : '睡了一觉，醒来了',
       position: vecOf(bot.entity),
       cleared: killed,
+      sleeping: false,
     } };
   }
 }
@@ -118,13 +139,88 @@ async function clearNearbyMonsters(bot, timeoutMs) {
   return killed;
 }
 
+// 钓鱼水域：水平 5x5、深度 2
+const FISH_AREA = 5;
+const FISH_DEPTH = 2;
+const FISH_SCAN = 32;
+
+/** 静止水源方块；流动水不算。 */
+function stillWater(block) {
+  return Boolean(block) && block.name === 'water'
+    && Number(block.metadata || 0) === 0;
+}
+
+/** 以水块为中心，水平 5x5 与向下 2 格都是静止水。 */
+function waterAreaAt(bot, position) {
+  const half = Math.floor(FISH_AREA / 2);
+  for (let dx = -half; dx <= half; dx += 1) {
+    for (let dz = -half; dz <= half; dz += 1) {
+      const block = bot.blockAt(new Vec3(position.x + dx, position.y, position.z + dz));
+      if (!stillWater(block)) return false;
+    }
+  }
+  for (let dy = 1; dy <= FISH_DEPTH; dy += 1) {
+    const block = bot.blockAt(new Vec3(position.x, position.y - dy, position.z));
+    if (!stillWater(block)) return false;
+  }
+  return true;
+}
+
+/** 水域外一圈找能站人的岸；找不到返回 null。 */
+function bankNear(bot, position) {
+  for (let half = Math.floor(FISH_AREA / 2) + 1; half <= 6; half += 1) {
+    for (let dx = -half; dx <= half; dx += 1) {
+      for (let dz = -half; dz <= half; dz += 1) {
+        if (Math.abs(dx) !== half && Math.abs(dz) !== half) continue;
+        for (const dy of [0, 1]) {
+          const point = new Vec3(position.x + dx, position.y + dy, position.z + dz);
+          if (standableAt(bot, point)) return point;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/** 最近的合格水域与岸边落脚点；找不到返回 null。 */
+function findFishingSpot(bot) {
+  const positions = bot.findBlocks({
+    matching: (block) => stillWater(block),
+    maxDistance: FISH_SCAN,
+    count: 256,
+  }) || [];
+  for (const position of positions) {
+    if (!waterAreaAt(bot, position)) continue;
+    const bank = bankNear(bot, position);
+    if (bank) return { water: position, bank };
+  }
+  return null;
+}
+
 class FishOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
     const rod = bot.inventory.items().find((item) => item.name === 'fishing_rod');
     if (!rod) throw new Error('背包里没有鱼竿');
+    const spot = findFishingSpot(bot);
+    if (!spot) {
+      throw new Error(`${FISH_SCAN} 格内没有 ${FISH_AREA}x${FISH_AREA}、深 ${FISH_DEPTH} 的水域`);
+    }
+    const boat = bot.vehicle && /(^|_)(boat|raft)$/.test(bot.vehicle.name || '');
+    if (boat) {
+      const gap = bot.entity.position.distanceTo(spot.water);
+      if (gap > 4) {
+        throw new Error(`船离合格水域 ${Math.round(gap)} 格，先划过去或下船`);
+      }
+    } else if (bot.entity.position.distanceTo(spot.bank) > 4) {
+      await walkTo(this.ctx, `钓鱼点 (${spot.bank.x}, ${spot.bank.y}, ${spot.bank.z})`,
+                   goalsNear(spot.bank.x, spot.bank.y, spot.bank.z, 1),
+                   this.within(15000));
+      if (this.cancelled) throw new Error('已取消');
+    }
     await bot.equip(rod, 'hand');
+    await bot.lookAt(spot.water.offset(0.5, 0.5, 0.5), true);
     // bot.fish 没有超时，按本步预算收线
     const expired = Symbol('timeout');
     const caught = await Promise.race([
@@ -178,6 +274,13 @@ class EatOp extends Op {
   }
 }
 
+/** 目标在给定距离内且还有效。 */
+function inRange(bot, target, range) {
+  return Boolean(target && target.isValid !== false && target.position
+    && bot.entity && bot.entity.position
+    && bot.entity.position.distanceTo(target.position) <= range);
+}
+
 class AttackOp extends Op {
   async execute() {
   
@@ -188,39 +291,95 @@ class AttackOp extends Op {
       || Object.values(bot.entities).find(
         (entity) => entity !== bot.entity && entity.name === wanted);
     if (!target) throw new Error(`附近没有 ${wanted}`);
-    // 目标在选中后死掉或走远：换最近的同类接着打，打不到同类才算结束
     let switched = false;
-    if (target.isValid === false || !target.position) {
-      const next = nearestSameKind(bot, wanted, target);
-      if (!next) {
+    // 目标一开始就不在或超出索敌范围：先找近处的同类
+    if (!inRange(bot, target, ATTACK_RANGE)) {
+      const next = nearestSameKind(bot, wanted, target, ATTACK_RANGE);
+      if (next) {
+        target = next;
+        switched = true;
+      } else if (!target.position || target.isValid === false) {
         return { ok: true, data: {
           headline: `${wanted} 已经不在，附近也没有别的同类`,
-          target: wanted, position: vecOf(bot.entity), switched: false,
+          target: wanted, position: vecOf(bot.entity),
+          switched: false, hits: 0,
         } };
+      } else {
+        const gap = bot.entity.position.distanceTo(target.position);
+        throw new Error(`${wanted} 在 ${Math.round(gap)} 格，超过 ${ATTACK_RANGE} 格索敌范围`);
       }
-      target = next;
-      switched = true;
     }
-    await swingAt(bot, target);
+    let hits = 0;
+    let fallen = false;
+    let chased = false;
+    while (true) {
+      if (this.cancelled) throw new Error('已取消');
+      if (this.remainingMs() <= 0) break;
+      // 目标死了或跑出索敌范围：换同类，没有就结束
+      if (!inRange(bot, target, ATTACK_RANGE)) {
+        const next = nearestSameKind(bot, wanted, target, ATTACK_RANGE);
+        if (!next) {
+          fallen = target.isValid === false;
+          break;
+        }
+        target = next;
+        switched = true;
+      }
+      // 在索敌范围内但够不着：走到近战距离
+      if (!inRange(bot, target, ATTACK_REACH)) {
+        chased = true;
+        try {
+          await walkTo(this.ctx, `追 ${wanted}`,
+                       goalsNear(target.position.x, target.position.y, target.position.z, 2),
+                       this.within(4000));
+        } catch (error) {
+          if (this.cancelled) throw new Error('已取消');
+          break;
+        }
+        if (!inRange(bot, target, ATTACK_REACH)) continue;
+      }
+      try {
+        await swingAt(bot, target);
+        hits += 1;
+      } catch (error) {
+        const next = nearestSameKind(bot, wanted, target, ATTACK_RANGE);
+        if (!next) {
+          fallen = target.isValid === false;
+          break;
+        }
+        target = next;
+        switched = true;
+        continue;
+      }
+      await pause(ATTACK_COOLDOWN_MS);
+    }
+    if (!hits && !fallen) {
+      throw new Error(chased ? `追不上 ${wanted}` : `没能攻击 ${wanted}`);
+    }
     return { ok: true, data: {
-      headline: switched ? `${wanted} 已经不在，改打最近的另一只` : `攻击了 ${wanted}`,
+      headline: `${switched ? '换目标，' : ''}攻击 ${wanted} ${hits} 下`
+        + `${fallen ? '，目标倒下' : ''}`,
       target: String(target.name || wanted),
-      position: vecOf(target),
+      hits,
       switched,
+      position: vecOf(bot.entity),
     } };
   }
 }
 
 /** 同名的最近实体；玩家按 username 找，其余按实体类型名找。 */
-function nearestSameKind(bot, wanted, exclude) {
+function nearestSameKind(bot, wanted, exclude, maxDistance = ATTACK_RANGE) {
   const player = findPlayerEntity(bot, wanted);
-  if (player && player !== exclude && player.isValid !== false && player.position) return player;
+  if (player && player !== exclude && inRange(bot, player, maxDistance)) {
+    return player;
+  }
   const centre = bot.entity && bot.entity.position;
   let best = null;
   for (const entity of Object.values(bot.entities || {})) {
     if (!entity || entity === bot.entity || entity === exclude) continue;
     if (entity.name !== wanted || !entity.position || entity.isValid === false) continue;
     const distance = centre ? centre.distanceTo(entity.position) : 0;
+    if (maxDistance && distance > maxDistance) continue;
     if (!best || distance < best.distance) best = { entity, distance };
   }
   return best ? best.entity : null;

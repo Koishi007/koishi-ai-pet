@@ -12,7 +12,7 @@ const { compile } = require('./wait');
 const {
   StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp,
   FindBlockOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp,
-  GotoOp, GotoBlockOp, ExploreOp, FollowOp, StopFollowOp,
+  GotoOp, GotoBlockOp, ExploreOp, FollowOp, StopFollowOp, MountOp, DismountOp,
   DigOp, PlaceOp, CollectOp, FillOp, DigAreaOp, PlaceManyOp, PillarOp, PickupOp, EquipOp,
   TossOp, ContainerOp,
   CraftOp, SmeltOp, RecipeOp,
@@ -28,7 +28,8 @@ const OPS = {
     returns: '{position:{x,y,z}, health, food, saturation, experience, '
       + 'time:{timeOfDay,isDay}, inventory:[{name,count,slot}], empty_slots, '
       + 'held_item:{name,count}|null, '
-      + 'armor:{head,torso,legs,feet}, entities:[{name,kind,distance,position}], '
+      + 'armor:{head,torso,legs,feet}, vehicle:{name,position}|null, '
+      + 'entities:[{name,kind,distance,position}], '
       + 'players_online:[{name,ping,position,distance}]}',
   },
   env_snapshot: {
@@ -37,7 +38,7 @@ const OPS = {
     brief: '八块结构化环境读数，普通脚本用不到',
     returns: '{meta:{snapshot_id,captured_at,world_tick,dimension,completeness,mode}, '
       + 'agent:{position,velocity,yaw,pitch,onGround,isInWater,isInLava,health,food,'
-      + 'saturation,experience,gameMode,movement_state,ground_distance}, '
+      + 'saturation,experience,gameMode,movement_state,ground_distance,vehicle}, '
       + 'world:{dimension,time,weather,gameMode,difficulty}, '
       + 'entities:[{id,type,name,position,relative_position,distance,velocity,health,'
       + 'isHostile,threat_level,isAlive,visible}], '
@@ -85,10 +86,10 @@ const OPS = {
     returns: "{item, count, liquid, position:{x,y,z}}",
   },
   attack: {
-    op: AttackOp, timeout: 10,
+    op: AttackOp, timeout: 20,
     args: { name: 'string' },
-    brief: '打最近的同名目标，死了换同类继续',
-    returns: "{target, position, switched}",
+    brief: '打 16 格内的目标，追近后持续攻击到目标倒下或到时限',
+    returns: "{target, hits, switched, position}",
   },
   find_block: {
     op: FindBlockOp, timeout: 8,
@@ -185,17 +186,18 @@ const OPS = {
     args: { x: 'number', y: 'number', z: 'number', take: 'stringOrArray?',
             put: 'stringOrArray?', position: 'object?' },
     brief: '开箱子取放东西；开熔炉能看燃烧状态',
-    returns: "{position, window, items:[{name,count}], taken, stored, missingTake, missingPut, empty, "
+    returns: "{position, window, items:[{name,count}], taken, stored, missingTake, missingPut, "
+      + "skippedTake:[{name,count,reason}], skippedPut:[{name,count,reason}], empty, "
       + "burning, fuelSeconds, input, fuel}",
   },
   sleep: {
-    op: SleepOp, timeout: 25, args: {},
-    brief: '找空床过夜，床边有怪会先清掉',
-    returns: "{position, cleared}",
+    op: SleepOp, timeout: 120, args: {},
+    brief: '找空床睡到天亮；到时限没醒会说明还在睡',
+    returns: "{position, cleared, sleeping}",
   },
   fish: {
-    op: FishOp, timeout: 20, args: {},
-    brief: '钓一次鱼',
+    op: FishOp, timeout: 45, args: {},
+    brief: '找 5x5、深 2 的水域，走到岸边钓一次鱼',
     returns: "{item, count}",
   },
   toss: {
@@ -231,6 +233,17 @@ const OPS = {
     brief: '停止跟随',
     returns: "{target, position}",
   },
+  mount: {
+    op: MountOp, timeout: 30,
+    args: { name: 'string?' },
+    brief: '走到最近的载具旁坐上去，name 可选：boat、minecart、horse',
+    returns: "{vehicle, position}",
+  },
+  dismount: {
+    op: DismountOp, timeout: 10, args: {},
+    brief: '从载具上下来',
+    returns: "{vehicle, position}",
+  },
   recipe: {
     op: RecipeOp, timeout: 8,
     args: { item: 'string', count: 'number?' },
@@ -244,8 +257,8 @@ const OPS = {
   },
   plant: {
     op: PlantOp, timeout: 15,
-    args: { item: 'string' },
-    brief: '在 4 格内的空耕地上播种',
+    args: { item: 'string', position: 'object?' },
+    brief: '在 4 格内的空耕地上播种，也可指定耕地坐标',
     returns: "{item, position}",
   },
   sow: {
@@ -416,6 +429,9 @@ const TYPE_NAMES = {
   stringOrArray: '字符串或字符串数组',
 };
 
+// 坐标键允许点对象，具体坐标由 pointOf 解析
+const COORD_KEYS = new Set(['x', 'y', 'z', 'x1', 'y1', 'z1', 'x2', 'y2', 'z2']);
+
 // 取值固定几个的枚举参数
 const ENUM_ARGS = {
   wait: { mode: ['any', 'all'] },
@@ -460,7 +476,9 @@ function validateArgs(name, args) {
     const declaredType = loneIsName && key === 'x' ? 'string' : declaredArgs[key];
     const type = String(declaredType || '').replace(/\?$/, '');
     const check = TYPE_CHECKS[type];
-    if (check && !check(value)) {
+    const isPoint = COORD_KEYS.has(key) && value !== null
+      && typeof value === 'object' && !Array.isArray(value);
+    if (check && !check(value) && !isPoint) {
       return { ok: false, code: 'bad_args',
         reason: `${name} 的 ${key} 要是${TYPE_NAMES[type]}，收到 ${JSON.stringify(value)}` };
     }

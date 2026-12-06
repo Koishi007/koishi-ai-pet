@@ -146,7 +146,7 @@ token 缓存与 `settings.json` 同目录（Windows 为 `%APPDATA%/KoishiAI/mine
 `return` 的值、`log()` 的日志、失败时的出错行与已跑步骤都在这一条回执里。
 
 模型的工具面由 Python 侧决定：`tools.py` 的 `SESSION_METHODS` 登记 `script`、`cancel`、`view`、`guidance` 四个入口。
-op 表共 47 条，能在脚本里调的有 43 条，写法是 `await bot.<op名>(参数)`；`script`、
+op 表共 49 条，能在脚本里调的有 45 条，写法是 `await bot.<op名>(参数)`；`script`、
 `cancel` 与体素数据源 `voxel_snapshot` 不进沙箱。桥交出的是全量词表：op 的名称、
 参数与用途经 `ready` 的 `catalog` 一并上报，逐轮写进系统提示的 `[Minecraft]` 段，
 模型不必先探名字再试参数。换一款游戏由那款游戏的子包交出词表与提示块，
@@ -179,7 +179,7 @@ op 表共 47 条，能在脚本里调的有 43 条，写法是 `await bot.<op名
 
 | 入口 | 类型 | 用途 |
 |---|---|---|
-| `script` | 同步 | 一段 JS，内部可调 43 个 op，整段跑完才回执；上一段没结束再提交会被拒 |
+| `script` | 同步 | 一段 JS，内部可调 45 个 op，整段跑完才回执；上一段没结束再提交会被拒 |
 | `cancel` | 同步 | 取消当前动作，包括正在跑的脚本 |
 | `guidance` | 同步 | 按主题取一份操作指引，不带 topic 返回主题清单；正文来自 `guidance_docs/` 下的 markdown，不进系统提示 |
 | `memorize__write` | 同步 | 写一条长期记忆：`content` 必填，另有 `category`、`keywords`、`importance`、`level` |
@@ -257,6 +257,7 @@ Python 侧另有一条通道：用户发言让当前轮作废时，会话调 `ca
 | `craft` | 先查缺料再合成、熔炉、常见合成链 |
 | `fight` | 打还是跑、挨打后的处理、回血 |
 | `travel` | 四种赶路方式的区别、卡住怎么办 |
+| `ride` | 上下载具、座位数、骑乘时哪些动作要先下车 |
 | `night` | 过夜方式的选择 |
 | `inventory` | 换手、丢弃、捡取、箱子 |
 | `state` | `state` 字段能直接喂给哪个 op |
@@ -277,11 +278,11 @@ Python 侧另有一条通道：用户发言让当前轮作废时，会话调 `ca
 | 近处 | 12 到 16 格 | 附近实体、`danger` 段、`farm` 段 | `danger` 每次 `state`，`farm` 5 秒缓存 |
 | 广域 | 48 格 | `wide` 段：按步长 4 采样，给主要方块、水、岩浆、树、矿、农田 | 20 秒缓存 |
 
-代价参考（真服实测）：`findBlocks` 单类型全量扫描 16 格 7ms、32 格 40ms、48 格 114ms；`wide` 采样 48 格步长 4 只要 25ms；`state` 两段缓存都过期时峰值约 200ms、命中时 1ms。所以范围不是不能放大，而是别放大「每次 `state` 都要重扫」的那部分：先靠采样与缓存压住成本，再按需要给具体动作加大搜索半径（`find_block` 默认 32、`harvest` 24、`collect`/`goto_block` 48）。这层保持 JS 实现，不引入原生模块，依据见设计稿 §14「技术选型」。
+代价参考（真服实测）：`findBlocks` 单类型全量扫描 16 格 7ms、32 格 40ms、48 格 114ms；`wide` 采样 48 格步长 4 只要 25ms；`state` 两段缓存都过期时峰值约 200ms、命中时 1ms。所以范围不是不能放大，而是别放大「每次 `state` 都要重扫」的那部分：先靠采样与缓存压住成本，再按需要给具体动作加大搜索半径（`find_block` 默认 32、`harvest` 24、`collect`/`goto_block` 48）。这层保持 JS 实现，不引入原生模块。
 
 模型每轮看到的场面里带一行「周围地带：stone、sandstone、sand（有矿）」，附近没有树时 `wood` 心愿会改成「这一带看不到树，往远处走走找林子」。
 
-蓝图建造还没接：现成的 `mineflayer-builder` 停在 2022 年，`prismarine-schematic` 只是 .schem 读写库，都撑不起「给个图纸就盖」。要做的路是自建薄建造器（解析 .schem + 现成的逐块放置 + 面板选文件），见设计稿 §14。
+蓝图建造还没接：现成的 `mineflayer-builder` 停在 2022 年，`prismarine-schematic` 只是 .schem 读写库，都撑不起「给个图纸就盖」。要做的路是自建薄建造器（解析 .schem + 现成的逐块放置 + 面板选文件），见设计稿 §12 已知限制。
 
 ## 服务器指令
 

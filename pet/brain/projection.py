@@ -625,12 +625,15 @@ def _render_group(group: _Group, profile: Profile) -> list[dict]:
         content = (None if profile.replay_args_mode != "empty"
                    else (group.aside_text or None))
         message = {"role": "assistant", "content": content}
-        message["tool_calls"] = [
-            {"id": c.refs.get("tool_call_id", f"call_{c.seq}"),
-             "name": c.payload.get("name", ""),
-             "arguments": replay_args(c, profile.replay_args_mode)}
-            for c in group.calls
-        ]
+        message["tool_calls"] = []
+        for call in group.calls:
+            row = {"id": call.refs.get("tool_call_id", f"call_{call.seq}"),
+                   "name": call.payload.get("name", ""),
+                   "arguments": replay_args(call, profile.replay_args_mode)}
+            signature = call.payload.get("thought_signature")
+            if signature:
+                row["thought_signature"] = signature
+            message["tool_calls"].append(row)
         out = [message]
         # 结果必须按 calls 的顺序输出：Gemini 的 function_response 按顺序与
         # function_call 配对，同名并行调用只能靠此顺序区分

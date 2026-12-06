@@ -268,6 +268,8 @@ class PlaytogetherBridgeClient:
         self.playtogether = ""
         self.closed = False
         self.on_event = None
+        # 回执唤醒的执行者：收到 reply 后把唤醒交给它，未设置时直接唤醒
+        self.reply_waker = None
         self._handshake_error: BridgeError | None = None
         self._failure: BridgeError | None = None
 
@@ -353,7 +355,11 @@ class PlaytogetherBridgeClient:
         if slot is None:
             return
         slot["result"] = message
-        slot["event"].set()
+        waker = self.reply_waker
+        if waker is None:
+            slot["event"].set()
+        else:
+            waker(slot["event"].set)
 
     def _on_event(self, message: dict) -> None:
         name = message.get("event", "")

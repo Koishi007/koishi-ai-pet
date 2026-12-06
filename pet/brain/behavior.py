@@ -451,11 +451,14 @@ class Behavior(BrainMixin):
             if resp.tool_calls:
                 tool_calls_map = {}
                 for i, tc in enumerate(resp.tool_calls):
-                    tool_calls_map[i] = {
+                    row = {
                         "id": tc.id,
                         "name": tc.name,
                         "arguments": tc.arguments,
                     }
+                    if tc.thought_signature:
+                        row["thought_signature"] = tc.thought_signature
+                    tool_calls_map[i] = row
                 return self._handle_tool_calls(
                     messages, tool_calls_map, content,
                     tag=tag, mode=mode,

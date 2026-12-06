@@ -187,6 +187,7 @@ class PlaytogetherSession:
             self._tool_name = playtogether_id
         if client is not None:
             client.on_event = self.on_bridge_event
+            client.reply_waker = self._dispatch
         self.start()
 
     @property
@@ -672,6 +673,7 @@ class PlaytogetherSession:
             return
         if client is not None:
             client.on_event = None
+            client.reply_waker = None
 
         def stop():
             # 断开与收进程各自要等几秒，放后台避免卡住调用线程

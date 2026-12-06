@@ -195,6 +195,31 @@ function findNearestBlock(bot, name, maxDistance) {
   });
 }
 
+// 树干方块名；村庄建筑也用同名方块
+const TREE_BLOCK = /(_log|_wood)$/;
+
+/** 正上方连续树干，或斜上方 1 格内有树叶，按树处理。 */
+function treeLike(bot, block) {
+  if (!block || !TREE_BLOCK.test(block.name)) return false;
+  for (let dy = 1; dy <= 6; dy += 1) {
+    const above = bot.blockAt(block.position.offset(0, dy, 0));
+    if (!above) break;
+    if (/_leaves$/.test(above.name)) return true;
+    if (above.name !== block.name) break;
+  }
+  // 金合欢树干顶部可能先空一格，树叶在斜上方
+  for (let dy = 0; dy <= 5; dy += 1) {
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) {
+        if (!dx && !dy && !dz) continue;
+        const near = bot.blockAt(block.position.offset(dx, dy, dz));
+        if (near && /_leaves$/.test(near.name)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** 按名字找在线玩家的实体；玩家实体的 name 是 'player'，真名在 username。 */
 function findPlayerEntity(bot, name) {
   if (!bot || !bot.players) return null;
@@ -274,6 +299,6 @@ module.exports = {
   vecOf, pointOf, nameOf, argsOf, bindArgs, ENTITY_KEYS, ITEM_KEYS, requireBot,
   waitFor, waitForGoal, itemByName, findNearestBlock, findPlayerEntity, isEdible,
   unknownBlock, physicsStalled, haltPath, swingAt, LOW_OXYGEN, notFoundResult,
-  explainError,
+  explainError, TREE_BLOCK, treeLike,
   loneValue,
 };

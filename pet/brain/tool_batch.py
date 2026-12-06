@@ -182,6 +182,7 @@ def _record(session, calls: list, indices: list, results: dict) -> None:
         call_rows.append({
             "id": item.call["id"], "name": item.call["name"],
             "args": _parse_args(item.call.get("arguments")),
+            "thought_signature": item.call.get("thought_signature", ""),
             "side_effect": TOOL_REGISTRY.is_side_effect(item.call["name"]),
         })
         result_rows.append({

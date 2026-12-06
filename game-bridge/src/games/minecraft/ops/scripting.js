@@ -3,12 +3,28 @@
 /** 脚本入口：把一段 JS 放进沙箱跑，按调用签名归并内部 op 的调用结果。 */
 
 const { Op } = require('../../../runtime/op');
+const { dismountVehicle } = require('../primitives');
 const script = require('../script');
 
 // 保留最近这么多条不同签名的步骤，避免长脚本把回执撑大
 const MAX_STEPS = 20;
 // 第二个脚本落在同一份 bot 上会与在跑的那段交叉操作
 const BUSY_REASON = '有脚本还在跑，等它结束再提交';
+
+// 需要双脚着地的 op：上载具时执行这些之前先下来，其余动作在载具上照做
+const ON_FOOT_OPS = new Set([
+  'goto', 'goto_block', 'explore', 'follow', 'collect', 'pillar',
+  'fill', 'dig_area', 'place_many', 'container', 'smelt',
+  'take_liquid', 'give_to_player', 'pickup', 'breed', 'sleep', 'read_sign',
+]);
+
+/** 脚本开始前先起床；载具上的动作由 op 名单决定要不要下地。 */
+async function settleBody(bot) {
+  if (!bot.isSleeping) return '';
+  await bot.wake();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  return '先起床';
+}
 
 /** 一条步骤：同签名的调用合并成一条，只记次数与最后一次结果。 */
 class Step {
@@ -69,6 +85,8 @@ class ScriptOp extends Op {
     this.ctx.script = this;
     this.active = true;
     try {
+      const settled = await settleBody(this.ctx.bot);
+      if (settled) this.note(settled);
       return await script.run(this.ctx, this.args, this, (opName, payload) =>
         this._invoke(opName, payload));
     } catch (error) {
@@ -118,6 +136,10 @@ class ScriptOp extends Op {
     }
     const invalid = validateArgs(opName, payload || {});
     if (invalid) return invalid;
+    if (ON_FOOT_OPS.has(opName)) {
+      const vehicle = await dismountVehicle(this.ctx.bot);
+      if (vehicle) this.note(`从 ${vehicle} 上下来`);
+    }
     const op = this._createOp(opName, this.ctx, payload || {});
     if (!op) return { ok: false, code: 'unknown_op', reason: opName };
     this._active = op;

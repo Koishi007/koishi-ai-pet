@@ -99,6 +99,9 @@ function agentState(bot) {
     gameMode: (bot.game && bot.game.gameMode) || null,
     movement_state: state,
     ground_distance: ground,
+    vehicle: bot.vehicle
+      ? { name: bot.vehicle.name || '', position: posOf(bot.vehicle) }
+      : null,
   };
 }
 

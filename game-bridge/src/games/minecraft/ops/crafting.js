@@ -32,6 +32,18 @@ const FUEL_ORDER = ['coal', 'charcoal', 'coal_block', 'blaze_rod', 'dried_kelp_b
 // 木板、原木、木头都能当燃料
 const WOOD_FUEL = /(_planks|_log|_wood)$/;
 
+/** 缺料方案里已备齐的比例，用来把最接近的配方排在前面。 */
+function missingRatio(rows) {
+  let need = 0;
+  let have = 0;
+  for (const row of rows) {
+    const count = Math.max(0, Number(row.need) || 0);
+    need += count;
+    have += Math.min(Math.max(0, Number(row.have) || 0), count);
+  }
+  return need ? have / need : 0;
+}
+
 class CraftOp extends Op {
   async execute() {
   
@@ -51,6 +63,9 @@ class CraftOp extends Op {
     const usable = candidates.filter((item) => item.missing.length === 0);
     if (!usable.length) {
       const plans = candidates
+        .map((item) => ({ missing: item.missing, ratio: missingRatio(item.missing) }))
+        .sort((left, right) => right.ratio - left.ratio)
+        .slice(0, 2)
         .map((item) => item.missing
           .map((row) => `${row.name}×${row.need}（有 ${row.have}）`).join('、'))
         .filter(Boolean);

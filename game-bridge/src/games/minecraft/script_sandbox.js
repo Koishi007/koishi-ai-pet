@@ -37,10 +37,39 @@ function summarize(value) {
   }
 }
 
+// 坐标键：x/y/z 与 x1..z2
+const COORD_KEY = /^[xyz]\d?$/;
+
+/** 值能当坐标点用时返回点；{position:{x,y,z}} 与整个 op 结果都收。 */
+function pointValue(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const point = value.position && typeof value.position === 'object' ? value.position : value;
+  if (!Number.isFinite(Number(point.x)) || !Number.isFinite(Number(point.y))
+      || !Number.isFinite(Number(point.z))) return null;
+  return point;
+}
+
 /** 按 keys 顺序绑定位置参数，键名末尾的 `?` 是可选标记；多出来的值挂在 __extra 上报。 */
 function bindArgs(values, keys) {
   const list = keys || [];
   const out = {};
+  // 首参是点时绑到 position，其余值继续按剩余键绑定
+  const point = pointValue(values[0]);
+  if (point && list.includes('position')
+      && COORD_KEY.test(list[0].replace(/\?$/, ''))) {
+    out.position = point;
+    const rest = list.filter((key) => key !== 'position'
+      && !COORD_KEY.test(key.replace(/\?$/, '')));
+    for (let index = 1; index < values.length; index += 1) {
+      const key = rest[index - 1];
+      if (key === undefined) {
+        out.__extra = values.slice(index);
+        break;
+      }
+      out[key.replace(/\?$/, '')] = values[index];
+    }
+    return out;
+  }
   for (let index = 0; index < list.length; index += 1) {
     const value = values[index];
     if (value === undefined) break;
@@ -88,8 +117,9 @@ function callOp(name, args) {
 }
 
 /** 未登记的 op 名给一个空实现：这一步跳过并记一行日志，脚本继续往下跑。 */
-function skippedOp(name, log) {
+function skippedOp(name, log, skipped) {
   return async () => {
+    skipped.push(name);
     log(`没有 ${name} 这个 op，已跳过`);
     return undefined;
   };
@@ -105,7 +135,7 @@ function checkExtra(name, args, keys) {
 }
 
 /** `blocked` 是存在但脚本调不到的 op，它们保持 undefined；其余未登记的名字都跳过。 */
-function makeBot(ops, blocked, log) {
+function makeBot(ops, blocked, log, skipped) {
   const bot = {};
   for (const op of ops) {
     bot[op.name] = async (...values) => {
@@ -127,7 +157,7 @@ function makeBot(ops, blocked, log) {
     get(target, name) {
       if (typeof name !== 'string' || name in target) return target[name];
       if (reserved.has(name)) return undefined;
-      return skippedOp(name, log);
+      return skippedOp(name, log, skipped);
     },
   });
 }
@@ -175,8 +205,9 @@ async function main() {
     if (logs.length > MAX_LOGS) logs.shift();
   };
 
+  const skipped = [];
   const sandbox = {
-    bot: makeBot(init.ops || [], init.blocked || [], writeLog),
+    bot: makeBot(init.ops || [], init.blocked || [], writeLog, skipped),
     log: writeLog,
     sleep,
   };
@@ -192,6 +223,7 @@ async function main() {
       hasValue: value !== undefined,
       value: safeValue(value),
       logs,
+      skipped,
     });
   } catch (error) {
     const shown = error instanceof ScriptError ? error : null;
@@ -202,6 +234,7 @@ async function main() {
       stack: String((error && error.stack) || ''),
       kind: shown ? shown.kind : '',
       logs: shown && shown.logs && shown.logs.length ? shown.logs : logs,
+      skipped,
     });
   }
 }

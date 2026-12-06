@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -79,6 +80,45 @@ class TestProtocolContract:
     def test_missing_token_rejected(self):
         out = self.run_protocol("return p.validateHello({id:'1', version: 1});")
         assert out["code"] == "bad_message"
+
+
+class TestReplyWaking:
+    """回执唤醒排在先到的事件之后：事件入队、回执唤醒、按队列顺序执行。"""
+
+    def client_with_pending_reply(self, waker):
+        client = PlaytogetherBridgeClient(0, "t")
+        slot = {"event": threading.Event(), "result": None}
+        client._pending["call-1"] = slot
+        client.reply_waker = waker
+        client._on_message(json.dumps({"type": "reply", "id": "call-1", "ok": True}))
+        return client, slot
+
+    def test_reply_wake_is_handed_to_waker(self):
+        queue = []
+        client, slot = self.client_with_pending_reply(queue.append)
+        assert slot["event"].is_set() is False
+        assert len(queue) == 1
+        queue[0]()
+        assert slot["event"].is_set() is True
+
+    def test_reply_wakes_directly_without_waker(self):
+        client, slot = self.client_with_pending_reply(None)
+        assert slot["event"].is_set() is True
+
+    def test_earlier_event_runs_before_reply_wake(self):
+        queue = []
+        handled = []
+        client = PlaytogetherBridgeClient(0, "t")
+        client.on_event = lambda name, _payload: queue.append(lambda: handled.append(name))
+        client.reply_waker = queue.append
+        slot = {"event": threading.Event(), "result": None}
+        client._pending["call-1"] = slot
+        client._on_message(json.dumps({"type": "event", "event": "minecraft_chat"}))
+        client._on_message(json.dumps({"type": "reply", "id": "call-1", "ok": True}))
+        for step in queue:
+            step()
+        assert handled == ["minecraft_chat"]
+        assert slot["event"].is_set() is True
 
 
 class TestThrottle:
