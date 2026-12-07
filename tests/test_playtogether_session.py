@@ -458,10 +458,25 @@ class TestSteering:
 class TestPersistence:
     def test_pushed_entries_are_recorded_by_type(self):
         recorded = []
-        h = harness(record_entry=lambda type_id, text: recorded.append((type_id, text)))
+        chats = []
+        h = harness(record_entry=lambda type_id, text: recorded.append((type_id, text)),
+                    record_chat=chats.append)
         h.session.push("normal_chat", "过来帮我")
         h.session.push("end", "")
         assert recorded == [("user_msg", "过来帮我")]
+        assert chats == ["过来帮我"]
+
+    def test_owner_speech_reaches_chat_history(self):
+        """游戏内公屏与私聊也算玩家话语，聊天历史窗口要看到，不能只有事件日志。"""
+        import pet.playtogether.minecraft as minecraft
+
+        minecraft._register_types()
+        chats = []
+        h = harness(record_chat=chats.append)
+        h.session.push("minecraft_chat", "有人在吗")
+        h.session.push("minecraft_whisper", "过来一下")
+        h.session.push("hurt", "被僵尸打了一下")
+        assert chats == ["有人在吗", "过来一下"]
 
     def test_completion_type_goes_through_completion_writer(self):
         """声明为完成回执的类型走配对写入，不当普通事件落库。"""

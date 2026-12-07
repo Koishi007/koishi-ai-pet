@@ -186,3 +186,10 @@ class TestClearAndSnapshot:
         forwarded = inbox.push("done_probe", "失败了", urgent=True)
         assert forwarded.urgent is True
         assert lookup("normal_chat").always_urgent is True
+
+    def test_images_ride_along_with_the_entry(self):
+        inbox = fresh()
+        image = {"mime": "image/jpeg", "base64": "AAAA"}
+        entry = inbox.push("image", "看看这个", ts=0.0, images=(image,))
+        assert entry.images == (image,)
+        assert inbox.push("tick", "提醒", ts=0.0).images == ()

@@ -35,7 +35,8 @@ def bubble(qt_app, monkeypatch):
 
 def test_double_click_emits_once(bubble):
     seen = []
-    bubble.action_chosen.connect(lambda action_id, refs: seen.append(action_id))
+    bubble.action_chosen.connect(
+        lambda action_id, refs, message: seen.append(action_id))
     bubble._refs = (FileRef(path="C:/tmp/a.txt", name="a.txt", suffix=".txt",
                             size=1, kind="text"),)
 

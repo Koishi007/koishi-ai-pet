@@ -1,6 +1,7 @@
 """KoishiAI 桌面宠物 — 主入口"""
 
 import atexit
+import base64
 import ctypes
 import logging
 import os
@@ -39,6 +40,8 @@ from pet.config import config
 from pet.playtogether.wiring import install as install_playtogether
 from pet.playtogether.qt_host import PlaytogetherSessionHost
 from pet.playtogether.session import PlaytogetherSession
+from pet.playtogether import get_playtogether_session
+from pet.playtogether.desktop_yield import session_active
 from pet.auto_start import set_auto_start
 from pet.crash_reporter import get_guard
 from pet.relaunch import spawn_relaunch
@@ -55,26 +58,30 @@ _FILE_META_MAX_NAMES = 5
 class _FileActionDispatcher(QObject):
     """把后台读到的正文送回 GUI 线程再触发管线（trigger 会读窗口坐标，属 GUI 线程）。"""
 
-    ready = Signal(str, object, object, str)
+    ready = Signal(str, object, object, str, str)
 
     def __init__(self, agent):
         super().__init__()
         self._agent = agent
         self.ready.connect(self._dispatch)
 
-    @Slot(str, object, object, str)
-    def _dispatch(self, action_id: str, refs, image, body: str) -> None:
+    @Slot(str, object, object, str, str)
+    def _dispatch(self, action_id: str, refs, image, body: str, message: str = "") -> None:
         meta = _file_meta_text(refs)
+        line = f"\n\n用户说：{message}" if message else ""
+        if session_active():
+            _push_session_image(refs, image, message, meta)
+            return
         if action_id == "taste":
             names = "、".join(_file_meta_lines(refs))
             # 文件动作不做冷却：同一个文件重复拖入各触发一次
-            self._agent.trigger("interact", hint=interact_take_a_bite_prompt(names),
+            self._agent.trigger("interact", hint=interact_take_a_bite_prompt(names) + line,
                                 attachment_text=body, attachment_image=image,
                                 record_context=True, context_hint=meta,
                                 delay_ms=150, cooldown_ms=0, is_play_loading=False,
                                 thinking=False, enable_tools=False)
         else:
-            self._agent.trigger("analyze", message=meta,
+            self._agent.trigger("analyze", message=meta + line,
                                 attachment_text=body, attachment_image=image)
 
 
@@ -91,6 +98,43 @@ def _file_meta_lines(refs) -> list[str]:
 def _file_meta_text(refs) -> str:
     """元信息：进 message 与 context_hint 落库的那一份，不含正文。"""
     return "用户把文件交给了你：\n" + "\n".join(f"- {line}" for line in _file_meta_lines(refs))
+
+
+# 会话里发的画面压到这个长边与质量：再大对判断没帮助，只多花 token
+_IMAGE_EDGE = 1280
+_IMAGE_QUALITY = 80
+
+
+def _encode_image(image) -> dict | None:
+    """把交付的图片压成 JPEG 并转 base64；没有图或编码失败返回 None。"""
+    if image is None:
+        return None
+    try:
+        from io import BytesIO
+        copy = image.copy()
+        copy.thumbnail((_IMAGE_EDGE, _IMAGE_EDGE))
+        buffer = BytesIO()
+        copy.convert("RGB").save(buffer, format="JPEG", quality=_IMAGE_QUALITY)
+        return {"mime": "image/jpeg",
+                "base64": base64.b64encode(buffer.getvalue()).decode("ascii")}
+    except Exception as e:
+        logger.warning("[FileDrop] 图片编码失败: %s", e)
+        return None
+
+
+def _push_session_image(refs, image, message: str, meta: str) -> None:
+    """一起玩期间把画面推进会话：有图走 `image` 条目，没图按普通发言送文字。"""
+    text = (message or "").strip()
+    payload = _encode_image(image)
+    session = get_playtogether_session()
+    if payload:
+        session.push("image", text or meta, images=(payload,))
+    elif text:
+        session.push("normal_chat", text)
+    else:
+        logger.info("[FileDrop] 会话里收到没有可用图片的文件，忽略")
+        return
+    session.pump()
 
 
 def _read_file_payload(refs, limit: int) -> tuple[str, object]:
@@ -111,7 +155,8 @@ def _read_file_payload(refs, limit: int) -> tuple[str, object]:
     return "\n\n".join(chunks), image
 
 
-def _start_file_action(dispatcher: "_FileActionDispatcher", action_id: str, refs) -> None:
+def _start_file_action(dispatcher: "_FileActionDispatcher", action_id: str, refs,
+                       message: str = "") -> None:
     """文件气泡选定动作：核心动作后台读内容，工具动作交给注册表的 handler。"""
     if action_id.startswith("tool:"):
         _run_tool_file_action(action_id, refs)
@@ -120,7 +165,7 @@ def _start_file_action(dispatcher: "_FileActionDispatcher", action_id: str, refs
 
     def worker() -> None:
         body, image = _read_file_payload(refs, limit)
-        dispatcher.ready.emit(action_id, list(refs), image, body)
+        dispatcher.ready.emit(action_id, list(refs), image, body, message)
 
     threading.Thread(target=worker, daemon=True, name="file-read").start()
 
@@ -303,7 +348,7 @@ def main():
     window.set_file_bubble(file_bubble)
     file_action = _FileActionDispatcher(agent)
     file_bubble.action_chosen.connect(
-        lambda action_id, refs: _start_file_action(file_action, action_id, refs)
+        lambda action_id, refs, message: _start_file_action(file_action, action_id, refs, message)
     )
 
     # 觅食窗口：装配层注入窗口工厂，food 层不依赖 UI

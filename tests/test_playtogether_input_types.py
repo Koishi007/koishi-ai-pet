@@ -43,14 +43,22 @@ class TestDeliveryDeclarations:
 
 
 class TestSystemTypes:
-    def test_system_package_registers_four_generic_types(self):
+    def test_system_package_registers_generic_types(self):
         system_types = {name: item for name, item in input_types().items()
                         if item.owner == "playtogether"}
-        assert set(system_types) == {"normal_chat", "end", "tick", "self_start"}
+        assert set(system_types) == {"normal_chat", "image", "end", "tick", "self_start"}
+
+    def test_image_rides_in_as_owner_speech(self):
+        """用户递来的画面与玩家话语同档：恒急、算玩家说的话，逐轮可见但图只在内存里。"""
+        spec = lookup("image")
+        assert spec.delivery is Delivery.STEER
+        assert spec.always_urgent is True
+        assert spec.from_owner is True
+        assert spec.ephemeral is False
 
     def test_self_start_is_lower_priority_than_events(self):
         assert lookup("self_start").priority == PRIORITY_SELF
-        for name in ("normal_chat", "end", "tick"):
+        for name in ("normal_chat", "image", "end", "tick"):
             assert lookup(name).priority == PRIORITY_EVENT
 
     def test_every_type_maps_within_event_whitelist(self):

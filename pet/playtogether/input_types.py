@@ -99,11 +99,14 @@ def _end_session(session) -> None:
     session.end(reason="user")
 
 
-# 系统包内置四个通用类型，首次查表时构造；文案在 playtogether_prompts 的 SYSTEM_HINTS
+# 系统包内置五个通用类型，首次查表时构造；文案在 playtogether_prompts 的 SYSTEM_HINTS
 # 每行：类型、投递档、恒急、玩家话语、不落库、打断、handler、优先级、完成回执、日志标题
 _SYSTEM_ROWS: tuple[tuple, ...] = (
     ("normal_chat", Delivery.STEER, True, True, False, False, None, PRIORITY_EVENT, False,
      "玩家发言"),
+    # 用户递来一张画面：文字照常落库，图只在内存里跟着这一轮走
+    ("image", Delivery.STEER, True, True, False, False, None, PRIORITY_EVENT, False,
+     "玩家发来画面"),
     ("end", Delivery.CONTROL, False, False, True, False, _end_session, PRIORITY_EVENT, False,
      "结束会话"),
     # 提醒只在当轮捎带，进历史会变成过期噪声

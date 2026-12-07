@@ -11,7 +11,7 @@ const { requireBot, LOW_OXYGEN, loneValue, explainError } = require('./util');
 const { compile } = require('./wait');
 const {
   StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp,
-  FindBlocksOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp,
+  FindBlocksOp, InspectOp, ScanAreaOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp,
   GotoOp, GotoBlockOp, ExploreOp, FollowOp, StopFollowOp, MountOp, DismountOp,
   DigOp, PlaceOp, CollectOp, FillOp, DigAreaOp, PlaceManyOp, PillarOp, PickupOp, EquipOp,
   TossOp, ContainerOp, UseOp,
@@ -24,9 +24,9 @@ const {
 const OPS = {
   state: {
     op: StateOp, timeout: 5, args: {}, needsBot: false,
-    brief: '看坐标、血量、饥饿、身上的护甲、背包、附近实体',
+    brief: '看坐标、血量、饥饿、护甲、背包（逐堆 inventory 与按名字计数 counts）、附近实体',
     returns: '{position:{x,y,z}, health, food, saturation, experience, '
-      + 'time:{timeOfDay,isDay}, inventory:[{name,count,slot}], empty_slots, '
+      + 'time:{timeOfDay,isDay}, inventory:[{name,count,slot}], counts, empty_slots, '
       + 'held_item:{name,count}|null, '
       + 'armor:{head,torso,legs,feet}, vehicle:{name,position}|null, '
       + 'entities:[{name,kind,distance,position}], '
@@ -105,6 +105,26 @@ const OPS = {
     brief: '找最近的若干处目标方块，按距离升序',
     returns: "{found, item, position, count, positions:[{name,position,distance}], skipped}",
   },
+  inspect: {
+    op: InspectOp, timeout: 5,
+    // position 可给一个点，也可给点的数组；数组一次最多查 32 格
+    args: { x: 'number?', y: 'number?', z: 'number?', position: 'array?' },
+    brief: '查一格或几格是什么方块、六面是什么、能不能放，放不上卡在哪',
+    returns: "{count, truncated, cells:[{position, name, air, replaceable, hardness, "
+      + "diggable, faces:{up,down,north,south,east,west}, support:[方向], placeable, "
+      + "blockers:[{code, direction, block}], hint}]}",
+  },
+  scan_area: {
+    op: ScanAreaOp, timeout: 15,
+    // 对角坐标与 center + radius 二选一；闭区间，与 fill、dig_area 同口径
+    args: { x1: 'number?', y1: 'number?', z1: 'number?', x2: 'number?', y2: 'number?',
+            z2: 'number?', center: 'array?', radius: 'array?',
+            mode: 'string?', block: 'string?', block_names: 'array?', position: 'array?' },
+    brief: '扫一片长方体：mode 取 summary 只统计、sparse 列坐标、expect 用 block 核对缺口',
+    returns: '{origin:{x,y,z}, size:{x,y,z}, volume, air, unloaded, complete, truncated, '
+      + 'truncated_at:{x,y,z}, block_types, palette, blocks:[[dx,dy,dz,palette下标]], '
+      + 'present, missing:[{x,y,z}], extra:[{position:{x,y,z}, name}]}',
+  },
   voxel_snapshot: {
     op: VoxelSnapshotOp, timeout: 10,
     args: { radius: 'number?', height: 'number?' },
@@ -112,6 +132,7 @@ const OPS = {
     scriptable: false,
     brief: '体素视图，只有 view 工具用',
     returns: '{origin:{x,y,z}, size:{x,y,z}, palette:[名字], voxels:base64, '
+      + 'shapeOf:[形状集下标], shapeSets:[[[x1,y1,z1,x2,y2,z2]]], '
       + 'camera:{position:{x,y,z}, view:{x,y,z}}}',
   },
   players: {

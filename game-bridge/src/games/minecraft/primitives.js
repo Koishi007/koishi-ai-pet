@@ -5,10 +5,42 @@
 const Vec3 = require('vec3');
 const { itemByName, haltPath } = require('./util');
 
-// 放方块时朝六个方向的邻块试，参照块必须贴着目标位置
-const _NEIGHBOURS = [
-  [0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1],
+// 六个方向：MC 里 north 是 -z、east 是 +x，方向名与方块坐标的对应不能弄反
+const _DIRECTIONS = [
+  ['up', 0, 1, 0], ['down', 0, -1, 0], ['north', 0, 0, -1],
+  ['south', 0, 0, 1], ['east', 1, 0, 0], ['west', -1, 0, 0],
 ];
+
+// 放方块时朝六个方向的邻块试，参照块必须贴着目标位置
+const _NEIGHBOURS = _DIRECTIONS.map(([, dx, dy, dz]) => [dx, dy, dz]);
+
+// 右键会开界面或开合的方块：拿它们当参照面，服务器会把右键当成交互，方块落不下来
+const INTERACTIVE_BLOCK = new Set([
+  'crafting_table', 'furnace', 'blast_furnace', 'smoker', 'anvil', 'chipped_anvil',
+  'damaged_anvil', 'enchanting_table', 'brewing_stand', 'chest', 'trapped_chest',
+  'ender_chest', 'barrel', 'hopper', 'dispenser', 'dropper', 'beacon', 'lectern',
+  'composter', 'jukebox', 'stonecutter', 'grindstone', 'loom', 'cartography_table',
+  'smithing_table', 'fletching_table', 'bell', 'campfire', 'soul_campfire',
+  'respawn_anchor', 'note_block',
+]);
+const INTERACTIVE_SUFFIX = /(_door|_trapdoor|_button|_bed|_sign|_fence_gate|_shulker_box|_repeater|_comparator)$|^lever$/;
+
+/** 右键它会触发交互而不是放方块。 */
+function isInteractive(name) {
+  const id = String(name || '');
+  return INTERACTIVE_BLOCK.has(id) || INTERACTIVE_SUFFIX.test(id);
+}
+
+// 放上去会顶掉、不算占位的方块：只有空气与两种液体
+const REPLACEABLE_BLOCK = /^(air|cave_air|void_air|water|lava)$/;
+
+/** 这一格是不是空位；没有碰撞体积不等于空位，庄稼、火把、红石线都算占位。 */
+function isEmptySpot(block) {
+  return !block || REPLACEABLE_BLOCK.test(String(block.name || ''));
+}
+
+// 手能够到的距离：与挖方块同一套眼高基准
+const PLACE_REACH = 4.5;
 
 // 合成台放在脚边同层的四格里
 const _NEIGHBOURS_H = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -95,7 +127,7 @@ function relativeTo(bot, point) {
 async function placeAt(bot, item, dest) {
   const spot = bot.blockAt(dest);
   if (!spot) throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 不在已加载的区块里`);
-  if (spot.boundingBox !== 'empty') {
+  if (!isEmptySpot(spot)) {
     throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 已经有 ${spot.name}，换一格空位或先挖掉`);
   }
   if (blocksSelf(bot, dest)) {
@@ -108,23 +140,113 @@ async function placeAt(bot, item, dest) {
     throw new Error(`拿不上 ${item.name}：手上现在是 ${held ? held.name : '空手'}，`
       + '先 equip 到主手或腾出快捷栏');
   }
-  let lastError = null;
-  let anchors = 0;
+  const anchors = [];
   for (const [dx, dy, dz] of _NEIGHBOURS) {
     const neighbour = bot.blockAt(dest.offset(dx, dy, dz));
     if (!neighbour || neighbour.boundingBox === 'empty') continue;
-    anchors += 1;
+    anchors.push({
+      neighbour,
+      face: new Vec3(-dx, -dy, -dz),
+      interactive: isInteractive(neighbour.name),
+    });
+  }
+  if (!anchors.length) {
+    throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 四周没有可放置的参照块，先填旁边`);
+  }
+  // 先去试普通方块的面：对着工作台、门点右键，服务器当成交互，方块不会出现在目标格
+  anchors.sort((left, right) => Number(left.interactive) - Number(right.interactive));
+  let lastError = null;
+  for (const anchor of anchors) {
     try {
-      await bot.placeBlock(neighbour, new Vec3(-dx, -dy, -dz));
+      await bot.placeBlock(anchor.neighbour, anchor.face);
       return;
     } catch (error) {
       lastError = error;
     }
   }
-  if (!anchors) {
-    throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 四周没有可放置的参照块，先填旁边`);
+  const hint = placeReport(bot, dest).hint;
+  const reason = lastError && lastError.message ? lastError.message : '没放上';
+  throw new Error(hint ? `${reason}；${hint}` : reason);
+}
+
+/** 眼高到目标格中心的距离；读不到位置时返回 null。 */
+function reachOf(bot, dest) {
+  const here = bot.entity && bot.entity.position;
+  if (!here) return null;
+  const eye = here.offset(0, bot.entity.eyeHeight || 1.65, 0);
+  return eye.distanceTo(dest.offset(0.5, 0.5, 0.5));
+}
+
+/**
+ * 一格的结构读数：目标格名字、六面方块、能当参照面的方向、挡住放置的原因与一句结论。
+ * 只读，不改世界；inspect op 与 place 失败回执共用。
+ */
+function placeReport(bot, dest) {
+  const target = bot.blockAt(dest);
+  const name = target && target.name ? target.name : '';
+  const faces = {};
+  const support = [];
+  const interactive = [];
+  for (const [direction, dx, dy, dz] of _DIRECTIONS) {
+    const block = bot.blockAt(dest.offset(dx, dy, dz));
+    const id = block && block.name ? block.name : '';
+    faces[direction] = id;
+    if (!block || !block.boundingBox || block.boundingBox === 'empty') continue;
+    support.push(direction);
+    if (isInteractive(id)) interactive.push({ direction, block: id });
   }
-  throw lastError;
+  const empty = Boolean(target) && isEmptySpot(target);
+  const replaceable = empty;
+  const usable = support.filter((direction) => !interactive.some(
+    (one) => one.direction === direction));
+  const blockers = [];
+  if (!target) blockers.push({ code: 'unloaded' });
+  if (blocksSelf(bot, dest)) blockers.push({ code: 'self_position' });
+  if (target && !replaceable) blockers.push({ code: 'occupied', block: name });
+  if (!support.length) blockers.push({ code: 'no_support' });
+  // 只有交互方块能靠时，放置会被服务器当成点方块，按放不上算
+  if (support.length && !usable.length) {
+    for (const one of interactive) blockers.push({ code: 'interactive_support', ...one });
+  }
+  // 够不着只说明要先走近，不改变这格能不能放
+  const reach = reachOf(bot, dest);
+  if (reach !== null && reach > PLACE_REACH) {
+    blockers.push({ code: 'out_of_reach', distance: Math.round(reach * 10) / 10 });
+  }
+  const structural = blockers.filter((one) => one.code !== 'out_of_reach');
+  const dirs = usable.slice(0, 2).map((one) => `${one} ${faces[one]}`).join('、');
+  const tooFar = blockers.find((one) => one.code === 'out_of_reach');
+  const farNote = tooFar ? `差 ${tooFar.distance} 格，先 goto` : '';
+  const below = `${dest.x},${dest.y - 1},${dest.z}`;
+  const hint = [];
+  if (!target) hint.push('未加载，走近再看');
+  if (blockers.some((one) => one.code === 'self_position')) hint.push('自己站的格，先走开');
+  const occupied = blockers.find((one) => one.code === 'occupied');
+  if (occupied) hint.push(`已是 ${occupied.block}，先 dig`);
+  if (!support.length) hint.push(`六面悬空；先 place ${below} 再 inspect`);
+  const blocked = blockers.filter((one) => one.code === 'interactive_support');
+  if (blocked.length) {
+    const pairs = blocked.map((one) => `${one.direction} ${one.block}`).join('、');
+    hint.push(`只有 ${pairs} 可靠，右键算交互；先 place ${below} 再 inspect`);
+  }
+  if (!structural.length && dirs) {
+    hint.push(farNote ? `可朝 ${dirs} 放，${farNote}` : `可朝 ${dirs} 放`);
+  } else if (farNote) {
+    hint.push(farNote);
+  }
+  return {
+    position: { x: dest.x, y: dest.y, z: dest.z },
+    name,
+    air: empty,
+    replaceable,
+    hardness: target && Number.isFinite(target.hardness) ? target.hardness : null,
+    diggable: Boolean(target) && !empty && Boolean(target.diggable),
+    faces,
+    support,
+    placeable: !structural.length,
+    blockers,
+    hint: hint.join('；'),
+  };
 }
 
 /** 把方块拿到主手：先 equip，没生效就按槽位重选一次快捷栏；都失败返回错误。 */
@@ -412,7 +534,7 @@ async function placeCraftingTable(bot) {
   for (const [dx, dz] of _NEIGHBOURS_H) {
     const dest = new Vec3(Math.floor(here.x) + dx, base, Math.floor(here.z) + dz);
     const spot = bot.blockAt(dest);
-    if (!spot || spot.boundingBox !== 'empty') {
+    if (!spot || !isEmptySpot(spot)) {
       lastError = new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 不是空格，`
         + `那里是 ${spot ? spot.name : '未加载的区块'}`);
       continue;
@@ -478,7 +600,9 @@ function goalsFor(bot, x, y, z, range) {
 }
 
 module.exports = {
-  waitReplies, placeAt, blocksSelf, hasSupport, cropAge, bestBlock, waitForClear,
+  waitReplies, placeAt, placeReport, isInteractive, blocksSelf, hasSupport, cropAge,
+  isEmptySpot,
+  bestBlock, waitForClear,
   waitForGround, waitForAirborne, pause, placeCraftingTable, goalsNear, goalsFor,
   standableAt, collectWithin, pickupDrops, pickupFailure, dismountVehicle, withDeadline,
   holdBlockForPlace, ensureInHand,

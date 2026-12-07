@@ -65,7 +65,7 @@ class PlaytogetherSession:
                  min_turn_gap_ms=None, now=None, speak=None, show_emotion=None,
                  finish=None, adapter=None, turn=None, record_turn=None,
                  record_entry=None, record_completion=None, run_in_background=None,
-                 busy=None):
+                 busy=None, record_chat=None):
         self._dispatch = dispatch or (lambda fn: fn())
         self._schedule = schedule or (lambda delay, fn: None)
         self._run_in_background = run_in_background
@@ -78,6 +78,7 @@ class PlaytogetherSession:
         self._record_turn = record_turn or (lambda output: None)
         self._record_entry = record_entry or (lambda type_id, text: None)
         self._record_completion = record_completion or (lambda call_id, text, ok=True: None)
+        self._record_chat = record_chat or (lambda text: None)
         self._on_busy = busy or (lambda busy: None)
         self.sync_ticker = lambda: None
         self._adapter = adapter
@@ -213,7 +214,7 @@ class PlaytogetherSession:
 
     def bind(self, speak=None, show_emotion=None, finish=None, turn=None,
              record_turn=None, record_entry=None, record_completion=None, adapter=None,
-             run_in_background=None, busy=None) -> None:
+             run_in_background=None, busy=None, record_chat=None) -> None:
         """注入外部依赖；未传的项保持原值。装配入口调用一次。"""
         if adapter is not None:
             self.use_adapter(adapter)
@@ -233,6 +234,8 @@ class PlaytogetherSession:
             self._record_entry = record_entry
         if record_completion is not None:
             self._record_completion = record_completion
+        if record_chat is not None:
+            self._record_chat = record_chat
         if run_in_background is not None:
             self._run_in_background = run_in_background
         if busy is not None:
@@ -290,9 +293,9 @@ class PlaytogetherSession:
             self._clear_call()
 
     def push(self, type: str, text: str, urgent: bool = False,
-             tool_call_id: str = "", ok: bool = True):
+             tool_call_id: str = "", ok: bool = True, images: tuple = ()):
         """入队一条输入并落库；事件到达即让位，丢弃攒着的自驱条目。"""
-        entry = self._inbox.push(type, text, urgent=urgent)
+        entry = self._inbox.push(type, text, urgent=urgent, images=images)
         self._persist(entry, tool_call_id, ok)
         spec = lookup(type)
         if spec.log_name:
@@ -311,7 +314,7 @@ class PlaytogetherSession:
         return entry
 
     def _persist(self, entry, tool_call_id: str = "", ok: bool = True) -> None:
-        """按类型声明把条目写进事件日志，并记下对应的事件序号。"""
+        """按类型声明把条目写进事件日志与对话历史，并记下对应的事件序号。"""
         spec = lookup(entry.type)
         if not spec.event_type:
             return
@@ -319,6 +322,8 @@ class PlaytogetherSession:
             event = self._record_completion(tool_call_id, entry.text, ok)
         else:
             event = self._record_entry(spec.event_type, entry.text)
+        if spec.from_owner:
+            self._record_chat(entry.text)
         seq = getattr(event, "seq", None)
         if isinstance(seq, int):
             self._event_seqs[entry.seq] = seq

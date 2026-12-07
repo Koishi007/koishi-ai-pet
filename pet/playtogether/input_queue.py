@@ -10,12 +10,13 @@ DEFAULT_CAP = 200
 
 @dataclass(frozen=True)
 class Entry:
-    """一条输入。`urgent` 已合并类型表的恒急声明与发送方声明。"""
+    """一条输入。`urgent` 已合并类型表的恒急声明与发送方声明；`images` 只在内存里带。"""
     seq: int
     type: str
     text: str
     ts: float
     urgent: bool
+    images: tuple = ()
 
     @property
     def wakes(self) -> bool:
@@ -41,7 +42,7 @@ class InputQueue:
         return len(self._items)
 
     def push(self, type: str, text: str, ts: float | None = None,
-             urgent: bool = False) -> Entry:
+             urgent: bool = False, images: tuple = ()) -> Entry:
         """入队。恒急类型不看 `urgent`；超上限先丢最老的 `AMBIENT` 并记账。"""
         spec = lookup(type)
         entry = Entry(
@@ -50,6 +51,7 @@ class InputQueue:
             text=text,
             ts=time.monotonic() if ts is None else ts,
             urgent=spec.effective_urgent(urgent),
+            images=tuple(images),
         )
         self._next_seq += 1
         self._items.append(entry)

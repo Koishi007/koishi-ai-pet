@@ -88,6 +88,28 @@ test('placeAt 有参照块但服务器拒绝时带出原话', async () => {
                        /Server refused to place/);
 });
 
+test('placeAt 先试普通方块的面，交互方块排最后', async () => {
+  const names = { '3,64,4': 'crafting_table', '4,65,4': 'oak_planks' };
+  const calls = [];
+  const bot = {
+    entity: { position: new Vec3(0.5, 64, 0.5) },
+    blockAt: (position) => {
+      const id = names[`${position.x},${position.y},${position.z}`];
+      return id
+        ? { name: id, boundingBox: 'block', position }
+        : { name: 'air', boundingBox: 'empty', position };
+    },
+    equip: async (item) => { bot.heldItem = item; },
+    placeBlock: async (ref) => {
+      calls.push(`${ref.position.x},${ref.position.y},${ref.position.z}`);
+      throw new Error('Server refused to place');
+    },
+  };
+  await assert.rejects(placeAt(bot, { name: 'dirt' }, new Vec3(4, 64, 4)));
+  assert.equal(calls[0], '4,65,4');
+  assert.equal(calls[calls.length - 1], '3,64,4');
+});
+
 function tableBot(items, blocks, recipes) {
   const placed = new Map();
   const keyOf = (position) => `${position.x},${position.y},${position.z}`;

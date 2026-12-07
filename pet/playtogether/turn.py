@@ -80,13 +80,23 @@ def _player_spoke(entries: list) -> bool:
 
 
 def _image_parts(images: list) -> list:
-    """工具返回的图片排成一条 user 消息；tool 角色只承载文本。"""
-    parts = [{"type": "text", "text": "附图：本轮工具读取到的画面。"}]
+    """工具回执的图片：来源逐条写在图前，拼成一条 user 消息。"""
+    parts = [{"type": "text", "text": "附图："}]
     for image, source in images:
         parts.append({"type": "text", "text": f"来源：{source}"})
         parts.append({"type": "image", "mime": image.get("mime", "image/png"),
                       "data": image.get("base64", "")})
     return parts
+
+
+def _entry_images(entries: list) -> list[tuple[dict, str]]:
+    """条目带进来的画面，配上它自己的文字当来源说明。"""
+    out = []
+    for entry in entries:
+        text = str(getattr(entry, "text", "") or "").strip()
+        for image in getattr(entry, "images", ()) or ():
+            out.append((image, text[:60] or "用户发来画面"))
+    return out
 
 
 class PlaytogetherTurn:
@@ -148,7 +158,7 @@ class PlaytogetherTurn:
             current = current + "\n\n" + game["steps"]
         return [
             *self._merge_system(self._history(skip)),
-            {"role": "user", "content": current},
+            {"role": "user", "content": self._user_content(current, _entry_images(entries))},
         ]
 
     def _game_prompt(self, entries: list) -> dict:
@@ -264,7 +274,8 @@ class PlaytogetherTurn:
         text = self._steer_text(entries) if entries else ""
         if not text:
             return messages
-        return [*messages, {"role": "user", "content": text}]
+        return [*messages, {"role": "user",
+                            "content": self._user_content(text, _entry_images(entries))}]
 
     def _steer_text(self, entries: list) -> str:
         """插话正文：沿用触发段的标签与提示。"""
@@ -295,6 +306,24 @@ class PlaytogetherTurn:
         except Exception as e:
             logger.warning(f"[PlaytogetherTurn] narrate failed: {e}")
 
+    def _picture_messages(self, images: list[tuple[dict, str]]) -> list[dict]:
+        """工具轮次的附图消息：图片不能挂在 tool 消息上，另起一条 user 消息带走。"""
+        if not images:
+            return []
+        if not self._vision():
+            return [{"role": "user", "content": "不支持图片输入，图片未发送"}]
+        return [{"role": "user", "content": _image_parts(images)}]
+
+    def _user_content(self, text: str, images: list[tuple[dict, str]]) -> str | list:
+        """user 段的正文与图片：图片归它自己那一块，和正文排在同一条消息里。"""
+        if not images:
+            return text
+        if not self._vision():
+            return text + "\n\n不支持图片输入，图片未发送"
+        return [{"type": "text", "text": text},
+                *({"type": "image", "mime": image.get("mime", "image/png"),
+                   "data": image.get("base64", "")} for image, _source in images)]
+
     def _with_tool_round(self, messages: list, content: str, calls: list, budget=None,
                          token: object | None = None) -> list:
         """执行一批工具，把调用与结果按协议追加成消息，超长结果按预算裁剪。"""
@@ -314,8 +343,8 @@ class PlaytogetherTurn:
             out.append({"role": "tool", "tool_call_id": call["id"], "content": text})
             for image in batch.result.meta.get("images") or []:
                 images.append((image, image.get("caption") or call["name"]))
-        if images and self._vision():
-            out.append({"role": "user", "content": _image_parts(images)})
+        if images:
+            out.extend(self._picture_messages(images))
         return out
 
     def _note_tool(self, call: dict, batch, token: object | None = None) -> None:

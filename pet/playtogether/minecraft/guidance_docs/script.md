@@ -96,6 +96,28 @@ if (pal) await bot.goto(pal.position);
 return `主手 ${now.held_item ? now.held_item.name : '空手'}，白天 ${now.time.isDay}`;
 ```
 
+## 示例：扫描核对后补齐缺口
+
+`scan_area` 的 `expect` 模式直接给出缺口坐标，`missing` 是 `{x,y,z}` 对象，能整表交给 `place_many`。补完再扫一次复核，不靠 `place` 报错推断成败：
+
+```js
+const box = { x1: 825, y1: 71, z1: -1384, x2: 831, y2: 73, z2: -1384 };
+const before = await bot.scan_area({ ...box, mode: 'expect', block: 'cobblestone' });
+if (before.unloaded) return `${before.unloaded} 格没加载，先走近再扫`;
+if (!before.missing.length) return `已经补满，另有 ${before.extra.length} 格不是圆石`;
+
+const put = await bot.place_many({ block: 'cobblestone', points: before.missing });
+const after = await bot.scan_area({ ...box, mode: 'expect', block: 'cobblestone' });
+const left = after.missing.map((p) => `${p.x},${p.y},${p.z}`).join(' ');
+return `补了 ${put.placed} 格，还缺 ${after.missing.length} 格${left ? `：${left}` : ''}`;
+```
+
+先看 `unloaded`：未加载的格读不到，既不算空也不算满，也不进 `missing`，走近再扫才有意义。
+
+`extra` 是放着别的方块的位置，可能是刻意留的门或造型，先看清 `name` 再决定补不补。
+
+缺口超过 64 处时 `truncated` 为真，`truncated_at` 说明列到哪一格为止。此时缩小范围分次扫，或从 `truncated_at` 之后接着扫。范围超过 32768 格会被直接拒绝，回执里的切法与第一段调用可照抄。
+
 ## 示例：多条件等待
 
 ```js

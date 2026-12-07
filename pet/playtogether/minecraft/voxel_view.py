@@ -23,6 +23,8 @@ _SKY = (150, 190, 235)
 _FOG = (168, 196, 222)
 _UNKNOWN_COLOR = (110, 110, 115)
 
+_FULL_BOX = ((0.0, 0.0, 0.0, 1.0, 1.0, 1.0),)
+
 # 方块平均色取自客户端纹理；表外方块由后缀规则与 crc32 兜底
 
 
@@ -89,6 +91,25 @@ def _decode(data: dict):
     return grid, origin, eye, view
 
 
+def _decode_shapes(data: dict):
+    """调色板下标到形状盒表的映射；快照不带形状时每个方块都按整格算。"""
+    palette = data.get("palette") or []
+    sets = data.get("shapeSets") or []
+    lookup = data.get("shapeOf") or []
+    boxes = [np.array(_FULL_BOX, dtype=np.float64)]
+    per_palette = []
+    for index in range(len(palette)):
+        shape_id = lookup[index] if index < len(lookup) else 0
+        shapes = sets[shape_id] if 0 <= shape_id < len(sets) else None
+        if shapes is None:
+            per_palette.append(0)
+            continue
+        boxes_for_shape = np.array(shapes, dtype=np.float64).reshape(-1, 6)
+        per_palette.append(len(boxes))
+        boxes.append(boxes_for_shape)
+    return boxes, np.array(per_palette, dtype=np.int32)
+
+
 def _camera_rays(view: np.ndarray, width: int, height: int) -> np.ndarray:
     """每个像素一条单位方向射线，返回 (height*width, 3)。"""
     fwd = view / np.linalg.norm(view)
@@ -107,9 +128,45 @@ def _camera_rays(view: np.ndarray, width: int, height: int) -> np.ndarray:
     return dirs.reshape(-1, 3)
 
 
+def _box_hit(p: np.ndarray, d: np.ndarray, boxes: np.ndarray):
+    """射线与一格的形状盒求交，返回最近进入距离、入射轴与是否命中。
+
+    `p`、`d` 是 (m, 3) 的射线起点与方向，`boxes` 是 (b, 6) 的形状盒。
+    返回 (m,) 的距离与轴、以及 (m,) 的命中掩码；不进任何盒子时掩码为假。
+    """
+    m = p.shape[0]
+    if boxes.shape[0] == 0 or m == 0:
+        return (np.full(m, np.inf), np.full(m, -1, dtype=np.int8),
+                np.zeros(m, dtype=bool))
+    safe = np.abs(d) > 1e-12
+    inv = np.where(safe, 1.0 / np.where(safe, d, 1.0), np.inf)
+    low = boxes[:, :3][None, :, :]
+    high = boxes[:, 3:][None, :, :]
+    near = (low - p[:, None, :]) * inv[:, None, :]
+    far = (high - p[:, None, :]) * inv[:, None, :]
+    enter = np.minimum(near, far)
+    leave = np.maximum(near, far)
+    t_in = enter.max(axis=2)
+    t_out = leave.min(axis=2)
+    # 起点在盒内时 t_in 为负，取 0 让贴脸的方块算命中
+    hit = (t_out >= t_in) & (t_out >= 0)
+    t_in = np.maximum(t_in, 0.0)
+    best_t = np.where(hit, t_in, np.inf).min(axis=1)
+    found = np.isfinite(best_t)
+    if not found.any():
+        return best_t, np.full(m, -1, dtype=np.int8), found
+    best = np.where(hit, t_in, np.inf).argmin(axis=1)
+    rows = np.arange(m)
+    axis = enter[rows, best, :].argmax(axis=1).astype(np.int8)
+    return best_t, axis, found
+
+
 def _cast(grid: np.ndarray, origin: np.ndarray, eye: np.ndarray,
-          dirs: np.ndarray, max_dist: float):
-    """跨射线向量化 DDA：存活射线紧凑成一批同步推进，返回命中 id、距离、入射面。"""
+          dirs: np.ndarray, max_dist: float, boxes=None, box_of=None):
+    """跨射线向量化 DDA：存活射线紧凑成一批同步推进，返回命中 id、距离、入射面。
+
+    `boxes` 是形状集列表，`box_of` 把调色板下标映射到形状集；不给形状时每格按整格算。
+    """
     sy, sz, sx = grid.shape
     p = eye - origin
     vox0 = np.floor(p).astype(np.int32)
@@ -135,6 +192,7 @@ def _cast(grid: np.ndarray, origin: np.ndarray, eye: np.ndarray,
     hit_sign = np.zeros(n, dtype=np.int8)
     dist = np.zeros(n, dtype=np.float32)
     rows = np.arange(n)
+    shaped = boxes is not None and box_of is not None
 
     # 单位方向每格最多跨 |dx|+|dy|+|dz| ≤ √3 个面
     max_steps = int(max_dist * 1.75) + 3
@@ -151,7 +209,52 @@ def _cast(grid: np.ndarray, origin: np.ndarray, eye: np.ndarray,
                 break
         ids = grid[vy, vz, vx]
         solid = ids != AIR
-        if solid.any():
+        if shaped and solid.any():
+            # 未加载区域没有形状，按不透明整格处理，先摘出去
+            unknown = ids == UNKNOWN
+            if unknown.any():
+                hr = rows[unknown]
+                hit_id[hr] = UNKNOWN
+                hit_dist[hr] = dist[hr]
+                keep = ~unknown
+                rows, vx, vy, vz, ids = (rows[keep], vx[keep], vy[keep], vz[keep],
+                                         ids[keep])
+                solid = solid[keep]
+                if rows.size == 0:
+                    break
+            if solid.any():
+                # 空形状的方块（空气型）直接穿过去；有空形状的方块要看格内命中距离
+                cand_rows = rows[solid]
+                cand_ids = ids[solid]
+                cell = np.stack([vx[solid], vy[solid], vz[solid]], axis=1).astype(np.float64)
+                local = p - cell
+                near = np.full(cand_rows.size, np.inf)
+                near_axis = np.full(cand_rows.size, -1, dtype=np.int8)
+                for palette_id in np.unique(cand_ids):
+                    pick = cand_ids == palette_id
+                    shape_boxes = boxes[box_of[palette_id]]
+                    if shape_boxes.shape[0] == 0:
+                        continue
+                    t_hit, axis_hit, ok = _box_hit(local[pick], dirs[cand_rows[pick]],
+                                                   shape_boxes)
+                    if not ok.any():
+                        continue
+                    idx = np.flatnonzero(pick)[ok]
+                    closer = t_hit[ok] < near[idx]
+                    idx = idx[closer]
+                    near[idx] = t_hit[ok][closer]
+                    near_axis[idx] = axis_hit[ok][closer]
+                entered = np.isfinite(near)
+                if entered.any():
+                    hr_rows = cand_rows[entered]
+                    hit_id[hr_rows] = cand_ids[entered]
+                    hit_dist[hr_rows] = dist[hr_rows] + near[entered]
+                    hit_axis[hr_rows] = near_axis[entered]
+                    keep = ~np.isin(rows, hr_rows)
+                    rows, vx, vy, vz = rows[keep], vx[keep], vy[keep], vz[keep]
+                    if rows.size == 0:
+                        break
+        elif solid.any():
             hr = rows[solid]
             hit_id[hr] = ids[solid]
             hit_dist[hr] = dist[hr]
@@ -199,11 +302,13 @@ def _shade(hit_id, hit_dist, hit_axis, hit_sign, lut, max_dist, shape):
 
 
 def render_view(data: dict, width: int = WIDTH, height: int = HEIGHT) -> Image.Image:
-    """快照渲染成第一人称 RGB 图。"""
+    """快照渲染成第一人称 RGB 图；快照带形状时按实际形状求交，否则整格。"""
     grid, origin, eye, view = _decode(data)
     lut = np.array([_color_of(name) for name in data["palette"]], dtype=np.float64)
     dirs = _camera_rays(view, width, height)
-    hit_id, hit_dist, hit_axis, hit_sign = _cast(grid, origin, eye, dirs, MAX_DIST)
+    boxes, box_of = _decode_shapes(data)
+    hit_id, hit_dist, hit_axis, hit_sign = _cast(
+        grid, origin, eye, dirs, MAX_DIST, boxes, box_of)
     pixels = _shade(hit_id, hit_dist, hit_axis, hit_sign, lut, MAX_DIST, (height, width))
     return Image.fromarray(pixels, "RGB")
 

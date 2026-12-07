@@ -34,6 +34,59 @@ def turn(replies, **kwargs) -> tuple[PlaytogetherTurn, ScriptedGateway]:
     return PlaytogetherTurn(complete=gateway, **kwargs), gateway
 
 
+class TestEntryImages:
+    """用户递来的画面：有视觉就附图，没视觉只留一句说明。"""
+
+    IMAGE = {"mime": "image/jpeg", "base64": "AAAA"}
+
+    @staticmethod
+    def entry():
+        return SimpleNamespace(type="image", text="看看这个", ts=0.0, images=(TestEntryImages.IMAGE,))
+
+    def test_picture_sits_in_its_own_block(self):
+        """画面和「用户在说」同级：自己一块，图和正文排在同一条 user 消息里。"""
+        game, gateway = turn([Completion(content="Summary: 看到了\n")], vision=lambda: True)
+        game([self.entry()], None)
+
+        message = gateway.calls[0][0][-1]
+        assert message["role"] == "user"
+        assert isinstance(message["content"], list)
+        text = message["content"][0]["text"]
+        assert "### 用户发来画面" in text
+        assert "看看这个" in text
+        assert any(part.get("type") == "image" for part in message["content"])
+
+    def test_missing_vision_degrades_to_text(self):
+        game, gateway = turn([Completion(content="Summary: 看到了\n")], vision=lambda: False)
+        game([self.entry()], None)
+
+        messages = gateway.calls[0][0]
+        assert not any(isinstance(message.get("content"), list) for message in messages)
+        assert "不支持图片输入" in messages[-1]["content"]
+
+    def test_steered_picture_also_carries_image(self):
+        steered = []
+
+        def steer(_token=None):
+            if steered:
+                return []
+            steered.append(1)
+            return [self.entry()]
+
+        replies = [
+            Completion(tool_calls=(ToolCall(id="c1", name="missing__op", arguments="{}"),)),
+            Completion(content="Summary: 看到了\n"),
+        ]
+        game, gateway = turn(replies, steer=steer, vision=lambda: True)
+        game([], None)
+
+        steered_messages = [message for message in gateway.calls[1][0]
+                            if isinstance(message.get("content"), list)]
+        assert steered_messages, "插话消息应带图片"
+        assert any(part.get("type") == "image"
+                   for part in steered_messages[0]["content"])
+
+
 class TestToolRounds:
     def test_final_answer_without_tools(self):
         game, gateway = turn([Completion(content="Summary: 等一下\n")])

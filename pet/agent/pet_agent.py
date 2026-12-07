@@ -503,23 +503,15 @@ class PetAgent(QObject):
         return result
 
     def _trigger_chat(self, **kwargs):
-        """用户对话。一起玩期间改道进会话队列，同时写对话历史。"""
+        """用户对话。一起玩期间改道进会话队列，对话历史由会话统一写。"""
         if playtogether_active():
             message = kwargs.get("message") or ""
             session = get_playtogether_session()
             if message:
                 session.push("normal_chat", message)
-                self._record_chat_history(message)
                 session.pump()
             return
         self._trigger_dialogue("chat", **kwargs)
-
-    def _record_chat_history(self, message: str):
-        """一起玩期间照原样记一笔用户输入，供桌面场景的对话历史使用。"""
-        try:
-            return self.conversation_store.add("user", message)
-        except Exception:
-            return None
 
     def _trigger_analyze(self, **kwargs):
         """分析用户交付的文件或图片（看一看）。"""

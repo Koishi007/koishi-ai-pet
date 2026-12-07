@@ -10,6 +10,7 @@ const { walkNear, walkTo, VERTICAL_HINT_MIN } = require('../navigation');
 const {
   placeAt, hasSupport, bestBlock, waitForGround, pause, blocksSelf, goalsNear, goalsFor,
   relativeTo, collectWithin, pickupDrops, pickupFailure, holdBlockForPlace, ensureInHand,
+  isEmptySpot,
   MAX_FILL, MAX_DIG_AREA, MAX_PLACE_MANY,
   PICKUP_RADIUS, PICKUP_TIMEOUT_MS, TOSS_SETTLE_MS,
 } = require('../primitives');
@@ -221,13 +222,13 @@ async function digUntilGone(bot, block, budgetMs) {
 /** 该坐标已经不是原来那块方块。 */
 function blockGone(bot, position, name) {
   const current = bot.blockAt(position);
-  return !current || current.boundingBox === 'empty' || current.name !== name;
+  return isEmptySpot(current) || current.name !== name;
 }
 
-/** 目标格被占时挖掉它，返回挖掉的方块名；本来是空的返回空串。 */
+/** 目标格被占时挖掉它，返回挖掉的方块名；本来是空位返回空串。 */
 async function clearSpot(bot, dest, timeoutMs) {
   const block = bot.blockAt(dest);
-  if (!block || block.boundingBox === 'empty') return '';
+  if (isEmptySpot(block)) return '';
   if (isProtectedBlock(block.name)) {
     throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 是 ${block.name}，挖掉会毁掉里面的东西`);
   }
@@ -250,8 +251,7 @@ async function leaveColumn(ctx, dest, timeoutMs) {
     const feet = bot.blockAt(new Vec3(x, here.y, z));
     const head = bot.blockAt(new Vec3(x, here.y + 1, z));
     if (!below || below.boundingBox === 'empty') continue;
-    if (!feet || feet.boundingBox !== 'empty') continue;
-    if (!head || head.boundingBox !== 'empty') continue;
+    if (!isEmptySpot(feet) || !isEmptySpot(head)) continue;
     try {
       // range 0 才要求精确到格；给 1 会在原地判到了
       await walkTo(ctx, `让开 (${dest.x}, ${dest.y}, ${dest.z})`,
@@ -421,8 +421,7 @@ class FillOp extends Op {
           // hollow 只放外壳，用于墙、屋顶这类空腔结构
           if (hollow && x !== low.x && x !== high.x && y !== low.y && y !== high.y
               && z !== low.z && z !== high.z) continue;
-          const block = bot.blockAt(new Vec3(x, y, z));
-          if (block && block.boundingBox === 'empty') targets.push(new Vec3(x, y, z));
+          targets.push(new Vec3(x, y, z));
         }
       }
     }
@@ -431,6 +430,7 @@ class FillOp extends Op {
     // 压在自己身上那格先走开一格再放；走不开就当这格没放上
     const placeCell = async (item, dest) => {
       if (!(await makeRoomForPlace(this.ctx, dest, this.within(5000)))) return false;
+      await clearSpot(bot, dest, this.within(10000));
       await placeAt(bot, item, dest);
       return true;
     };
@@ -596,6 +596,7 @@ class PlaceManyOp extends Op {
         if (!(await makeRoomForPlace(this.ctx, dest, this.within(5000)))) {
           throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 是自己站的那格，周围没有能站的空位`);
         }
+        await clearSpot(bot, dest, this.within(10000));
         await placeAt(bot, item, dest);
         placed += 1;
       } catch (error) {
@@ -650,7 +651,7 @@ class PillarOp extends Op {
       }
       const dest = standing.position.offset(0, 1, 0);
       const occupied = bot.blockAt(dest);
-      if (occupied && occupied.name !== 'air') {
+      if (!isEmptySpot(occupied)) {
         stopReason = `脚下那格是 ${occupied.name}，垫不上去`;
         break;
       }

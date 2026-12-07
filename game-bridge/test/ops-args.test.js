@@ -100,14 +100,14 @@ test('container 不让往熔炉里存东西', async () => {
   assert.equal(result.code, 'not_storage');
 });
 
-function stateCtx(oxygen) {
+function stateCtx(oxygen, items) {
   const bot = {
     username: 'KoiLull',
     entity: { position: { x: 0, y: 64, z: 0 }, equipment: {} },
     health: 20,
     food: 20,
     foodSaturation: 5,
-    inventory: { items: () => [], emptySlotCount: () => 30 },
+    inventory: { items: () => items || [], emptySlotCount: () => 30 },
     entities: {},
     players: {},
     time: { timeOfDay: 6000 },
@@ -126,5 +126,16 @@ test('state 没有氧气条时省掉 oxygenLevel 字段', async () => {
 test('state 有氧气条时给出 oxygenLevel', async () => {
   const result = await call(stateCtx(5), 'state', {});
   assert.equal(result.data.oxygenLevel, 5);
+});
+
+test('state 的 counts 把同名多堆聚合成一个数', async () => {
+  const items = [
+    { name: 'cobblestone', count: 64, slot: 10 },
+    { name: 'cobblestone', count: 64, slot: 37 },
+    { name: 'iron_ingot', count: 7, slot: 11 },
+  ];
+  const result = await call(stateCtx(undefined, items), 'state', {});
+  assert.equal(result.data.counts.cobblestone, 128);
+  assert.equal(result.data.counts.iron_ingot, 7);
 });
 

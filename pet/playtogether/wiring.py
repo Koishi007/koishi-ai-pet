@@ -67,6 +67,7 @@ class PlaytogetherWiring:
             record_turn=self._record_turn,
             record_entry=self._record_entry,
             record_completion=TOOL_CTX.complete_async,
+            record_chat=self._record_chat,
             run_in_background=self._run_in_background,
             busy=self._report_busy,
         )
@@ -291,6 +292,16 @@ class PlaytogetherWiring:
     def _record_entry(self, event_type: str, text: str):
         """把入队条目写进事件日志，摘要与投影都从这里读；返回落库的事件。"""
         return self._append(event_type, {"text": text})
+
+    def _record_chat(self, text: str) -> None:
+        """玩家话语另写一份对话历史，供聊天历史窗口展示；失败只记录。"""
+        store = getattr(self._agent, "conversation_store", None)
+        if store is None:
+            return
+        try:
+            store.add("user", text)
+        except Exception as e:
+            logger.warning(f"[playtogether] record chat failed: {e}")
 
     def _record_tool_events(self, group_id: str, calls: list, results: list) -> None:
         """工具调用与结果写成同组事件；参数序列化与 artifact 处理沿用桌面实现。"""

@@ -2,12 +2,13 @@
 
 /** 查询与轻交互类 op：类内自实现，生命周期在基类。 */
 
+const Vec3 = require('vec3');
 const { requireBot, unknownBlock, pointOf, nameOf, vecOf, findPlayerEntity,
   notFoundResult, loneValue, TREE_BLOCK, treeLike } = require('../util');
 const perception = require('../perception');
 const recipes = require('../recipes');
 const { checkCommand, looksFailed } = require('../commands');
-const { waitReplies, pause } = require('../primitives');
+const { waitReplies, pause, placeReport } = require('../primitives');
 const { abortRunning } = require('../running');
 const { Op } = require('../../../runtime/op');
 
@@ -15,6 +16,9 @@ const { Op } = require('../../../runtime/op');
 const CHAT_LIMIT = 256;
 // 切段发送的间隔，太密会被服务器当刷屏
 const CHAT_GAP_MS = 300;
+
+// 一次最多查几格，与 find_blocks 的 count 上限一致
+const MAX_INSPECT = 32;
 
 /** 按上限把长文本切成几段，优先在句读处断开，切不动就硬切。 */
 function splitChat(text) {
@@ -54,6 +58,7 @@ class StateOp extends Op {
       time: bot.time && typeof bot.time.timeOfDay === 'number'
         ? { timeOfDay: bot.time.timeOfDay, isDay: bot.time.timeOfDay < 13000 } : null,
       inventory: perception.snapshotInventory(bot),
+      counts: perception.inventoryCounts(bot),
       empty_slots: bot.inventory && typeof bot.inventory.emptySlotCount === 'function'
         ? bot.inventory.emptySlotCount() : null,
       held_item: held ? { name: held.name, count: held.count } : null,
@@ -245,6 +250,258 @@ class FindBlocksOp extends Op {
   }
 }
 
+/** position 可给单个点，也可给点的数组；全数字的三元组按一个点算。 */
+function cellsOf(value) {
+  if (!Array.isArray(value)) return [value];
+  return value.every((item) => typeof item === 'number') ? [value] : value;
+}
+
+/** 看一格或几格的方块结构：是什么、六面是什么、能不能放、放不上卡在哪。 */
+class InspectOp extends Op {
+  async execute() {
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    const bot = this.ctx.bot;
+    const args = this.args || {};
+    const batch = Array.isArray(args.position);
+    if (!batch) {
+      const missed = notFoundResult(args);
+      if (missed) return missed;
+    }
+    const raw = args.position === undefined ? [args] : cellsOf(args.position);
+    const cells = raw.slice(0, MAX_INSPECT).map((one) => placeReport(bot, pointOf(one)));
+    const first = cells[0];
+    const label = `(${first.position.x}, ${first.position.y}, ${first.position.z}) 是 ${first.name}`;
+    return { ok: true, data: {
+      headline: cells.length === 1
+        ? (first.hint ? `${label}，${first.hint}` : label)
+        : `${cells.length} 格读数，${cells.filter((one) => one.placeable).length} 格能放`,
+      count: cells.length,
+      truncated: raw.length > cells.length,
+      cells,
+    } };
+  }
+}
+
+// 扫描体积上限：32×32×32，再大让模型自己拆；遍历本身很快，卡的是回执体量
+const MAX_SCAN_VOLUME = 32768;
+// sparse 一次最多列几格，超出的按遍历顺序截断
+const MAX_SCAN_BLOCKS = 2048;
+// expect 一次最多报几处缺口，够覆盖一整面墙
+const MAX_SCAN_MISSING = 64;
+// 与体素快照同一套空气判定：洞穴空气与虚空空气都算空位
+const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
+const SCAN_MODES = new Set(['summary', 'sparse', 'expect']);
+
+/** 从起点切出沿某轴的一段，拼成可直接照抄的调用。 */
+function sliceCall(low, high, axis, span) {
+  const from = { x: low.x, y: low.y, z: low.z };
+  const to = { x: high.x, y: high.y, z: high.z };
+  to[axis] = Math.min(high[axis], low[axis] + span - 1);
+  return `scan_area({x1:${from.x},y1:${from.y},z1:${from.z},`
+    + `x2:${to.x},y2:${to.y},z2:${to.z}})`;
+}
+
+/**
+ * 超体积时给出可照抄的切法：最长轴均分，保证每段都在上限内。
+ * 单轴切不开时给一句范围该收到多大。
+ */
+function volumeHint(low, high, size, volume) {
+  const head = `${size.x}×${size.y}×${size.z} = ${volume} 格，超过上限 ${MAX_SCAN_VOLUME}`;
+  const axes = ['x', 'y', 'z'];
+  const axis = axes.reduce((best, key) => (size[key] > size[best] ? key : best), 'x');
+  const others = axes.filter((key) => key !== axis);
+  const sideVolume = size[others[0]] * size[others[1]];
+  const first = Math.max(2, Math.ceil(volume / MAX_SCAN_VOLUME));
+  for (let slices = first; slices <= size[axis]; slices += 1) {
+    const span = Math.ceil(size[axis] / slices);
+    if (span * sideVolume > MAX_SCAN_VOLUME) continue;
+    return `${head}；按 ${axis} 分 ${slices} 段、每段 ${span} 格，逐段扫：`
+      + `${sliceCall(low, high, axis, span)}；之后 ${axis}1 与 ${axis}2 各加 ${span}，`
+      + `${axis}2 末段停在 ${high[axis]}，mode、block 等其余参数照旧`;
+  }
+  return `${head}；范围太大，先把范围缩到 32×32×32 以内再扫`;
+}
+
+/** 方块名清单：收数组，也收逗号或空格分隔的一串。 */
+function blockListOf(value) {
+  if (Array.isArray(value)) {
+    return value.map((one) => String(one).trim()).filter(Boolean);
+  }
+  if (typeof value === 'string') {
+    return value.split(/[,，\s]+/).map((one) => one.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+/** 各轴半径，默认 8×4×8；负数与小数都归到非负整数。 */
+function radiusOf(value, fallback) {
+  const read = (one, index) => {
+    const raw = Array.isArray(value) ? value[index] : (value || {})[one];
+    const n = Math.round(Number(raw));
+    return Number.isFinite(n) ? Math.max(0, n) : fallback[index];
+  };
+  return [read('x', 0), read('y', 1), read('z', 2)];
+}
+
+/** 扫描范围：给对角就按对角，否则按中心与半径；闭区间，与 fill、dig_area 同口径。 */
+function scanBounds(args, bot) {
+  if (['x1', 'y1', 'z1'].every((key) => args[key] !== undefined)) {
+    const from = pointOf(args, 'x1', 'y1', 'z1');
+    const to = pointOf(args, 'x2', 'y2', 'z2');
+    return {
+      low: new Vec3(Math.min(from.x, to.x), Math.min(from.y, to.y), Math.min(from.z, to.z)),
+      high: new Vec3(Math.max(from.x, to.x), Math.max(from.y, to.y), Math.max(from.z, to.z)),
+    };
+  }
+  const center = args.center !== undefined
+    ? pointOf(args.center)
+    : (args.position !== undefined ? pointOf(args) : bot.entity.position.floored());
+  const [rx, ry, rz] = radiusOf(args.radius, [8, 4, 8]);
+  return {
+    low: new Vec3(center.x - rx, center.y - ry, center.z - rz),
+    high: new Vec3(center.x + rx, center.y + ry, center.z + rz),
+  };
+}
+
+/** 扫一片长方体的方块：统计、列出坐标，或核对还缺哪些格。 */
+class ScanAreaOp extends Op {
+  async execute() {
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    const bot = this.ctx.bot;
+    const args = this.args || {};
+    const mode = String(args.mode || 'sparse').trim().toLowerCase();
+    if (!SCAN_MODES.has(mode)) {
+      return { ok: false, code: 'bad_args',
+        reason: `mode 只有 summary、sparse、expect 三种，收到的是 ${mode}` };
+    }
+    let expected = '';
+    if (mode === 'expect') {
+      expected = String(args.block || '').trim();
+      if (!expected) {
+        return { ok: false, code: 'bad_args',
+          reason: 'expect 模式要给 block：说明这片区域应该是什么方块' };
+      }
+      const bad = unknownBlock(bot, expected);
+      if (bad) return { ok: false, code: 'unknown_block', reason: bad };
+    }
+    const { low, high } = scanBounds(args, bot);
+    const size = { x: high.x - low.x + 1, y: high.y - low.y + 1, z: high.z - low.z + 1 };
+    const volume = size.x * size.y * size.z;
+    if (volume > MAX_SCAN_VOLUME) {
+      return { ok: false, code: 'volume_exceeded',
+        reason: volumeHint(low, high, size, volume) };
+    }
+    const filter = new Set(blockListOf(args.block_names));
+
+    const counts = new Map();
+    const palette = [];
+    const paletteIndex = new Map();
+    const blocks = [];
+    const gaps = [];
+    const others = [];
+    let air = 0;
+    let unloaded = 0;
+    let present = 0;
+    let truncated = false;
+    let truncatedAt = null;
+
+    for (let y = low.y; y <= high.y; y += 1) {
+      for (let z = low.z; z <= high.z; z += 1) {
+        for (let x = low.x; x <= high.x; x += 1) {
+          if (this.cancelled) throw new Error('已取消');
+          const block = bot.blockAt(new Vec3(x, y, z), false);
+          // 未加载区块读不到方块，既不算空也不算有，单独记账
+          if (!block) { unloaded += 1; continue; }
+          const isAir = AIR_NAMES.has(block.name);
+          if (isAir) air += 1;
+          const name = isAir ? 'air' : block.name;
+          if (!filter.size || filter.has(name)) {
+            counts.set(name, (counts.get(name) || 0) + 1);
+          }
+
+          if (mode === 'expect') {
+            if (name === expected) { present += 1; continue; }
+            // 空位是缺口；放着别的方块单列，可能是刻意留的造型
+            const room = isAir
+              ? gaps.length < MAX_SCAN_MISSING
+              : others.length < MAX_SCAN_MISSING;
+            if (!room) {
+              if (!truncated) {
+                truncated = true;
+                truncatedAt = { x, y, z };
+              }
+              continue;
+            }
+            if (isAir) gaps.push({ x, y, z });
+            else others.push({ position: { x, y, z }, name });
+            continue;
+          }
+          if (isAir || mode === 'summary') continue;
+          if (filter.size && !filter.has(name)) continue;
+          if (blocks.length >= MAX_SCAN_BLOCKS) {
+            if (!truncated) truncatedAt = { x, y, z };
+            truncated = true;
+            continue;
+          }
+          let index = paletteIndex.get(name);
+          if (index === undefined) {
+            index = palette.length;
+            paletteIndex.set(name, index);
+            palette.push(name);
+          }
+          blocks.push([x - low.x, y - low.y, z - low.z, index]);
+        }
+      }
+    }
+
+    const box = `${size.x}×${size.y}×${size.z}`;
+    const unloadedNote = unloaded ? `，${unloaded} 格未加载` : '';
+    const cutNote = truncated && truncatedAt
+      ? `（只列到 ${truncatedAt.x},${truncatedAt.y},${truncatedAt.z}，缩小范围再扫）` : '';
+    const base = {
+      origin: { x: low.x, y: low.y, z: low.z },
+      size: { x: size.x, y: size.y, z: size.z },
+      volume,
+      air,
+      unloaded,
+      complete: unloaded === 0,
+      truncated,
+    };
+    if (truncated) base.truncated_at = truncatedAt;
+
+    if (mode === 'expect') {
+      const missNote = gaps.length ? `，缺 ${gaps.length} 格` : '，没有缺口';
+      const otherNote = others.length ? `，另有 ${others.length} 格是别的方块` : '';
+      return { ok: true, data: {
+        ...base,
+        headline: `${box} 共 ${volume} 格里 ${present} 格是 ${expected}`
+          + `${missNote}${otherNote}${unloadedNote}${cutNote}`,
+        block: expected,
+        present,
+        missing: gaps,
+        extra: others,
+      } };
+    }
+
+    const ranked = [...counts.entries()].sort((left, right) => right[1] - left[1]);
+    const kinds = ranked.slice(0, 5).map(([name, count]) => `${name} ${count}`);
+    const more = ranked.length > 5 ? ` 等 ${ranked.length} 种` : '';
+    const body = ranked.length ? `${kinds.join('、')}${more}` : '没有方块';
+    const listed = mode === 'summary' ? '' : `，列出 ${blocks.length} 格`;
+    return { ok: true, data: {
+      ...base,
+      headline: `扫了 ${box} 共 ${volume} 格：空气 ${air}，有方块 ${volume - air - unloaded}`
+        + `${listed}${unloadedNote}${cutNote}`,
+      block_types: Object.fromEntries(ranked),
+      palette,
+      blocks,
+      body,
+    } };
+  }
+}
+
 class RecipeOp extends Op {
   async execute() {
 
@@ -339,4 +596,4 @@ class EnvSnapshotOp extends Op {
   }
 }
 
-module.exports = { StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp, FindBlocksOp, RecipeOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp };
+module.exports = { StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp, FindBlocksOp, InspectOp, ScanAreaOp, RecipeOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp };

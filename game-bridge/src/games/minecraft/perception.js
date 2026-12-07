@@ -216,6 +216,15 @@ function snapshotInventory(bot) {
   }));
 }
 
+/** 背包按名字聚合的计数：同名分多堆也合并成一个数，回答「有几块铁」不必逐堆累加。 */
+function inventoryCounts(bot) {
+  const counts = {};
+  for (const item of (bot && bot.inventory && bot.inventory.items()) || []) {
+    counts[item.name] = (counts[item.name] || 0) + item.count;
+  }
+  return counts;
+}
+
 /**
  * 身上穿着的护甲：背包窗口 5 到 8 格固定是头、胸、腿、脚。
  * `bot.entity.equipment` 的下标是装备槽位，1 号是副手或靴子，不能按它取名。
@@ -311,6 +320,6 @@ function observe(ctx) {
 }
 
 module.exports = {
-  freshState, pushChat, nearbyEntities, snapshotInventory, armorState, selfEffects,
+  freshState, pushChat, nearbyEntities, snapshotInventory, inventoryCounts, armorState, selfEffects,
   onlinePlayers, bossBars, hostilesNear, dangerOf, farmOf, surveyOf, observe,
 };

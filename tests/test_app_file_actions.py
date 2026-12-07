@@ -61,11 +61,12 @@ def test_core_action_reads_body_in_thread(tmp_path):
     dispatcher = _Dispatcher()
     _start_file_action(dispatcher, "taste", [ref])
     assert dispatcher.ready.done.wait(5), "后台读取未回调"
-    action_id, refs, image, text = dispatcher.ready.calls[0]
+    action_id, refs, image, text, message = dispatcher.ready.calls[0]
     assert action_id == "taste"
     assert list(refs) == [ref]
     assert image is None
     assert body in text
+    assert message == ""
 
 
 def test_tool_action_calls_handler_in_thread(monkeypatch, tmp_path):
@@ -154,6 +155,89 @@ def test_read_branch_sends_meta_as_message(tmp_path):
     assert str(ref.size) in message
     assert "正文" not in message
     assert kwargs["attachment_text"] == "正文"
+
+
+def test_read_branch_appends_user_message(tmp_path):
+    ref, _ = _text_ref(tmp_path)
+    agent = _AgentStub()
+    _FileActionDispatcher(agent)._dispatch("read", [ref], None, "正文", "看这个")
+
+    intent, kwargs = agent.calls[0]
+    assert intent == "analyze"
+    assert kwargs["message"].endswith("看这个")
+
+
+def test_taste_branch_appends_user_message(tmp_path):
+    ref, _ = _text_ref(tmp_path)
+    agent = _AgentStub()
+    _FileActionDispatcher(agent)._dispatch("taste", [ref], None, "正文", "尝一下")
+
+    intent, kwargs = agent.calls[0]
+    assert intent == "interact"
+    assert kwargs["hint"].endswith("尝一下")
+
+
+def test_ready_signal_accepts_message(tmp_path):
+    """信号自带参数表：少声明一个会在线程里抛 TypeError，界面直接崩。"""
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])  # noqa: F841 持有引用
+    ref, _ = _text_ref(tmp_path)
+    agent = _AgentStub()
+    dispatcher = _FileActionDispatcher(agent)
+    dispatcher.ready.emit("read", [ref], None, "正文", "看这个")
+
+    assert agent.calls, "信号没有把参数送到 _dispatch"
+
+
+def test_session_push_carries_jpeg_image(monkeypatch, tmp_path):
+    """一起玩期间：图片压成 JPEG 入队，文字用气泡输入框那句。"""
+    import pet.app as app_module
+    from PIL import Image
+
+    pushed = []
+
+    class _SessionStub:
+        def push(self, type_id, text, **kwargs):
+            pushed.append((type_id, text, kwargs))
+
+        def pump(self):
+            pushed.append(("pump", "", {}))
+
+    monkeypatch.setattr(app_module, "get_playtogether_session", lambda: _SessionStub())
+    ref, _ = _text_ref(tmp_path)
+    app_module._push_session_image([ref], Image.new("RGB", (2000, 1000)), "看这个", "元信息")
+
+    type_id, text, kwargs = pushed[0]
+    assert type_id == "image"
+    assert text == "看这个"
+    image = kwargs["images"][0]
+    assert image["mime"] == "image/jpeg"
+    assert image["base64"]
+
+
+def test_dispatch_routes_to_session_when_active(monkeypatch, tmp_path):
+    import pet.app as app_module
+    from PIL import Image
+
+    pushed = []
+
+    class _SessionStub:
+        def push(self, type_id, text, **kwargs):
+            pushed.append((type_id, text))
+
+        def pump(self):
+            pass
+
+    monkeypatch.setattr(app_module, "session_active", lambda: True)
+    monkeypatch.setattr(app_module, "get_playtogether_session", lambda: _SessionStub())
+    ref, _ = _text_ref(tmp_path)
+    agent = _AgentStub()
+    app_module._FileActionDispatcher(agent)._dispatch(
+        "show", [ref], Image.new("RGB", (8, 8)), "", "看这个")
+
+    assert pushed and pushed[0][0] == "image"
+    assert not agent.calls, "会话里不应再走 analyze/interact"
 
 
 def test_meta_lines_include_kind_and_size(tmp_path):

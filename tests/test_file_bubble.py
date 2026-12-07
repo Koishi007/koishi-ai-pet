@@ -79,6 +79,22 @@ def _button_for(bubble, action_id: str):
     raise AssertionError(f"按钮不存在: {action_id}")
 
 
+class TestPlaytogetherActions:
+    """一起玩期间只留「给他看」一个入口，且只对图片可用。"""
+
+    def test_session_keeps_only_show_action(self, bubble, monkeypatch):
+        monkeypatch.setattr(file_bubble_module, "session_active", lambda: True)
+        actions = _actions(bubble, monkeypatch, ["image"])
+        assert set(actions) == {"show"}
+        assert actions["show"][1] is True
+
+    def test_session_disables_show_for_non_image(self, bubble, monkeypatch):
+        monkeypatch.setattr(file_bubble_module, "session_active", lambda: True)
+        actions = _actions(bubble, monkeypatch, ["text"])
+        assert set(actions) == {"show"}
+        assert actions["show"][1] is False
+
+
 class TestCoreActions:
     def test_text_drop_available(self, bubble, monkeypatch):
         actions = _actions(bubble, monkeypatch, ["text"])
@@ -212,7 +228,8 @@ class TestButtonStates:
 
     def test_cancel_closes_without_request(self, wired_bubble, qt_app):
         chosen: list[str] = []
-        wired_bubble.action_chosen.connect(lambda action_id, refs: chosen.append(action_id))
+        wired_bubble.action_chosen.connect(
+            lambda action_id, refs, message: chosen.append(action_id))
         wired_bubble.show_files((_ref("text", "a.txt"),))
         assert wired_bubble.isVisible()
 
@@ -220,6 +237,19 @@ class TestButtonStates:
         assert _wait_until(qt_app, lambda: not wired_bubble.isVisible())
         assert chosen == []
         assert not wired_bubble._idle_timer.isActive()
+
+    def test_action_carries_typed_message(self, wired_bubble, monkeypatch, qt_app):
+        _actions(wired_bubble, monkeypatch, ["text"])
+        wired_bubble._render_buttons()
+        chosen: list[tuple] = []
+        wired_bubble.action_chosen.connect(
+            lambda action_id, refs, message: chosen.append((action_id, message)))
+        wired_bubble.show_files((_ref("text", "a.txt"),))
+        wired_bubble._message.setText("看这个")
+
+        _button_for(wired_bubble, "read").click()
+        assert _wait_until(qt_app, lambda: chosen)
+        assert chosen[0] == ("read", "看这个")
 
 
 class TestBusyHint:
@@ -231,6 +261,7 @@ class TestBusyHint:
         assert wired_bubble._cancel_button.isEnabled()
         assert "云异环.lnk" in wired_bubble._rows[0].text()
         assert "b.bin" in wired_bubble._rows[0].text()
+        assert not wired_bubble._message.isVisible()
 
     def test_show_files_restores_action_mode(self, wired_bubble, monkeypatch):
         wired_bubble.show_busy(["C:/tmp/a.txt"])

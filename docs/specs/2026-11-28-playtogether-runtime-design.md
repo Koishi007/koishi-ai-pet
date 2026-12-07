@@ -459,6 +459,8 @@ def register(type_id: str, delivery: Delivery, *, always_urgent: bool = False,
 
 世界事件不写日志：它们只在触发它的那一轮由 user 段分块呈现，写入后会在后续每轮以上下文备注重现，与实时状态冲突。玩家话语要跨轮可见，因此写入。`end` 不产生模型可见文本，记录只会污染历史。
 
+`from_owner` 的类型在落库时另写一条 `chat_history` 的 `user` 行，与事件日志分开：事件日志是会话历史投影的来源，`chat_history` 只供聊天历史窗口展示。桌面聊天、游戏内公屏、私聊与递进来的画面文字都走这条，不再由调用方各自补写。
+
 ### 5.7 控制条目
 
 控制条目不是给模型的文本，循环闲时自己执行。它的“急”不是开轮理由：结束会话不该因为结束这条本身而调模型。`end` 执行后按 §4.2 的收场顺序释放资源。
@@ -615,7 +617,7 @@ Python 侧把 catalog 逐行写进系统提示的游戏段。
 
 ### 7.4 op 清单
 
-Minecraft 的 op 表共 55 个，按用途分组。参数与返回结构以 `catalog` 与 `guidance` 主题为准，下表只列名称、桥内预算与用途。
+Minecraft 的 op 表共 56 个，按用途分组。参数与返回结构以 `catalog` 与 `guidance` 主题为准，下表只列名称、桥内预算与用途。
 
 | 分组 | op | 秒 | 用途 |
 |---|---|---|---|
@@ -623,6 +625,7 @@ Minecraft 的 op 表共 55 个，按用途分组。参数与返回结构以 `cat
 | 查询 | `env_snapshot` | 5 | 八块结构化环境读数 |
 | 查询 | `players` | 5 | 列出在线玩家 |
 | 查询 | `find_blocks` | 8 | 找最近的若干处目标方块 |
+| 查询 | `inspect` | 5 | 查一格或几格的方块、六面、能否放置与卡点 |
 | 查询 | `recipe` | 8 | 查做一件物品需要的原料 |
 | 查询 | `scoreboard` | 5 | 读计分板 |
 | 查询 | `read_sign` | 8 | 读告示牌文字 |
@@ -1090,7 +1093,7 @@ Minecraft 的 op 表共 55 个，按用途分组。参数与返回结构以 `cat
 | `pet/agent/pet_agent.py` 的 `_on_dock_changed` | 只同步觅食工具，不写事件、不打断当前调用 |
 | 同文件的 `trigger_once` | 跳过启动时的自主决策 |
 | 同文件的 `_trigger_interact` | `request_interact` 转成 `tick` 入队；`grabbed`、`released`、`window_lost` 忽略并记日志 |
-| 同文件的 `_trigger_chat` | 投递 `normal_chat`，同时写桌面对话历史，再 `pump()` |
+| 同文件的 `_trigger_chat` | 投递 `normal_chat`，再 `pump()`；对话历史由会话统一写 |
 | 同文件的 `_trigger_analyze` | 拒绝并说明会话期间看不了文件 |
 
 `maintenance()` 这一条后果最重：`compact()` 的 `session_id` 缺省取当前会话，会话期间正指向游戏会话，放任执行会把正在进行的上下文折叠成快照。
