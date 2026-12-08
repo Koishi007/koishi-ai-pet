@@ -69,7 +69,8 @@ def _flatten(snap: dict) -> dict:
             "hostiles": hostiles,
             "nearest_hostile": hostiles[0] if hostiles else None,
             "hand": held.get("name"),
-            "armor": [name for name in armor.values() if name],
+            "armor": [slot.get("name") for slot in armor.values()
+                      if slot and slot.get("name")],
         },
         "effects": extras.get("effects"),
         "boss_bars": extras.get("boss_bars"),
@@ -419,6 +420,13 @@ _THREAT_NAMES = {"high": "高威胁", "medium": "中威胁", "none": "无威胁"
 _DIMENSION_NAMES = {"overworld": "主世界", "nether": "下界", "the_end": "末地"}
 
 
+def _worn_text(name: str, durability: dict | None) -> str:
+    """物品名带剩余耐久；没有耐久的物品只给名字。"""
+    if not durability:
+        return name
+    return f"{name} {durability.get('left')}/{durability.get('max')}"
+
+
 def _snapshot_lines(snapshot: dict) -> list[str]:
     """环境快照的八块：自身、世界、实体、周边、背包、交互、导航、风险。"""
     lines = []
@@ -517,8 +525,10 @@ def _snapshot_lines(snapshot: dict) -> list[str]:
     parts = []
     held = inventory.get("held_item") or {}
     if held.get("name"):
-        parts.append(f"主手 {held['name']}")
-    armor = [name for name in (inventory.get("armor") or {}).values() if name]
+        parts.append("主手 " + _worn_text(held["name"], held.get("durability")))
+    armor = [_worn_text(slot["name"], slot.get("durability"))
+             for slot in (inventory.get("armor") or {}).values()
+             if slot and slot.get("name")]
     if armor:
         parts.append("护甲 " + "、".join(armor))
     if inventory.get("full"):

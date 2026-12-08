@@ -111,8 +111,8 @@ class TestOpList:
     def test_coordinate_ops_accept_position_object(self):
         """收坐标的 op 认 {position:{x,y,z}}，脚本才能把上一个 op 的结果直接递进去。"""
         out = run_node(
-            "const { pointOf } = require('./src/games/minecraft/util');"
-            "const p = pointOf({ position: { x: 1, y: 2, z: 3 } });"
+            "const { point } = require('./src/games/minecraft/structures');"
+            "const p = point({ position: { x: 1, y: 2, z: 3 } });"
             "return [p.x, p.y, p.z];")
         assert out == [1, 2, 3]
 

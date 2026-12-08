@@ -105,7 +105,7 @@ test('inspect 站位太远时报够不着，但结构上仍可放', async () => 
 test('inspect 一次查多格', async () => {
   const bot = inspectBot({ '4,63,4': block('stone') });
   const result = await call(ctxOf(bot), 'inspect', {
-    position: [[4, 64, 4], { x: 6, y: 64, z: 4 }],
+    cells: [[4, 64, 4], { x: 6, y: 64, z: 4 }],
   });
   assert.equal(result.data.count, 2);
   assert.deepEqual(result.data.cells.map((one) => one.placeable), [true, false]);
@@ -113,7 +113,7 @@ test('inspect 一次查多格', async () => {
 
 test('inspect 的三元数字组按一格算', async () => {
   const bot = inspectBot({ '4,63,4': block('stone') });
-  const result = await call(ctxOf(bot), 'inspect', { position: [4, 64, 4] });
+  const result = await call(ctxOf(bot), 'inspect', { cells: [4, 64, 4] });
   assert.equal(result.data.count, 1);
   assert.equal(result.data.cells[0].placeable, true);
 });

@@ -67,6 +67,9 @@ const TELEPORT_JUMP = 32;
 const DURABILITY_WARN = 0.1;
 const DURABILITY_SAMPLE_MS = 5000;
 
+// entity_status 包头：图腾播放动画，服务端只在图腾被消耗时发
+const TOTEM_STATUS = 35;
+
 // 事件紧迫性分档由类型语义决定，窗口值来自配置
 const EVENT_CLASS = {
   minecraft_chat: IMMEDIATE,
@@ -174,20 +177,30 @@ function attachHandlers(ctx, hooks) {
     proximity.clear();
   }
 
-  /** 工具快磨没：低于一成耐久报一次，换新工具后自动复位。 */
+  /** 会磨损的物品与所属槽位：主背包加上窗口 5 到 8 格的护甲槽。 */
+  function wornItems() {
+    const slots = (bot.inventory && bot.inventory.slots) || [];
+    const armor = perception.ARMOR_WINDOW_SLOTS
+      .map((slot) => ({ item: slots[slot], slot }))
+      .filter((row) => row.item);
+    const loose = (bot.inventory.items() || [])
+      .map((item) => ({ item, slot: item.slot }));
+    return loose.concat(armor);
+  }
+
+  /** 工具与护甲快磨没：低于一成耐久报一次，换新件后自动复位。 */
   function sampleDurability() {
     if (!bot.inventory) return;
-    const items = bot.inventory.items() || [];
-    for (const item of items) {
+    for (const { item, slot } of wornItems()) {
       const max = Number(item.maxDurability) || 0;
       if (!max) continue;
       const left = max - (Number(item.durabilityUsed) || 0);
       if (left / max > DURABILITY_WARN) {
-        durabilityWarned.delete(item.slot);
+        durabilityWarned.delete(slot);
         continue;
       }
-      if (durabilityWarned.has(item.slot)) continue;
-      durabilityWarned.add(item.slot);
+      if (durabilityWarned.has(slot)) continue;
+      durabilityWarned.add(slot);
       ctx.emit('durability', {
         headline: `${item.name} 快用坏了（剩 ${left}/${max}）`,
         name: item.name, left, max, key: `durability:${item.name}`,
@@ -485,7 +498,11 @@ function attachHandlers(ctx, hooks) {
   });
 
   // 图腾被消耗意味着血刚见过底，模型要知道自己差点死
-  bot.on('totem_pop', () => {
+  // 只认服务端的图腾动画包；mineflayer-totem-auto 的 totem_pop 会按血量回升猜测，低血回血也发
+  bot._client.on('entity_status', (packet) => {
+    if (!bot.entity || !packet) return;
+    if (packet.entityStatus !== TOTEM_STATUS) return;
+    if (packet.entityId !== bot.entity.id) return;
     ctx.emit('totem_pop', {
       headline: '不死图腾碎了，刚才差点死掉',
       urgent: true, severity: 80, key: 'totem_pop',

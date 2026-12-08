@@ -73,7 +73,7 @@
 | `weather` | 下雨与打雷状态变化 | AMBIENT |
 | `teleport` | 服务端强制改坐标且一秒内跳过 32 格以上 | STEER，恒急 |
 | `death` | 角色死亡，`headline` 带服务器的死亡消息 | STEER，恒急 |
-| `durability` | 每 5 秒查背包，工具耐久低于一成 | NOTICE |
+| `durability` | 每 5 秒查主背包与护甲槽，工具或护甲耐久低于一成 | NOTICE |
 
 真服实测：`/weather rain 60` 报「打雷下雨了」；给一把剩 10/250 的铁镐报「iron_pickaxe 快用坏了（剩 10/250）」；`/tp` 到 80 格外报「被传送了，现在 74.5, 63, 53.5」。
 

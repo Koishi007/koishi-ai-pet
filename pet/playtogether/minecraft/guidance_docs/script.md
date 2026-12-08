@@ -106,7 +106,7 @@ const before = await bot.scan_area({ ...box, mode: 'expect', block: 'cobblestone
 if (before.unloaded) return `${before.unloaded} 格没加载，先走近再扫`;
 if (!before.missing.length) return `已经补满，另有 ${before.extra.length} 格不是圆石`;
 
-const put = await bot.place_many({ block: 'cobblestone', points: before.missing });
+const put = await bot.place_many({ block: 'cobblestone', cells: before.missing });
 const after = await bot.scan_area({ ...box, mode: 'expect', block: 'cobblestone' });
 const left = after.missing.map((p) => `${p.x},${p.y},${p.z}`).join(' ');
 return `补了 ${put.placed} 格，还缺 ${after.missing.length} 格${left ? `：${left}` : ''}`;

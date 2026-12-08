@@ -2,7 +2,7 @@
 
 ## 判断依据
 
-`state` 给出 `health`、`food`、`entities`、`held_item` 和 `armor`。先看血量和装备，再看附近敌对生物的名字与距离，决定迎战或撤离。
+`state` 给出 `health`、`food`、`entities`、`held_item` 和 `armor`，`held_item` 与 `armor` 里都带 `durability:{left,max}`。先看血量、武器和护甲耐久，再看附近敌对生物的名字与距离，决定迎战或撤离。
 
 ## 打
 

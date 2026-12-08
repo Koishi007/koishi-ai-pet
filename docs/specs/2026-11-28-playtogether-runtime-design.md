@@ -388,7 +388,7 @@ Minecraft 子包在 `register()` 里登记 22 个类型，名字是游戏概念�
 | `player_left` | `AMBIENT` | 否 | 否 | 否 | 是 | 玩家离线 |
 | `weather` | `AMBIENT` | 否 | 否 | 否 | 是 | 天气变化 |
 | `teleport` | `STEER` | 是 | 否 | 否 | 是 | 位置突变 |
-| `durability` | `NOTICE` | 否 | 否 | 否 | 是 | 工具低耐久 |
+| `durability` | `NOTICE` | 否 | 否 | 否 | 是 | 工具或护甲低耐久 |
 | `dusk` | `AMBIENT` | 否 | 否 | 否 | 是 | 天色将暗 |
 
 登记接口：
@@ -617,7 +617,7 @@ Python 侧把 catalog 逐行写进系统提示的游戏段。
 
 ### 7.4 op 清单
 
-Minecraft 的 op 表共 56 个，按用途分组。参数与返回结构以 `catalog` 与 `guidance` 主题为准，下表只列名称、桥内预算与用途。
+Minecraft 的 op 表共 57 个，按用途分组。参数与返回结构以 `catalog` 与 `guidance` 主题为准，下表只列名称、桥内预算与用途。
 
 | 分组 | op | 秒 | 用途 |
 |---|---|---|---|
@@ -647,9 +647,9 @@ Minecraft 的 op 表共 56 个，按用途分组。参数与返回结构以 `cat
 | 建造 | `fill` | 30 | 填长方体，最多 32 格 |
 | 建造 | `place_many` | 40 | 按坐标列表放方块，最多 24 格 |
 | 建造 | `pillar` | 20 | 边跳边往脚下垫方块上升 |
-| 农业 | `till` | 15 | 把附近的土锄成耕地 |
-| 农业 | `plant` | 15 | 在空耕地播种 |
-| 农业 | `sow` | 30 | 找地、锄开、种下 |
+| 农业 | `till` | 60 | 按 area 或 cells 锄成耕地 |
+| 农业 | `plant` | 60 | 按 area 或 cells 在空耕地补种 |
+| 农业 | `sow` | 120 | 按 area 或 cells 清草、锄地、播种、放水 |
 | 农业 | `bonemeal` | 15 | 用骨粉催熟作物 |
 | 农业 | `breed` | 15 | 喂两只同类动物繁殖 |
 | 物品 | `equip` | 8 | 穿护甲或拿到手上 |
@@ -708,7 +708,9 @@ Minecraft 的 op 表共 56 个，按用途分组。参数与返回结构以 `cat
 | 约定 | 位置 | 说明 |
 |---|---|---|
 | 坐标 | `position: {x, y, z}` | 带位置的返回都用这个键 |
-| 坐标入参 | `util.pointOf(args)` | 收 `{x,y,z}`、`{position:{x,y,z}}` 与数组；取不到完整坐标时报错并给出两种写法 |
+| 坐标入参 | `structures.point(args)` | 收 `{x,y,z}`、`{position:{x,y,z}}` 与数组；取不到完整坐标时报错并给出两种写法 |
+| 长方体入参 | `structures.box(args)` | `area` 写六个角坐标，也可平铺在 `args` 上；两角无序，返回 `{low, high}` |
+| 多格入参 | `cells` | 目标格不止一个时写坐标列表；单格用 `position` 或平铺 `x`、`y`、`z` |
 | 方块与物品名 | `util.nameOf(args)` | `name` / `item` / `block` 同义 |
 | 实体名 | `util.nameOf(args)` | `name` / `player` / `username` 同义 |
 | 数量 | `count` | 成功数量统一叫 `count` |

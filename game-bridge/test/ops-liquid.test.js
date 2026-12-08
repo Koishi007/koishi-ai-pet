@@ -99,3 +99,39 @@ test('take_liquid 装不上时报 fill_failed 并说明手上拿着什么', asyn
   assert.equal(result.ok, false);
   assert.equal(result.code, 'fill_failed');
 });
+
+test('take_liquid 自动挑选跳过流动水，直接走向源头', async () => {
+  const flowing = liquidBlock('water', 3);
+  const source = { ...liquidBlock('water', 0), position: new Vec3(2, 63, 0) };
+  const bot = liquidBot({}, [{ name: 'bucket', count: 1, slot: 9 }],
+    { fill: 'water_bucket', nearest: [flowing, source] });
+  const result = await call(ctxOf(bot), 'take_liquid', { liquid: 'water' });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.data.position, { x: 2, y: 63, z: 0 });
+});
+
+test('use 对着水源用空桶装成 water_bucket', async () => {
+  const water = liquidBlock('water', 0);
+  const bot = liquidBot({ '1,63,0': water }, [{ name: 'bucket', count: 1, slot: 9 }],
+    { fill: 'water_bucket' });
+  const result = await call(ctxOf(bot), 'use', { x: 1, y: 63, z: 0 });
+  assert.equal(result.ok, true);
+  assert.equal(result.data.action, 'liquid');
+  assert.equal(result.data.item, 'water_bucket');
+});
+
+test('use 对着流动水给 not_source', async () => {
+  const flowing = liquidBlock('water', 3);
+  const bot = liquidBot({ '1,63,0': flowing }, [{ name: 'bucket', count: 1, slot: 9 }]);
+  const result = await call(ctxOf(bot), 'use', { x: 1, y: 63, z: 0 });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'not_source');
+});
+
+test('use 装水没有空桶时给 item_missing', async () => {
+  const water = liquidBlock('water', 0);
+  const bot = liquidBot({ '1,63,0': water }, []);
+  const result = await call(ctxOf(bot), 'use', { x: 1, y: 63, z: 0 });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'item_missing');
+});

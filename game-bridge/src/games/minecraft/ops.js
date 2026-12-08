@@ -7,7 +7,7 @@ const POS = '{x,y,z}';
 const R_POS = `{found, item, position:${POS}}`;
 const R_ACT = `{item, count, position:${POS}}`;
 
-const { requireBot, LOW_OXYGEN, loneValue, explainError } = require('./util');
+const { requireBot, LOW_OXYGEN, explainError } = require('./util');
 const { compile } = require('./wait');
 const {
   StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp,
@@ -20,15 +20,19 @@ const {
   SleepOp, FishOp, EatOp, AttackOp, GiveToPlayerOp, SneakOp, JumpOp, WaitOp,
   ScriptOp, VoxelSnapshotOp, TakeLiquidOp, TradesOp, TradeOp, AnvilOp, SmithOp,
 } = require('./ops/index');
+// 农活的纵向口径只写一处，brief 与 op 内报错共用
+const { AREA_DOWN, AREA_UP } = require('./ops/farming');
 
 const OPS = {
   state: {
     op: StateOp, timeout: 5, args: {}, needsBot: false,
-    brief: '看坐标、血量、饥饿、护甲、背包（逐堆 inventory 与按名字计数 counts）、附近实体',
+    brief: '看坐标、血量、饥饿、护甲与耐久、背包（逐堆 inventory 与按名字计数 counts）、附近实体',
     returns: '{position:{x,y,z}, health, food, saturation, experience, '
-      + 'time:{timeOfDay,isDay}, inventory:[{name,count,slot}], counts, empty_slots, '
-      + 'held_item:{name,count}|null, '
-      + 'armor:{head,torso,legs,feet}, vehicle:{name,position}|null, '
+      + 'time:{timeOfDay,isDay}, inventory:[{name,count,slot,durability:{left,max}|null}], '
+      + 'counts, empty_slots, '
+      + 'held_item:{name,count,durability}|null, '
+      + 'armor:{head,torso,legs,feet} 每项 {name,durability:{left,max}|null} 或 null, '
+      + 'vehicle:{name,position}|null, '
       + 'entities:[{name,kind,distance,position}], '
       + 'players_online:[{name,ping,position,distance}]}',
   },
@@ -44,8 +48,9 @@ const OPS = {
       + 'isHostile,threat_level,isAlive,visible}], '
       + 'blocks:{local:{radius,cells:[{offset,ground_y,surface,head_clearance,walkable,hazard}]},'
       + 'nearby:{resources:{logs,ores,water,lava},interactables}}, '
-      + 'inventory:{held_item,armor,items,total_empty_slots,full,has_pickaxe,has_weapon,has_food,'
-      + 'has_torch,has_building_blocks}, '
+      + 'inventory:{held_item:{name,count,durability},armor:{head:{name,durability}|null,...},'
+      + 'items:[{name,count,slots,durability:[{slot,left,max}]}],total_empty_slots,full,'
+      + 'has_pickaxe,has_weapon,has_food,has_torch,has_building_blocks}, '
       + 'interaction:{looking_at,can_interact,can_dig,current_window,target_dig_block}, '
       + 'navigation:{status,goal,path:{available,active,remaining_nodes,next_position},'
       + 'can_move_forward,can_jump,can_swim}, '
@@ -83,15 +88,15 @@ const OPS = {
     op: TakeLiquidOp, timeout: 15,
     args: { liquid: 'string?', maxDistance: 'number?', item: 'string?',
             x: 'number?', y: 'number?', z: 'number?', position: 'object?' },
-    brief: '就近装满一桶水或岩浆',
+    brief: '就近装满一桶水或岩浆；只挑源头，坐标是流动水时报出最近的源头',
     returns: "{item, count, liquid, position:{x,y,z}}",
   },
   use: {
     op: UseOp, timeout: 8,
-    // 只传一个非数字值时 x 装的是实体名，与 look_at 同一套还原
+    // 目标种类由给的键决定：name 找实体，坐标找方块，两个都不给就用手上的物品
     args: { x: 'number?', y: 'number?', z: 'number?', position: 'object?', name: 'string?' },
-    brief: '右键方块、实体或手上的物品：门、奶牛、鸡蛋等',
-    returns: "{action, target, position}",
+    brief: '右键方块、实体或手上的物品：门、奶牛、鸡蛋；对着水源或岩浆源用空桶即装桶',
+    returns: "{action, target, position}；装桶时 action=liquid，另有 item、count、liquid",
   },
   attack: {
     op: AttackOp, timeout: 20,
@@ -107,23 +112,22 @@ const OPS = {
   },
   inspect: {
     op: InspectOp, timeout: 5,
-    // position 可给一个点，也可给点的数组；数组一次最多查 32 格
-    args: { x: 'number?', y: 'number?', z: 'number?', position: 'array?' },
-    brief: '查一格或几格是什么方块、六面是什么、能不能放，放不上卡在哪',
+    // position 只查一格；多格写 cells，数组一次最多查 32 格
+    args: { x: 'number?', y: 'number?', z: 'number?', position: 'object?', cells: 'array?' },
+    brief: '查一格或几格是什么方块、六面是什么、能不能放，放不上卡在哪；'
+      + '多格用 cells:[{x,y,z}]',
     returns: "{count, truncated, cells:[{position, name, air, replaceable, hardness, "
       + "diggable, faces:{up,down,north,south,east,west}, support:[方向], placeable, "
       + "blockers:[{code, direction, block}], hint}]}",
   },
   scan_area: {
     op: ScanAreaOp, timeout: 15,
-    // 对角坐标与 center + radius 二选一；闭区间，与 fill、dig_area 同口径
-    args: { x1: 'number?', y1: 'number?', z1: 'number?', x2: 'number?', y2: 'number?',
-            z2: 'number?', center: 'array?', radius: 'array?',
+    // area、对角坐标与 center + radius 三选一；闭区间，与 fill、dig_area 同口径
+    args: { area: 'object?', x1: 'number?', y1: 'number?', z1: 'number?', x2: 'number?',
+            y2: 'number?', z2: 'number?', center: 'array?', radius: 'array?',
             mode: 'string?', block: 'string?', block_names: 'array?', position: 'array?',
             layout: 'object?' },
-    brief: '扫一片长方体，坐标与 layout 都用对象传，例如 '
-      + 'scan_area({x1:825,y1:71,z1:-1390,x2:835,y2:77,z2:-1383, layout:{axis:\'y\', at:[72]}})。'
-      + 'summary 只统计、sparse 列坐标、expect 用 block 或 block_names 核对缺口；'
+    brief: '扫一片长方体；summary 只统计、sparse 列坐标、expect 用 block 或 block_names 核对缺口；'
       + 'sparse 跳过空气，未加载的格不进 blocks，墙面形状读 layout.rows',
     returns: '{origin:{x,y,z}, size:{x,y,z}, volume, air, unloaded, complete, truncated, '
       + 'truncated_at:{x,y,z}, block_types, palette, blocks:[[dx,dy,dz,palette下标]], '
@@ -153,8 +157,7 @@ const OPS = {
   },
   look_at: {
     op: LookAtOp, timeout: 5,
-    // 坐标排在前面：摊开写 look_at(822, 74, -1383) 时按 x/y/z 自然对齐；
-    // 只传一个玩家名时落到 x 上，由 LookAtOp 还原成 name
+    // 坐标排在前面：摊开写 look_at(822, 74, -1383) 时按 x/y/z 自然对齐；找人写 name
     args: { x: 'number?', y: 'number?', z: 'number?', name: 'string?', position: 'object?' },
     brief: '看向玩家或坐标',
     returns: "{}",
@@ -322,21 +325,30 @@ const OPS = {
     returns: "{tree}",
   },
   till: {
-    op: TillOp, timeout: 15, args: {},
-    brief: '把 4 格内的草方块或土锄成耕地',
-    returns: "{position}",
+    op: TillOp, timeout: 60,
+    args: { area: 'object?', cells: 'array?', skip: 'array?' },
+    brief: '按给定范围或坐标把草方块、土锄成耕地；'
+      + `纵向取脚下那块方块往下 ${AREA_DOWN} 格到往上 ${AREA_UP} 格；`
+      + '上方是草的先清掉，其他方块压着的跳过',
+    returns: '{tilled, already, skipped:[{x,y,z,reason}], rest:[{x,y,z}], timedOut}',
   },
   plant: {
-    op: PlantOp, timeout: 15,
-    args: { item: 'string', position: 'object?' },
-    brief: '在 4 格内的空耕地上播种，也可指定耕地坐标',
-    returns: "{item, position}",
+    op: PlantOp, timeout: 60,
+    args: { item: 'string', area: 'object?', cells: 'array?', skip: 'array?' },
+    brief: '在给定的耕地格补种；'
+      + `纵向取脚下那块方块往下 ${AREA_DOWN} 格到往上 ${AREA_UP} 格；`
+      + '只补种耕地，草方块与土不在范围内；上方是草的先清掉',
+    returns: '{planted, item, skipped:[{x,y,z,reason}], rest:[{x,y,z}], timedOut}',
   },
   sow: {
-    op: SowOp, timeout: 30,
-    args: { seed: 'string?', maxDistance: 'number?' },
-    brief: '找地、锄开、种下，一步到位',
-    returns: "{item, position}",
+    op: SowOp, timeout: 120,
+    args: { seed: 'string?', area: 'object?', cells: 'array?', water: 'array?', skip: 'array?' },
+    brief: '按给定范围或坐标逐格锄地播种；'
+      + `纵向取脚下那块方块往下 ${AREA_DOWN} 格到往上 ${AREA_UP} 格；`
+      + '上方是草的先清掉再锄，其他方块压着的跳过；'
+      + 'water 是要放水的格，没有水桶只记失败，不拦播种',
+    returns: '{planted, tilled, water:{placed, failed:[{x,y,z,reason}]}, '
+      + 'skipped:[{x,y,z,reason}], rest:[{x,y,z}], timedOut}',
   },
   harvest: {
     op: HarvestOp, timeout: 30,
@@ -358,21 +370,21 @@ const OPS = {
   },
   fill: {
     op: FillOp, timeout: 30,
-    args: { x1: 'number', y1: 'number', z1: 'number', x2: 'number', y2: 'number',
-            z2: 'number', block: 'string', hollow: 'boolean?', rel: 'boolean?' },
+    args: { area: 'object?', x1: 'number?', y1: 'number?', z1: 'number?', x2: 'number?',
+            y2: 'number?', z2: 'number?', block: 'string', hollow: 'boolean?', rel: 'boolean?' },
     brief: '填一片长方体，最多 32 格',
     returns: "{item, count, placed, skipped, failed:[{x,y,z,reason}]}",
   },
   dig_area: {
     op: DigAreaOp, timeout: 40,
-    args: { x1: 'number', y1: 'number', z1: 'number', x2: 'number', y2: 'number',
-            z2: 'number', rel: 'boolean?' },
+    args: { area: 'object?', x1: 'number?', y1: 'number?', z1: 'number?', x2: 'number?',
+            y2: 'number?', z2: 'number?', rel: 'boolean?' },
     brief: '清空一片长方体，最多 32 格',
     returns: "{dug, skipped, volume, failed:[{x,y,z,reason}]}",
   },
   place_many: {
     op: PlaceManyOp, timeout: 40,
-    args: { block: 'string', points: 'array', rel: 'boolean?' },
+    args: { block: 'string', cells: 'array', rel: 'boolean?' },
     brief: '按坐标列表放方块，最多 24 格',
     returns: "{item, placed, skipped, failed:[{x,y,z,reason}]}",
   },
@@ -440,6 +452,68 @@ function signatureOf(args) {
     .join(' ');
 }
 
+/** op 名 → 一行调用示例：坐标一律写成对象，模型照着换数值。 */
+const EXAMPLES = {
+  state: `state({})`,
+  goto: `goto({position:{x,y,z}, range:2})`,
+  dig: `dig({position:{x,y,z}})`,
+  place: `place({position:{x,y,z}, block:'oak_planks'})`,
+  equip: `equip({item:'iron_sword'})`,
+  take_liquid: `take_liquid({liquid:'water'})`,
+  use: `use({name:'cow'})；use({position:{x,y,z}})；use({})`,
+  attack: `attack({name:'zombie'})`,
+  find_blocks: `find_blocks({block:'stone', count:8})`,
+  inspect: `inspect({position:{x,y,z}})；inspect({cells:[{x,y,z},{x,y,z}]})`,
+  scan_area: `scan_area({area:{x1,y1,z1,x2,y2,z2}, layout:{axis:'y', at:[y]}})；`
+    + `scan_area({area:{x1,y1,z1,x2,y2,z2}, mode:'summary', block_names:['stone','dirt']})；`
+    + `scan_area({area:{x1,y1,z1,x2,y2,z2}, mode:'expect', block:'stone'})`,
+  players: `players({})`,
+  look: `look({yaw:0, pitch:0})`,
+  look_at: `look_at({position:{x,y,z}})；look_at({name:'Steve'})`,
+  chat: `chat({text:'你们好'})`,
+  command: `command({text:'/time set day'})`,
+  collect: `collect({block:'oak_log', count:8})`,
+  goto_block: `goto_block({block:'oak_log', maxDistance:32})`,
+  explore: `explore({distance:64, direction:90})`,
+  craft: `craft({item:'crafting_table'})`,
+  smelt: `smelt({item:'raw_iron', fuel:'coal'})`,
+  container: `container({position:{x,y,z}, take:['iron_ingot']})`,
+  enchant: `enchant({item:'diamond_sword'})`,
+  anvil: `anvil({item:'iron_sword', name:'开山'})`,
+  smith: `smith({item:'diamond_sword'})`,
+  trades: `trades({maxDistance:8})`,
+  trade: `trade({want:'bread', count:2})`,
+  sleep: `sleep({})`,
+  fish: `fish({})`,
+  toss: `toss({item:'dirt', count:1})`,
+  eat: `eat({})`,
+  read_sign: `read_sign({position:{x,y,z}})`,
+  scoreboard: `scoreboard({})`,
+  follow: `follow({name:'Steve'})`,
+  stop_follow: `stop_follow({})`,
+  mount: `mount({name:'boat'})`,
+  dismount: `dismount({})`,
+  recipe: `recipe({item:'crafting_table'})`,
+  till: `till({area:{x1,z1,x2,z2}})；till({cells:[{x,y,z}]})`,
+  plant: `plant({item:'wheat_seeds', cells:[{x,y,z}]})；`
+    + `plant({item:'wheat_seeds', area:{x1,z1,x2,z2}})`,
+  sow: `sow({seed:'wheat_seeds', area:{x1,z1,x2,z2}})；`
+    + `sow({seed:'wheat_seeds', cells:[{x,y,z}], water:[{x,y,z}]})`,
+  harvest: `harvest({crop:'wheat'})`,
+  bonemeal: `bonemeal({count:3})`,
+  breed: `breed({animal:'cow'})`,
+  fill: `fill({area:{x1,y1,z1,x2,y2,z2}, block:'stone'})`,
+  dig_area: `dig_area({area:{x1,y1,z1,x2,y2,z2}})`,
+  place_many: `place_many({block:'oak_planks', cells:[{x,y,z},{x,y,z}]})`,
+  pillar: `pillar({count:3})`,
+  pickup: `pickup({item:'oak_log'})`,
+  give_to_player: `give_to_player({name:'Steve', item:'bread', count:8})`,
+  sneak: `sneak({count:2})`,
+  jump: `jump({count:2})`,
+  wait: `wait({until:[{type:'daytime', value:true}]})；wait({until:[{type:'item', name:'bread', count:2}]})；`
+    + `wait({until:[{type:'health', min:10}]})`,
+};
+
 /** 全量 op 清单：脚本里可调的每个 op 的名称、参数、完整回执结构与用途，供模型逐轮查阅。 */
 function catalog() {
   return Object.entries(OPS).map(([name, entry]) => ({
@@ -449,6 +523,7 @@ function catalog() {
     signature: signatureOf(entry.args),
     ret: String(entry.returns || '').trim(),
     brief: entry.brief || '',
+    example: EXAMPLES[name] || '',
     scriptable: entry.scriptable !== false,
     timeout: entry.timeout || 0,
   }));
@@ -479,7 +554,7 @@ const TYPE_NAMES = {
   stringOrArray: '字符串或字符串数组',
 };
 
-// 坐标键允许点对象，具体坐标由 pointOf 解析
+// 坐标键允许点对象，具体坐标由 structures.js 的 point 解析
 const COORD_KEYS = new Set(['x', 'y', 'z', 'x1', 'y1', 'z1', 'x2', 'y2', 'z2']);
 
 // 取值固定几个的枚举参数
@@ -493,9 +568,6 @@ const RESULT_FIELDS = ['found', 'item', 'headline', 'count', 'skipped'];
 
 // 所有 op 都认的超时参数：毫秒，覆盖声明的 timeout
 const UNIVERSAL_ARGS = ['timeoutMs'];
-
-// 摊开传参时只给一个值，这个值装的是实体名而不是 x 坐标
-const LONE_NAME_OPS = new Set(['look_at', 'use']);
 
 /** 调 op 前的参数校验：不认识的键、类型不对与越界的数字都报出来。 */
 function validateArgs(name, args) {
@@ -521,13 +593,9 @@ function validateArgs(name, args) {
     return { ok: false, code: 'bad_args',
       reason: `${name} 没有参数 ${unknown.join('、')}；可用参数：${declared.join('、') || '无'}` };
   }
-  // look_at 与 use 摊开只传一个非数字值时，x 装的是实体名
-  const lone = LONE_NAME_OPS.has(name) ? loneValue(args) : undefined;
-  const loneIsName = lone !== undefined && !Number.isFinite(Number(lone));
   for (const [key, value] of Object.entries(args || {})) {
     if (key === 'aside' || key === '__extra' || value === undefined || value === null) continue;
-    const declaredType = loneIsName && key === 'x' ? 'string' : declaredArgs[key];
-    const type = String(declaredType || '').replace(/\?$/, '');
+    const type = String(declaredArgs[key] || '').replace(/\?$/, '');
     const check = TYPE_CHECKS[type];
     const isPoint = COORD_KEYS.has(key) && value !== null
       && typeof value === 'object' && !Array.isArray(value);

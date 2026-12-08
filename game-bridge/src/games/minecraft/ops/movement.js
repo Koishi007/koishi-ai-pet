@@ -9,8 +9,9 @@ const {
 } = require('../navigation');
 const {
   findNearestBlock, findPlayerEntity, unknownBlock, physicsStalled, haltPath, vecOf,
-  pointOf, nameOf, ENTITY_KEYS, notFoundResult, TREE_BLOCK, treeLike,
+  nameOf, ENTITY_KEYS, notFoundResult, TREE_BLOCK, treeLike,
 } = require('../util');
+const { point } = require('../structures');
 const { goalsNear, goalsFor, dismountVehicle } = require('../primitives');
 const { log } = require('../../../log');
 const { Op } = require('../../../runtime/op');
@@ -22,7 +23,7 @@ class GotoOp extends Op {
     const missed = notFoundResult(this.args);
     if (missed) return missed;
     const range = Number(this.args.range || 1);
-    const target = pointOf(this.args);
+    const target = point(this.args);
     // 已经在目标范围内：不发寻路，回执要说明没有移动
     if (bot.entity.position.distanceTo(target) <= range) {
       return { ok: true, data: {
@@ -51,7 +52,7 @@ class GotoBlockOp extends Op {
     if (missed) return missed;
     // 允许直接把 find_blocks 的结果传进来，省一次查找
     if (this.args.position) {
-      const target = pointOf(this.args);
+      const target = point(this.args);
       await walkTo(this.ctx, `goto_block (${target.x}, ${target.y}, ${target.z})`,
                    goalsFor(bot, target.x, target.y, target.z, 2),
                    this.within(Number(this.args.timeoutMs || this.remainingMs())));

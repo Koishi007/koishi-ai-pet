@@ -12,46 +12,81 @@
 
 选址判据三条：地面是 `grass_block` 或 `dirt`，中心 3×3 能站人，8 格内没有岩浆与流动水。能站人看当前状态「周边」行的 `可通行 N/M`，它只覆盖周围 2 格，远处的候选点先 `goto` 过去再读一次。
 
-## 逐格开垦
+## 开垦与播种
 
-`till` 在 4 格内自动找上方空着的草方块或土，一次锄一格，不接收坐标。手上没有锄头时先 `craft({item:'wooden_hoe'})`。锄开的耕地跳一下会变回干土。
+`till`、`sow`、`plant` 的位置全部由调用方给，不自己找地。先把脚下的地面读出来，再按相对坐标划范围：
 
 ```js
 const s = await bot.state({});
 const x = Math.floor(s.position.x);
-const y = Math.floor(s.position.y);
+const y = Math.floor(s.position.y) - 1;   // 脚下那块方块的 y
 const z = Math.floor(s.position.z);
-let done = 0;
-for (let dz = -1; dz <= 1; dz += 1) {
-  for (let dx = -1; dx <= 1; dx += 1) {
-    if (dx === 0 && dz === 0) continue;   // 正中留给水
-    try {
-      await bot.goto({ x: x + dx, y, z: z + dz });
-      await bot.till({});
-      done += 1;
-    } catch (e) { log(`(${x + dx}, ${z + dz}) 锄不动：${e.message}`); }
-  }
-}
-return `开垦 ${done}/8 格`;
+const face = await bot.scan_area({
+  x1: x - 4, y1: y, z1: z - 4,
+  x2: x + 4, y2: y, z2: z + 4,
+  layout: { axis: 'y', at: [y] },
+});
+return face.layout.rows.join('\n');
 ```
 
-新地也可以直接 `sow({seed:'wheat_seeds'})`，把找地、锄开、种下合为一步，只处理身边的格子。
+`area` 只写平面四边，纵向取脚下那块方块往下 3 格到往上 4 格：
+
+```js
+const s = await bot.state({});
+const x = Math.floor(s.position.x);
+const y = Math.floor(s.position.y) - 1;
+const z = Math.floor(s.position.z);
+const done = await bot.sow({
+  area: { x1: x - 4, z1: z - 4, x2: x + 4, z2: z + 4 },
+  seed: 'wheat_seeds',
+  skip: [{ x: x + 1, y, z }],
+  water: [{ x: x + 2, y, z }],
+});
+return done.headline;
+```
+
+| 参数 | 说明 |
+|---|---|
+| `area` | 只写 `x1`、`z1`、`x2`、`z2`；纵向以脚下那块方块为基准，往下 3 格到往上 4 格 |
+| `cells` | 要种的坐标 `[{x,y,z}]`；给了就不看 `area` |
+| `water` | 要放水的格 `[{x,y,z}]`；先挖开那格再倒水，自动排除在种植范围外；背包没有 `water_bucket` 只记失败 |
+| `skip` | 区域里留空的格，写地面方块自己的坐标 |
+
+每一列从上往下找第一块草方块、土或耕地。上方是 `short_grass`、`tall_grass` 这类草，先破坏草再锄地；上方压着别的方块，这一格跳过。
+
+一次最多做 64 格，剩下的坐标在回执 `rest` 里，照着再调一次。回执给 `planted`、`tilled`、`water`、`skipped`；`skipped` 里每格带 `reason`。
+
+`till` 收同一套 `area`、`cells`、`skip`，只锄地不播种：
+
+```js
+const s = await bot.state({});
+const x = Math.floor(s.position.x);
+const z = Math.floor(s.position.z);
+const opened = await bot.till({
+  area: { x1: x - 4, z1: z - 4, x2: x + 4, z2: z + 4 },
+});
+return opened.headline;
+```
+
+已经是耕地的格算进 `already`，不再锄一次；回执给 `tilled`、`already`、`skipped`、`rest`。
 
 ## 引水
 
-`take_liquid({liquid:'water'})` 就近装 `water_bucket`，`place` 放到田块正中。田块正中那一格先用 `dig` 挖掉原有方块。
+水坑坐标写进 `sow` 的 `water`。它挖掉那格，装备 `water_bucket` 对着坑底倒水，回执的 `water` 给 `placed` 与 `failed`。没有水桶只进 `failed`，不拦播种；缺桶先用 `take_liquid({liquid:'water'})` 就近装一只。
 
 只有 `level` 为 0 的源头能装满，流动水报 `not_source`。水面不挡走路。取液体与装桶的细节见 `liquid`。
 
 ## 播种与收割
 
-| 动作 | op | 半径与前提 |
+| 动作 | op | 范围与前提 |
 |---|---|---|
-| 播种 | `plant({item:'wheat_seeds'})` | 4 格内有空耕地；也可传 `position` 指定坐标 |
+| 开垦 | `till` | 区域或坐标，见上；只锄地不播种 |
+| 整片播种 | `sow` | 区域或坐标，见上；清草、锄地、播种一起做 |
+| 补种 | `plant({item:'wheat_seeds', cells:[{x,y,z}]})` | 区域或坐标，见上；只认已有耕地，草方块与土不种 |
 | 催熟 | `bonemeal` | 8 格内未熟作物，默认 3 个骨粉，单次最多 16 |
 | 收割 | `harvest` | 16 格内成熟或差一级熟的作物，收完自动捡掉落物；捡不起来时回执写明还剩几件 |
 
-`plant` 一次一格，支持 `wheat_seeds`、`carrot`、`potato`、`beetroot_seeds`，传作物方块名会自动换算成种子。
+`plant` 支持 `wheat_seeds`、`carrot`、`potato`、`beetroot_seeds`，传作物方块名会自动换算成种子。它只补种已有耕地，回执给 `planted`、`skipped`、`rest`；要把土开成田用 `till` 或 `sow`。
 
 ## 圈养
 

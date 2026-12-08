@@ -2,7 +2,8 @@
 
 /** 液体类 op：把水、岩浆这类液体装进对应的桶。 */
 
-const { requireBot, pointOf, vecOf, notFoundResult, unknownBlock } = require('../util');
+const { requireBot, vecOf, notFoundResult, unknownBlock } = require('../util');
+const { point } = require('../structures');
 const { walkNear } = require('../navigation');
 const perception = require('../perception');
 const { pause } = require('../primitives');
@@ -35,6 +36,20 @@ function containerFor(liquid) {
 function isSource(block) {
   const props = block && typeof block.getProperties === 'function' ? block.getProperties() : {};
   return props.level === undefined || Number(props.level) === 0;
+}
+
+/** 半径内最近的液体；onlySource 为真时只认源头。 */
+function findLiquid(bot, liquid, maxDistance, onlySource = false) {
+  return bot.findBlock({
+    matching: (candidate) => Boolean(candidate) && liquidOf(candidate) === liquid
+      && (!onlySource || isSource(candidate)),
+    maxDistance,
+  }) || null;
+}
+
+/** 方块坐标：报错与回执统一用这一种写法。 */
+function spotOf(block) {
+  return `(${block.position.x}, ${block.position.y}, ${block.position.z})`;
 }
 
 /** 背包里的空容器；不指定就用 bucket。 */
@@ -72,6 +87,28 @@ function waitForItem(bot, name, timeoutMs) {
   });
 }
 
+/** 空桶对着液体源装填：调用方负责走位，这里换桶、右键、等背包。 */
+async function fillBucket(bot, block, spot, wantedItem = '') {
+  const liquid = liquidOf(block);
+  const product = containerFor(liquid);
+  const item = emptyContainer(bot, wantedItem);
+  if (!item) {
+    return { ok: false, code: 'item_missing',
+      reason: `背包里没有装${liquid}的空桶，先备一只 bucket` };
+  }
+  await bot.equip(item, 'hand');
+  await bot.lookAt(block.position.offset(0.5, 0.5, 0.5), true);
+  await bot.activateBlock(block);
+  const filled = await waitForItem(bot, product, FILL_TIMEOUT_MS);
+  if (!filled) {
+    const held = bot.heldItem ? bot.heldItem.name : '空手';
+    return { ok: false, code: 'fill_failed',
+      reason: `${spot} 对着 ${liquid} 用了 ${item.name}，背包里没出现 ${product}`
+        + `（手上现在是 ${held}），确认目标是源头且上方有空位` };
+  }
+  return { ok: true, item: filled.name, count: filled.count, liquid };
+}
+
 class TakeLiquidOp extends Op {
   async execute() {
     const missing = requireBot(this.ctx);
@@ -81,25 +118,38 @@ class TakeLiquidOp extends Op {
     if (missed) return missed;
     const wanted = String(this.args.liquid || '').trim();
     const radius = Number(this.args.maxDistance || LIQUID_RADIUS);
+    const wantedItem = String(this.args.item || '').trim();
 
     let target = null;
     if (this.args.position != null || this.args.x != null) {
-      const point = pointOf(this.args);
-      const block = bot.blockAt(point);
+      const at = point(this.args);
+      const block = bot.blockAt(at);
       if (!block) return { ok: false, code: 'no_block', reason: '该坐标没有方块' };
-      if (!liquidOf(block)) {
+      const liquid = liquidOf(block);
+      if (!liquid) {
         return { ok: false, code: 'not_liquid',
-          reason: `(${point.x}, ${point.y}, ${point.z}) 是 ${block.name}，不是液体` };
+          reason: `(${at.x}, ${at.y}, ${at.z}) 是 ${block.name}，不是液体` };
+      }
+      if (!isSource(block)) {
+        const source = findLiquid(bot, liquid, radius, true);
+        const hint = source
+          ? `；最近的 ${liquid} 源头在 ${spotOf(source)}`
+          : `；${radius} 格内没有源头，扩大 maxDistance 或换处找`;
+        return { ok: false, code: 'not_source',
+          reason: `${spotOf(block)} 是流动的 ${liquid}，只有源头能装满桶${hint}` };
       }
       target = block;
     } else {
       for (const name of (wanted ? [wanted] : ['water', 'lava'])) {
         if (unknownBlock(bot, name)) continue;
-        const block = bot.findBlock({
-          matching: (candidate) => candidate && liquidOf(candidate) === name,
-          maxDistance: radius,
-        });
-        if (block) { target = block; break; }
+        const source = findLiquid(bot, name, radius, true);
+        if (source) { target = source; break; }
+        const flowing = findLiquid(bot, name, radius);
+        if (flowing) {
+          return { ok: false, code: 'not_source',
+            reason: `${radius} 格内只有流动的 ${name}，没有源头；`
+              + `最近的 ${name} 在 ${spotOf(flowing)}，扩大 maxDistance 或换处找` };
+        }
       }
       if (!target) {
         return { ok: false, code: 'not_found',
@@ -108,18 +158,7 @@ class TakeLiquidOp extends Op {
     }
 
     const liquid = liquidOf(target);
-    const product = containerFor(liquid);
-    const spot = `(${target.position.x}, ${target.position.y}, ${target.position.z})`;
-    if (!isSource(target)) {
-      return { ok: false, code: 'not_source',
-        reason: `${spot} 是流动的 ${liquid}，只有源头能装满桶` };
-    }
-
-    const item = emptyContainer(bot, String(this.args.item || '').trim());
-    if (!item) {
-      return { ok: false, code: 'item_missing',
-        reason: `背包里没有装${liquid}的空桶，先备一只 bucket` };
-    }
+    const spot = spotOf(target);
     await walkNear(this.ctx, target.position, 4, this.within(8000));
     const gap = bot.entity.position.distanceTo(target.position);
     if (gap > 5) {
@@ -127,27 +166,18 @@ class TakeLiquidOp extends Op {
         reason: `走不到 ${liquid} 旁边，还差 ${Math.round(gap)} 格，够不着` };
     }
 
-    await bot.equip(item, 'hand');
-    // 对着液体源用一次手：桶在水里换成水桶，在岩浆里换成岩浆桶
-    await bot.lookAt(target.position.offset(0.5, 0.5, 0.5), true);
-    await bot.activateBlock(target);
-    const filled = await waitForItem(bot, product, this.within(FILL_TIMEOUT_MS));
-    if (!filled) {
-      const held = bot.heldItem ? bot.heldItem.name : '空手';
-      return { ok: false, code: 'fill_failed',
-        reason: `${spot} 对着 ${liquid} 用了 ${item.name}，背包里没出现 ${product}`
-          + `（手上现在是 ${held}），确认目标是源头且上方有空位` };
-    }
+    const filled = await fillBucket(bot, target, spot, wantedItem);
+    if (!filled.ok) return filled;
     await pause(150);
     if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
     return { ok: true, data: {
-      headline: `装到 ${filled.name}×${filled.count}，来自 ${spot} 的 ${liquid}`,
-      item: filled.name,
+      headline: `装到 ${filled.item}×${filled.count}，来自 ${spot} 的 ${filled.liquid}`,
+      item: filled.item,
       count: filled.count,
-      liquid,
+      liquid: filled.liquid,
       position: vecOf(target),
     } };
   }
 }
 
-module.exports = { TakeLiquidOp, LIQUID_ITEMS, liquidOf, containerFor, isSource };
+module.exports = { TakeLiquidOp, LIQUID_ITEMS, liquidOf, containerFor, isSource, fillBucket };

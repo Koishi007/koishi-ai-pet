@@ -18,6 +18,9 @@ const HOSTILE_NAMES = new Set((
 // 装备槽：0 主手，1 头 2 胸 3 腿 4 脚，5 副手
 const GEAR_SLOTS = [1, 2, 3, 4];
 
+// 背包窗口里护甲的固定位置：5 头 6 胸 7 腿 8 脚
+const ARMOR_WINDOW_SLOTS = [5, 6, 7, 8];
+
 // 作物成熟 age 与可养的动物：自驱与农业动作都按这张表判断
 const CROP_AGE = { wheat: 7, carrots: 7, potatoes: 7, beetroots: 3 };
 const ANIMAL_KINDS = ('cow sheep pig chicken rabbit').split(' ');
@@ -209,10 +212,18 @@ function nearbyEntities(bot) {
   return out.slice(0, 10);
 }
 
+/** 物品剩余耐久；没有耐久上限的物品返回 null。 */
+function itemDurability(item) {
+  const max = Number(item && item.maxDurability) || 0;
+  if (!max) return null;
+  return { left: max - (Number(item.durabilityUsed) || 0), max };
+}
+
 function snapshotInventory(bot) {
   if (!bot || !bot.inventory) return [];
   return bot.inventory.items().map((item) => ({
     name: item.name, count: item.count, slot: item.slot,
+    durability: itemDurability(item),
   }));
 }
 
@@ -226,14 +237,18 @@ function inventoryCounts(bot) {
 }
 
 /**
- * 身上穿着的护甲：背包窗口 5 到 8 格固定是头、胸、腿、脚。
+ * 身上穿着的护甲：背包窗口 5 到 8 格固定是头、胸、腿、脚，每件给出名字与剩余耐久。
  * `bot.entity.equipment` 的下标是装备槽位，1 号是副手或靴子，不能按它取名。
  */
 function armorState(bot) {
   const slots = (bot && bot.inventory && bot.inventory.slots) || [];
-  const nameOfSlot = (slot) => (slots[slot] && slots[slot].name) || null;
-  return { head: nameOfSlot(5), torso: nameOfSlot(6),
-    legs: nameOfSlot(7), feet: nameOfSlot(8) };
+  const armorOfSlot = (slot) => {
+    const item = slots[slot];
+    if (!item) return null;
+    return { name: item.name, durability: itemDurability(item) };
+  };
+  return { head: armorOfSlot(5), torso: armorOfSlot(6),
+    legs: armorOfSlot(7), feet: armorOfSlot(8) };
 }
 
 /** 自身状态效果：中毒、加速、夜视这类直接影响决策的效果。 */
@@ -322,4 +337,5 @@ function observe(ctx) {
 module.exports = {
   freshState, pushChat, nearbyEntities, snapshotInventory, inventoryCounts, armorState, selfEffects,
   onlinePlayers, bossBars, hostilesNear, dangerOf, farmOf, surveyOf, observe,
+  itemDurability, ARMOR_WINDOW_SLOTS,
 };

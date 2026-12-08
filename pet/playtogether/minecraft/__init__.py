@@ -62,8 +62,8 @@ _PLAYTOGETHER_EVENT_TYPES = (
     ("weather", Delivery.AMBIENT, False, False, False, True, "天气变化"),
     # 被传送：坐标突变，之前记的路与目标都作废
     ("teleport", Delivery.STEER, True, False, False, True, "位置突变"),
-    # 耐久见底：再挖几下工具就没
-    ("durability", Delivery.NOTICE, False, False, False, True, "工具低耐久"),
+    # 耐久见底：工具再挖几下就没，护甲也快报废
+    ("durability", Delivery.NOTICE, False, False, False, True, "工具或护甲低耐久"),
     # 天黑预告：比昼夜切换早约一分钟，留出收尾与回庇护所的时间
     ("dusk", Delivery.AMBIENT, False, False, False, True, "天色将暗"),
 )

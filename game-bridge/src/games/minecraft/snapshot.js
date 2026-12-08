@@ -306,16 +306,19 @@ function inventoryState(bot) {
   const held = bot.heldItem || null;
   const grouped = new Map();
   for (const item of items) {
-    const row = grouped.get(item.name) || { name: item.name, count: 0, slots: [] };
+    const row = grouped.get(item.name)
+      || { name: item.name, count: 0, slots: [], durability: [] };
     row.count += item.count;
     row.slots.push(item.slot);
+    const durability = perception.itemDurability(item);
+    if (durability) row.durability.push({ slot: item.slot, ...durability });
     grouped.set(item.name, row);
   }
   const list = [...grouped.values()].sort((left, right) => right.count - left.count);
   const emptySlots = emptySlotCount(bot);
   return {
     held_item: held ? { name: held.name, count: held.count,
-      durability: durabilityOf(held) } : null,
+      durability: perception.itemDurability(held) } : null,
     armor: perception.armorState(bot),
     items: list,
     total_empty_slots: emptySlots,
@@ -326,11 +329,6 @@ function inventoryState(bot) {
     has_torch: items.some((item) => TORCH_BLOCKS.test(item.name)),
     has_building_blocks: items.some((item) => BUILDING_BLOCKS.test(item.name)),
   };
-}
-
-function durabilityOf(item) {
-  if (!item || !item.durabilityUsed || !item.maxDurability) return null;
-  return item.maxDurability - item.durabilityUsed;
 }
 
 /** 交互状态：准星指向、可挖掘与当前窗口。 */

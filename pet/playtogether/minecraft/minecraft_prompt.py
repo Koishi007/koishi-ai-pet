@@ -38,7 +38,7 @@ def turn_steps(dialog: bool = False) -> str:
     return _SCENE_STEPS["dialog" if dialog else "self"]
 
 
-# op 按用途分组，单行给名字、参数与回执字段；用法细节在 guidance 各主题里
+# op 按用途分组，一项给名字、参数、回执字段、用途与一行示例；用法细节在 guidance 各主题里
 _OP_GROUPS = (
     ("查询", ("state", "players", "find_blocks", "recipe", "scoreboard", "read_sign")),
     ("移动", ("goto", "goto_block", "explore", "follow", "stop_follow")),
@@ -54,27 +54,31 @@ _OP_GROUPS = (
 
 
 def _op_line(op: dict) -> str:
-    """`name(签名) -> 回执结构：简短用途`；签名与结构由桥侧压好，这里只拼一行。"""
+    """`name(签名) -> 回执结构：简短用途`，下一行是可直接照抄的调用示例。"""
     name = op.get("name")
     sig = str(op.get("signature") or "")
     ret = str(op.get("ret") or "")
     brief = str(op.get("brief") or "").strip()
+    example = str(op.get("example") or "").strip()
     line = f"{name}({sig})"
     if ret:
         line += f" -> {ret}"
     if brief:
         line += f"：{brief}"
+    if example:
+        line += f"\n    - 示例：{example}"
     return line
 
 
 def catalog_text(catalog) -> str:
-    """脚本里可调的 op：按用途分组，一行一个带签名与返回字段；scriptable 为 false 的不列。"""
+    """脚本里可调的 op：按用途分组，一项给签名、回执、用途与示例；scriptable 为 false 的不列。"""
     ops = {op.get("name"): op for op in catalog or [] if op.get("scriptable") is not False}
     lines = ["可用 op：`await bot.<名>(参数)`。",
              "签名读法：只写名字的是数字，`str`、`bool`、`obj`、`arr` 为其他类型，"
              "末尾 `?` 表示可选，同类参数合并写成 `str:name,item`；"
              "参数超过三个的 op 用对象传，位置顺序不可靠；"
-             "`->` 后为完整回执结构，`{}` 与 `[]` 里是字段和元素形态。"]
+             "`->` 后为完整回执结构，`{}` 与 `[]` 里是字段和元素形态；"
+             "`示例：` 是可直接照抄的调用写法，把 x、y、z 与 x1..z2 换成实际数值。"]
     listed = set()
     for label, names in _OP_GROUPS:
         rows = [_op_line(ops[name]) for name in names if name in ops]
@@ -122,7 +126,7 @@ _EVENT_HINTS = {
     "player_left": ("玩家离线", "若用户离开，记下当前状态后继续手中事务"),
     "weather": ("天气变化", "注意雨灭明火和雷暴刷怪，按需避险"),
     "teleport": ("已被传送", "原路线和目标失效，先观察周围再重规划"),
-    "durability": ("工具低耐久", "若仍需作业，先更换或合成新工具"),
+    "durability": ("工具或护甲低耐久", "先换备用件；护甲见底就换新的，工具见底先换再作业"),
     "dusk": ("即将天黑", "收尾手头动作，准备回据点或过夜"),
 }
 

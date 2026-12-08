@@ -2,8 +2,9 @@
 
 /** 工作方块类 op：合成、熔炼、附魔、铁砧与锻造台。 */
 
-const { requireBot, itemByName, findNearestBlock, waitForGoal, nameOf, vecOf, pointOf,
+const { requireBot, itemByName, findNearestBlock, waitForGoal, nameOf, vecOf,
   notFoundResult } = require('../util');
+const { point } = require('../structures');
 const perception = require('../perception');
 const recipes = require('../recipes');
 const { placeCraftingTable, goalsNear, withDeadline, pause } = require('../primitives');
@@ -44,7 +45,7 @@ const ANVIL_NAMES = ['anvil', 'chipped_anvil', 'damaged_anvil'];
 /** 给了坐标就验收那格，否则找 32 格内最近的一个。 */
 function findWorkstation(op, bot, names, label, hint) {
   if (op.args.position !== undefined || op.args.x !== undefined) {
-    const dest = pointOf(op.args);
+    const dest = point(op.args);
     const block = bot.blockAt(dest);
     if (!block) throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 不在已加载的区块里`);
     if (!names.includes(block.name)) {

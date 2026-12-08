@@ -175,6 +175,17 @@ test('equip 在主手切换没生效时按槽位重选快捷栏', async () => {
   assert.equal(bot.quickBarSlot, 1);
 });
 
+test('穿护甲后按护甲槽上的名字确认落位', async () => {
+  const helmet = { name: 'iron_helmet', type: 1, count: 1, slot: 5 };
+  const bot = makeBot({
+    inventory: { items: () => [helmet], slots: { 5: helmet } },
+    equip: async () => {},
+  });
+  const result = await call(makeCtx(bot), 'equip', { item: 'iron_helmet' });
+  assert.equal(result.ok, true);
+  assert.equal(result.data.slot, 'head');
+});
+
 test('fill 一格都没放上时报出原因', async () => {
   const bot = makeBot({
     inventory: { items: () => [{ name: 'cobblestone', type: 1, count: 8, slot: 36 }] },

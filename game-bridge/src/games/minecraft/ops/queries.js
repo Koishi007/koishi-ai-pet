@@ -3,8 +3,9 @@
 /** 查询与轻交互类 op：类内自实现，生命周期在基类。 */
 
 const Vec3 = require('vec3');
-const { requireBot, unknownBlock, pointOf, nameOf, vecOf, findPlayerEntity,
-  notFoundResult, loneValue, TREE_BLOCK, treeLike } = require('../util');
+const { requireBot, unknownBlock, nameOf, vecOf, findPlayerEntity,
+  notFoundResult, TREE_BLOCK, treeLike, ENTITY_KEYS } = require('../util');
+const { point, box, radii, levels, blockNames } = require('../structures');
 const perception = require('../perception');
 const recipes = require('../recipes');
 const { checkCommand, looksFailed } = require('../commands');
@@ -61,7 +62,8 @@ class StateOp extends Op {
       counts: perception.inventoryCounts(bot),
       empty_slots: bot.inventory && typeof bot.inventory.emptySlotCount === 'function'
         ? bot.inventory.emptySlotCount() : null,
-      held_item: held ? { name: held.name, count: held.count } : null,
+      held_item: held ? { name: held.name, count: held.count,
+        durability: perception.itemDurability(held) } : null,
       armor: perception.armorState(bot),
       vehicle: bot.vehicle
         ? { name: bot.vehicle.name || '', position: vecOf(bot.vehicle) }
@@ -104,10 +106,7 @@ class LookAtOp extends Op {
     if (missing) return missing;
     const bot = this.ctx.bot;
     const args = this.args || {};
-    // 只传一个非数字值时按位置绑定会落到 x 上，那里装的是玩家名
-    const lone = loneValue(args);
-    const wanted = String(lone !== undefined && !Number.isFinite(Number(lone))
-      ? lone : (args.name || '')).trim();
+    const wanted = nameOf(args, ENTITY_KEYS);
     if (wanted) {
       const lower = wanted.toLowerCase();
       const target = findPlayerEntity(bot, wanted)
@@ -122,8 +121,8 @@ class LookAtOp extends Op {
     }
     const missed = notFoundResult(args);
     if (missed) return missed;
-    const point = pointOf(args);
-    await bot.lookAt(point, true);
+    const target = point(args);
+    await bot.lookAt(target, true);
     return { ok: true, data: { headline: '转头看向指定坐标' } };
   }
 }
@@ -161,7 +160,7 @@ class ReadSignOp extends Op {
     if (missing) return missing;
     const missed = notFoundResult(this.args);
     if (missed) return missed;
-    const position = pointOf(this.args);
+    const position = point(this.args);
     const block = this.ctx.bot.blockAt(position);
     if (!block) return { ok: false, code: 'no_block', reason: '该坐标没有方块' };
     if (!block.name || !block.name.includes('sign')) {
@@ -263,13 +262,13 @@ class InspectOp extends Op {
     if (missing) return missing;
     const bot = this.ctx.bot;
     const args = this.args || {};
-    const batch = Array.isArray(args.position);
-    if (!batch) {
+    const single = args.cells === undefined;
+    const raw = single ? [args] : cellsOf(args.cells);
+    if (single) {
       const missed = notFoundResult(args);
       if (missed) return missed;
     }
-    const raw = args.position === undefined ? [args] : cellsOf(args.position);
-    const cells = raw.slice(0, MAX_INSPECT).map((one) => placeReport(bot, pointOf(one)));
+    const cells = raw.slice(0, MAX_INSPECT).map((one) => placeReport(bot, point(one)));
     const first = cells[0];
     const label = `(${first.position.x}, ${first.position.y}, ${first.position.z}) 是 ${first.name}`;
     return { ok: true, data: {
@@ -323,58 +322,19 @@ function volumeHint(low, high, size, volume) {
   return `${head}；范围太大，先把范围缩到 32×32×32 以内再扫`;
 }
 
-/** 方块名清单：收数组，也收逗号或空格分隔的一串。 */
-function blockListOf(value) {
-  if (Array.isArray(value)) {
-    return value.map((one) => String(one).trim()).filter(Boolean);
-  }
-  if (typeof value === 'string') {
-    return value.split(/[,，\s]+/).map((one) => one.trim()).filter(Boolean);
-  }
-  return [];
-}
-
-/** 各轴半径，默认 8×4×8；负数与小数都归到非负整数。 */
-function radiusOf(value, fallback) {
-  const read = (one, index) => {
-    const raw = Array.isArray(value) ? value[index] : (value || {})[one];
-    const n = Math.round(Number(raw));
-    return Number.isFinite(n) ? Math.max(0, n) : fallback[index];
-  };
-  return [read('x', 0), read('y', 1), read('z', 2)];
-}
-
-/** 扫描范围：给对角就按对角，否则按中心与半径；闭区间，与 fill、dig_area 同口径。 */
+/** 扫描范围：给 area 或对角就按两角，否则按中心与半径；闭区间，与 fill、dig_area 同口径。 */
 function scanBounds(args, bot) {
-  if (['x1', 'y1', 'z1'].every((key) => args[key] !== undefined)) {
-    const from = pointOf(args, 'x1', 'y1', 'z1');
-    const to = pointOf(args, 'x2', 'y2', 'z2');
-    return {
-      low: new Vec3(Math.min(from.x, to.x), Math.min(from.y, to.y), Math.min(from.z, to.z)),
-      high: new Vec3(Math.max(from.x, to.x), Math.max(from.y, to.y), Math.max(from.z, to.z)),
-    };
-  }
+  const hasBox = args.area != null
+    || ['x1', 'y1', 'z1'].every((key) => args[key] !== undefined);
+  if (hasBox) return box(args);
   const center = args.center !== undefined
-    ? pointOf(args.center)
-    : (args.position !== undefined ? pointOf(args) : bot.entity.position.floored());
-  const [rx, ry, rz] = radiusOf(args.radius, [8, 4, 8]);
+    ? point(args.center)
+    : (args.position !== undefined ? point(args) : bot.entity.position.floored());
+  const [rx, ry, rz] = radii(args.radius);
   return {
     low: new Vec3(center.x - rx, center.y - ry, center.z - rz),
     high: new Vec3(center.x + rx, center.y + ry, center.z + rz),
   };
-}
-
-/** layout.at：收数字或数组，只保留落在该轴范围内的层，去重后升序。 */
-function planeListOf(value, low, high) {
-  const raw = Array.isArray(value) ? value : [value];
-  const out = [];
-  for (const one of raw) {
-    if (one === undefined || one === null) continue;
-    const n = Math.round(Number(one));
-    if (!Number.isFinite(n) || n < low || n > high || out.includes(n)) continue;
-    out.push(n);
-  }
-  return out.sort((left, right) => left - right);
 }
 
 /** 一段连续的整数坐标；给 layout 的 at 留空时取整层。 */
@@ -452,7 +412,7 @@ class ScanAreaOp extends Op {
     const wanted = new Set();
     if (mode === 'expect') {
       expected = String(args.block || '').trim();
-      for (const name of [expected, ...blockListOf(args.block_names)]) {
+      for (const name of [expected, ...blockNames(args.block_names)]) {
         if (name) wanted.add(name);
       }
       if (!wanted.size) {
@@ -471,12 +431,12 @@ class ScanAreaOp extends Op {
       return { ok: false, code: 'volume_exceeded',
         reason: volumeHint(low, high, size, volume) };
     }
-    const filter = new Set(blockListOf(args.block_names));
+    const filter = new Set(blockNames(args.block_names));
     const layoutArg = args.layout && typeof args.layout === 'object' ? args.layout : null;
     const layoutAxis = layoutArg && ['x', 'y', 'z'].includes(String(layoutArg.axis))
       ? String(layoutArg.axis) : 'y';
     const layoutAt = layoutArg
-      ? planeListOf(layoutArg.at, low[layoutAxis], high[layoutAxis]) : [];
+      ? levels(layoutArg.at, low[layoutAxis], high[layoutAxis]) : [];
     const cells = layoutArg ? new Map() : null;
 
     const counts = new Map();
@@ -546,7 +506,7 @@ class ScanAreaOp extends Op {
       }
     }
 
-    const box = `${size.x}×${size.y}×${size.z}`;
+    const shape = `${size.x}×${size.y}×${size.z}`;
     const unloadedNote = unloaded ? `，${unloaded} 格未加载` : '';
     const cutNote = truncated && truncatedAt
       ? `（只列到 ${truncatedAt.x},${truncatedAt.y},${truncatedAt.z}，缩小范围再扫）` : '';
@@ -568,7 +528,7 @@ class ScanAreaOp extends Op {
       const otherNote = others.length
         ? `，另有 ${others.length} 格${single ? '是别的方块' : '不在名单'}` : '';
       const label = single ? expected : `名单 ${wanted.size} 种`;
-      data.headline = `${box} 共 ${volume} 格里 ${present} 格是 ${label}`
+      data.headline = `${shape} 共 ${volume} 格里 ${present} 格是 ${label}`
         + `${missNote}${otherNote}${unloadedNote}${cutNote}`;
       data.block = single ? expected : '';
       data.block_names = single ? [] : [...wanted];
@@ -580,7 +540,7 @@ class ScanAreaOp extends Op {
       const ranked = [...counts.entries()].sort((left, right) => right[1] - left[1]);
       const kinds = ranked.slice(0, 5).map(([name, count]) => `${name} ${count}`);
       const more = ranked.length > 5 ? ` 等 ${ranked.length} 种` : '';
-      data.headline = `扫了 ${box} 共 ${volume} 格：空气 ${air}，有方块 ${volume - air - unloaded}`
+      data.headline = `扫了 ${shape} 共 ${volume} 格：空气 ${air}，有方块 ${volume - air - unloaded}`
         + `${mode === 'summary' ? '' : `，列出 ${blocks.length} 格`}${unloadedNote}${cutNote}`;
       data.block_types = Object.fromEntries(ranked);
       data.palette = palette;

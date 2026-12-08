@@ -2,8 +2,6 @@
 
 /** 通用小工具：坐标取整、等事件、按名字找物品与实体、可食物判定。 */
 
-const Vec3 = require('vec3');
-
 const EDIBLE_SUFFIXES = ('_cooked _baked _stew _soup _pie _roast _steak').split(' ');
 const EDIBLE_NAMES = new Set(('apple golden_apple bread carrot potato baked_potato '
   + 'beetroot beetroot_soup melon_slice sweet_berries glow_berries dried_kelp '
@@ -21,37 +19,6 @@ function vecOf(entity) {
     y: Math.round(y * 10) / 10,
     z: Math.round(z * 10) / 10,
   };
-}
-
-/**
- * 坐标参数：`{x,y,z}`、`{position:{x,y,z}}` 与 `[x,y,z]` 都收，也接 Vec3。
- * 所有收坐标的 op 都从这里取，脚本可以直接把上一个 op 的结果递进去。
- */
-function pointOf(args, a = 'x', b = 'y', c = 'z') {
-  const source = args || {};
-  const point = Array.isArray(source) ? { x: source[0], y: source[1], z: source[2] }
-    : (source.position || source);
-  const x = Number(point[a] !== undefined ? point[a] : point.x);
-  const y = Number(point[b] !== undefined ? point[b] : point.y);
-  const z = Number(point[c] !== undefined ? point[c] : point.z);
-  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
-    throw new Error('坐标不完整：写 {x, y, z}、{position:{x,y,z}}，'
-      + '或直接把上一个 op 的 position / 实体传进来');
-  }
-  return new Vec3(x, y, z);
-}
-
-/**
- * `look_at` 摊开传参时只剩一个给 `x` 的值：是数字就是 x 坐标，不是数字就是玩家名。
- * 命中返回这个值，用来判断该按名字还是按坐标解释。
- */
-function loneValue(args) {
-  const source = args || {};
-  if (source.name !== undefined || source.y !== undefined || source.z !== undefined
-      || source.position !== undefined) {
-    return undefined;
-  }
-  return source.x;
 }
 
 /**
@@ -246,7 +213,6 @@ function isEdible(item) {
   return EDIBLE_SUFFIXES.some((suffix) => item.name.includes(suffix.trim()));
 }
 
-/** 按 keys 顺序绑定位置参数，键名末尾的 `?` 是可选标记，绑定时去掉。 */
 /** 按 keys 顺序绑定位置参数，键名末尾的 `?` 是可选标记；多出来的值挂在 __extra 上报。 */
 function bindArgs(values, keys) {
   const list = keys || [];
@@ -328,9 +294,8 @@ function isCommandFeedback(text) {
 }
 
 module.exports = {
-  vecOf, pointOf, nameOf, argsOf, bindArgs, ENTITY_KEYS, ITEM_KEYS, requireBot,
+  vecOf, nameOf, argsOf, bindArgs, ENTITY_KEYS, ITEM_KEYS, requireBot,
   waitFor, waitForGoal, itemByName, findNearestBlock, findPlayerEntity, isEdible,
   unknownBlock, physicsStalled, haltPath, swingAt, LOW_OXYGEN, notFoundResult,
   explainError, TREE_BLOCK, treeLike, isVillager, isCommandFeedback,
-  loneValue,
 };

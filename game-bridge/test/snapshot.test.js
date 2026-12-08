@@ -146,6 +146,32 @@ test('空槽只数主背包，合成格与护甲不算空位', () => {
   assert.strictEqual(snap.inventory.full, true);
 });
 
+test('护甲、手持与逐堆物品各给各的剩余耐久', () => {
+  const slots = new Array(46).fill(null);
+  slots[5] = { name: 'iron_helmet', count: 1, slot: 5, maxDurability: 363, durabilityUsed: 100 };
+  slots[36] = { name: 'iron_pickaxe', count: 1, slot: 36, maxDurability: 250, durabilityUsed: 200 };
+  slots[37] = { name: 'iron_pickaxe', count: 1, slot: 37, maxDurability: 250, durabilityUsed: 40 };
+  slots[38] = { name: 'dirt', count: 3, slot: 38 };
+  slots[39] = { name: 'diamond_sword', count: 1, slot: 39, maxDurability: 1561, durabilityUsed: 0 };
+  const bot = makeBot({
+    inventory: { items: () => [slots[36], slots[37], slots[38], slots[39]], slots },
+    heldItem: slots[36],
+  });
+
+  const snap = envSnapshot(bot, ctx, 'standard');
+  assert.deepStrictEqual(snap.inventory.armor.head,
+    { name: 'iron_helmet', durability: { left: 263, max: 363 } });
+  assert.strictEqual(snap.inventory.armor.torso, null);
+  assert.deepStrictEqual(snap.inventory.held_item.durability, { left: 50, max: 250 });
+
+  const pickaxe = snap.inventory.items.find((row) => row.name === 'iron_pickaxe');
+  assert.deepStrictEqual(pickaxe.durability.map((row) => row.left), [50, 210]);
+  const dirt = snap.inventory.items.find((row) => row.name === 'dirt');
+  assert.deepStrictEqual(dirt.durability, []);
+  const sword = snap.inventory.items.find((row) => row.name === 'diamond_sword');
+  assert.deepStrictEqual(sword.durability, [{ slot: 39, left: 1561, max: 1561 }]);
+});
+
 function botEntity() {
   return {
     id: 1, position: new Vec3(0, 64, 0), velocity: new Vec3(0, 0, 0),

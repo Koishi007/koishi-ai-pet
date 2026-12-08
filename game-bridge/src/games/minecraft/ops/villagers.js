@@ -2,7 +2,8 @@
 
 /** 村民交易：查交易项与成交。 */
 
-const { vecOf, pointOf, isVillager } = require('../util');
+const { vecOf, isVillager } = require('../util');
+const { point } = require('../structures');
 const { walkNear } = require('../navigation');
 const { withDeadline } = require('../primitives');
 const perception = require('../perception');
@@ -26,7 +27,7 @@ function findVillager(bot, args) {
     return !best || distance < best.distance ? { entity, distance } : best;
   }, null);
   if (args.position !== undefined || args.x !== undefined) {
-    const dest = pointOf(args);
+    const dest = point(args);
     const pick = nearest(rows.filter((entity) =>
       entity.position.distanceTo(dest) <= VILLAGER_PICK));
     if (!pick) throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 附近 ${VILLAGER_PICK} 格内没有村民`);
