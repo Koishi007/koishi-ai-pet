@@ -8,6 +8,7 @@ from pet.playtogether.input_types import Delivery, register as register_type
 from pet.playtogether.minecraft.core import MinecraftAdapter
 from pet.playtogether.minecraft.minecraft_prompt import event_hint
 from pet.playtogether.minecraft.tools import OUTPUT_SCHEMA
+from pet.tools.context import TOOL_CTX
 from pet.tools.output import ToolOutputDefinition
 from pet.tools.registry import TOOL_REGISTRY
 
@@ -133,7 +134,8 @@ def _resolve(arg: str):
 
 
 def _start():
-    return start_playtogether(PLAYTOGETHER_ID)
+    """开始会话；模型工具调用带 tool_call_id，终端命令不带。"""
+    return start_playtogether(PLAYTOGETHER_ID, from_turn=bool(TOOL_CTX.current_call_id))
 
 
 def _stop():

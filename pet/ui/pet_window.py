@@ -840,6 +840,11 @@ class PetWindow(TransparentWindow):
                 dock_action.triggered.connect(lambda: self._dock_nearest())
                 menu.addAction(dock_action)
 
+            # 与 Ctrl+V、拖入共用 _paste_files
+            paste_action = QAction("粘贴剪切板")
+            paste_action.triggered.connect(self._paste_files)
+            menu.addAction(paste_action)
+
             menu.addSeparator()
 
         # 隐藏 / 退出

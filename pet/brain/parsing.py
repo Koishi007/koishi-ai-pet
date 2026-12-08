@@ -31,6 +31,10 @@ _TAGS: dict[str, re.Pattern] = {
 # 行首最多缓冲多少字符：超过仍未命中标签就按未知行处理，不再等标签
 _TAG_SCAN_LIMIT = 8
 
+# 思考正文上报的节流：攒够字符或过了间隔就发一次增量，调试面板据此边想边刷
+_REASONING_FLUSH_CHARS = 200
+_REASONING_FLUSH_MS = 200
+
 # 静音标记：Speech 行取这些值时不产出语音
 _SILENCE_MARKERS = ("none", "", "null", "无")
 
@@ -365,7 +369,12 @@ class BehaviorParser:
         finish_reason = None
         stream_usage = None
         received: list[str] = []  # 原始 content，供「未解析出字段」时的诊断日志
+        reasoning = []
         reasoning_len = 0
+        reasoning_pending: list[str] = []
+        reasoning_pending_len = 0
+        reasoning_sent_at = time.monotonic()
+        reasoning_started = False
 
         def _feed_text(text: str) -> None:
             """逐字符喂给行状态机，换行即结算一行。"""
@@ -382,36 +391,66 @@ class BehaviorParser:
                         pending.append(piece)
             self._emit_speech(tagger, pending, on_chunk)
 
-        for event in self.iter_stream_with_timeout(stream, total_timeout, cancel_check=cancel_check):
-            # 单条事件可能同时带正文与结束原因，各字段独立处理
-            if event.usage:
-                stream_usage = event.usage
-            if event.finish_reason:
-                finish_reason = event.finish_reason
+        def _flush_reasoning(force: bool = False) -> None:
+            """按字数或间隔把思考增量交给调试面板；force 用于收尾。"""
+            nonlocal reasoning_pending_len, reasoning_sent_at
+            if not reasoning_pending:
+                return
+            now = time.monotonic()
+            if not force and reasoning_pending_len < _REASONING_FLUSH_CHARS \
+                    and (now - reasoning_sent_at) * 1000 < _REASONING_FLUSH_MS:
+                return
+            text = "".join(reasoning_pending)
+            reasoning_pending.clear()
+            reasoning_pending_len = 0
+            reasoning_sent_at = now
+            self._note_reasoning(text, tag)
 
-            if event.reasoning:
-                reasoning_len += len(event.reasoning)
-            if event.content:
-                received.append(event.content)
-                _feed_text(normalizer.feed(event.content))
+        try:
+            for event in self.iter_stream_with_timeout(stream, total_timeout, cancel_check=cancel_check):
+                # 单条事件可能同时带正文与结束原因，各字段独立处理
+                if event.usage:
+                    stream_usage = event.usage
+                if event.finish_reason:
+                    finish_reason = event.finish_reason
 
-            delta = event.tool_call
-            if delta is not None:
-                idx = delta.index
-                if idx not in tool_calls_map:
-                    tool_calls_map[idx] = {"id": "", "name": "", "arguments": ""}
-                if delta.id:
-                    tool_calls_map[idx]["id"] = delta.id
-                if delta.name:
-                    tool_calls_map[idx]["name"] = delta.name
-                if delta.thought_signature:
-                    tool_calls_map[idx]["thought_signature"] = delta.thought_signature
-                if delta.arguments:
-                    # complete 为真表示该序号已完整到达，替换而不是追加
-                    if delta.complete:
-                        tool_calls_map[idx]["arguments"] = delta.arguments
+                if event.reasoning:
+                    reasoning_len += len(event.reasoning)
+                    reasoning.append(event.reasoning)
+                    reasoning_pending.append(event.reasoning)
+                    reasoning_pending_len += len(event.reasoning)
+                    if reasoning_started:
+                        _flush_reasoning()
                     else:
-                        tool_calls_map[idx]["arguments"] += delta.arguments
+                        # 首个片段立刻送出，面板马上能看到模型开始思考
+                        reasoning_started = True
+                        _flush_reasoning(force=True)
+                if event.content:
+                    received.append(event.content)
+                    _feed_text(normalizer.feed(event.content))
+
+                delta = event.tool_call
+                if delta is not None:
+                    idx = delta.index
+                    if idx not in tool_calls_map:
+                        tool_calls_map[idx] = {"id": "", "name": "", "arguments": ""}
+                    if delta.id:
+                        tool_calls_map[idx]["id"] = delta.id
+                    if delta.name:
+                        tool_calls_map[idx]["name"] = delta.name
+                    if delta.thought_signature:
+                        tool_calls_map[idx]["thought_signature"] = delta.thought_signature
+                    if delta.arguments:
+                        # complete 为真表示该序号已完整到达，替换而不是追加
+                        if delta.complete:
+                            tool_calls_map[idx]["arguments"] = delta.arguments
+                        else:
+                            tool_calls_map[idx]["arguments"] += delta.arguments
+        finally:
+            # 超时与取消也把已收到的思考交给调试面板
+            _flush_reasoning(force=True)
+            if reasoning:
+                self._note_reasoning("", tag, final=True)
 
         _feed_text(normalizer.flush())
         if tagger.line.strip():
@@ -439,6 +478,18 @@ class BehaviorParser:
             logger.warning(f"[Behavior] [{tag}] 响应未解析出字段：{counts}"
                            f"；正文：{raw[:_UNPARSED_SAMPLE_LIMIT]!r}")
         return raw, usable
+
+    def _note_reasoning(self, text: str, tag: str, final: bool = False) -> None:
+        """把思考增量交给调试通道；不进 raw，也不进历史。"""
+        if not text and not final:
+            return
+        hook = getattr(self._sink, "note_reasoning", None)
+        if hook is None:
+            return
+        try:
+            hook(text, tag, final)
+        except Exception:
+            logger.debug(f"[Behavior] note reasoning failed ({tag})", exc_info=True)
 
     def iter_stream_with_timeout(self, stream, total_timeout: float,
                                  cancel_check: Optional[Callable[[], bool]] = None):

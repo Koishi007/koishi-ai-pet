@@ -101,7 +101,7 @@ def can_auto_install(missing: list[MissingDependency]) -> bool:
 
 
 def _stale_turn_reply(session):
-    """会话已结束时挡住 start；stop 由 `has_active_session()` 兜住。"""
+    """会话结束后拦下模型回合的 start 调用。"""
     token = session.current_turn_token()
     if token is not None and not session.token_current(token):
         return {"headline": "这一轮已经结束，不再改动一起玩会话",
@@ -109,12 +109,13 @@ def _stale_turn_reply(session):
     return None
 
 
-def start_playtogether(playtogether_id: str):
-    """起会话：切窗口、拉起桥、把 op 清单注册成工具。"""
+def start_playtogether(playtogether_id: str, from_turn: bool = False):
+    """起会话：切窗口、拉起桥、把 op 清单注册成工具；`from_turn` 为真时校验回合是否仍有效。"""
     session = get_playtogether_session()
-    stale = _stale_turn_reply(session)
-    if stale is not None:
-        return stale
+    if from_turn:
+        stale = _stale_turn_reply(session)
+        if stale is not None:
+            return stale
     if session.has_active_session():
         return {"headline": "已经在一起玩，先结束当前会话"}
 

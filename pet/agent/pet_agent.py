@@ -67,6 +67,7 @@ class PetAgent(QObject):
     speak_stream_start = Signal(object)
     speak_stream_chunk = Signal(object, str)
     speak_stream_end   = Signal(object, int)
+    reasoning_logged   = Signal(str, str, bool)  # (tag, 思考增量, 是否本轮结束)，只给调试面板
     speak_stream_discard = Signal()  # 修复轮前作废已流出的半截台词
     speech_finish_requested = Signal()  # 抢占时收尾：已收到的台词继续播完
     llm_loading        = Signal(bool)  # True=开始等待, False=结束
@@ -92,7 +93,7 @@ class PetAgent(QObject):
         self.mood = Mood(parent=self)
         self._dock_side = ""
         self._food_tool_was_enabled = False
-        self.behavior = Behavior(memory_store=self.memory_store, screen_reader=self.screen_reader, vitals=self.vitals, mood=self.mood, recent_events_fn=self.recent_events, once_events_fn=self.take_once_events, progress_fn=self.note_brain_progress, dock_side_fn=lambda: self._dock_side, repair_fn=self._discard_stream_for_repair)
+        self.behavior = Behavior(memory_store=self.memory_store, screen_reader=self.screen_reader, vitals=self.vitals, mood=self.mood, recent_events_fn=self.recent_events, once_events_fn=self.take_once_events, progress_fn=self.note_brain_progress, dock_side_fn=lambda: self._dock_side, repair_fn=self._discard_stream_for_repair, reasoning_fn=self._emit_reasoning)
         self.scheduler = Scheduler(self)
         self.state_machine = StateMachine(parent=self)
         self.state_machine.state_changed.connect(self.state_changed)
@@ -618,6 +619,10 @@ class PetAgent(QObject):
         if self._brain_busy_since is not None:
             self._brain_progress_ts = time.monotonic()
 
+    def _emit_reasoning(self, text: str, tag: str, final: bool = False) -> None:
+        """思考增量转给调试面板；跨线程由 Qt 排队。"""
+        self.reasoning_logged.emit(tag, text, final)
+
     def brain_idle_seconds(self) -> float | None:
         """脑线程占用状态下「无进展」的秒数；空闲/休眠返回 None"""
         if self._brain_busy_since is None:
@@ -642,24 +647,35 @@ class PetAgent(QObject):
         self.notify_requested.emit("状态恢复", "LLM调用疑似挂死，已强制恢复", 5000)
 
     def can_interrupt(self) -> bool:
-        """是否存在可中断的调用：只看当前线程，退休线程已在取消路径上。"""
-        return self._thread is not None and self._thread.isRunning()
+        """桌面脑线程在跑，或一起玩会话有一轮在计算。"""
+        if self._thread is not None and self._thread.isRunning():
+            return True
+        try:
+            return bool(playtogether_active() and get_playtogether_session().busy)
+        except Exception:
+            return False
 
     def is_current_call(self, token) -> bool:
         """token 是否仍属于当前调用；被中断或被新调用顶替即为 False。"""
         return self._call_token is token
 
     def interrupt_current_call(self, reason: str = "user") -> bool:
-        """中断当前调用：取消脑线程并回到 IDLE；没有可中断的调用时返回 False"""
+        """取消脑线程或作废一起玩在途那一轮，回到 IDLE；没有可中断的调用返回 False。"""
         if not self.can_interrupt():
             return False
         ts = datetime.now().strftime("%H:%M:%S")
-        thread, worker = self._thread, self._worker
-        self._request_cancel()  # 不等待：令牌失效 + 请求线程退出，线程交给 _retire 回收
-        self.reject_pending_confirms(reason)
-        self._retire(thread, worker)
-        self._thread = None
-        self._worker = None
+        if self._thread is not None and self._thread.isRunning():
+            thread, worker = self._thread, self._worker
+            self._request_cancel()  # 不等待：令牌失效 + 请求线程退出，线程交给 _retire 回收
+            self.reject_pending_confirms(reason)
+            self._retire(thread, worker)
+            self._thread = None
+            self._worker = None
+        try:
+            if playtogether_active():
+                get_playtogether_session().abort_current("手动中断")
+        except Exception as e:
+            logger.warning(f"[PetAgent] playtogether abort failed: {e}")
         self.state_machine.force(PetState.IDLE)
         self.set_llm_loading(False)
         self.behavior.reset_active_tool_groups()

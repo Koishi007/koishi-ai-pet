@@ -72,7 +72,7 @@ class Behavior(BrainMixin):
 
     def __init__(self, memory_store=None, screen_reader=None, vitals=None, mood=None,
                  recent_events_fn=None, once_events_fn=None, progress_fn=None,
-                 dock_side_fn=None, repair_fn=None):
+                 dock_side_fn=None, repair_fn=None, reasoning_fn=None):
         db_path = memory_store.db_path if memory_store else None
         super().__init__(db_path=db_path)
         self._llm = LLMClient()
@@ -83,6 +83,8 @@ class Behavior(BrainMixin):
         self._progress_fn = progress_fn
         # 修复轮开始前的回调：作废已流出的半截台词，避免补写时重复播出
         self._repair_fn = repair_fn
+        # 思考正文回调：只给调试面板看，不进历史
+        self._reasoning_fn = reasoning_fn
         self._lock = threading.RLock()
         self._counter_lock = threading.Lock()  # 仅保护 _rounds_without_user，避免主线程等待 LLM 长锁
         self._rounds_without_user = 0
@@ -163,6 +165,15 @@ class Behavior(BrainMixin):
     def note_finish_reason(self, reason: str):
         """接住本轮响应的结束原因（解析器上报），供修复轮判断失败性质。"""
         self._last_finish_reason = reason
+
+    def note_reasoning(self, text: str, tag: str = "", final: bool = False):
+        """思考增量交给调试面板；不进历史，也不回传模型。"""
+        if not self._reasoning_fn or (not text and not final):
+            return
+        try:
+            self._reasoning_fn(text, tag, final)
+        except Exception:
+            pass
 
     @property
     def _last_unparsed(self) -> str:

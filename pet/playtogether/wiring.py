@@ -27,7 +27,10 @@ PLAYTOGETHER_GROUPS = frozenset({PLAYTOGETHER_TOOL_GROUP})
 
 
 class _StreamSink:
-    """流式解析器要的最小落点：结束原因与未解析样本只记日志。"""
+    """流式解析器要的最小落点：结束原因与未解析样本只记日志，思考正文转调试面板。"""
+
+    def __init__(self, agent=None):
+        self._agent = agent
 
     def note_finish_reason(self, reason):
         logger.debug(f"[playtogether] finish_reason: {reason}")
@@ -37,6 +40,12 @@ class _StreamSink:
 
     def note_unparsed(self, sample: str):
         logger.debug(f"[playtogether] unparsed sample: {sample[:80]!r}")
+
+    def note_reasoning(self, text: str, tag: str = "", final: bool = False):
+        """思考增量只给调试面板，不进上下文。"""
+        signal = getattr(self._agent, "reasoning_logged", None)
+        if signal is not None and (text or final):
+            signal.emit(tag or "playtogether", text, final)
 
 
 class PlaytogetherWiring:
@@ -329,7 +338,7 @@ class PlaytogetherWiring:
             messages, max_tokens=output_budget("playtogether", has_tools=bool(tools)),
             tools=tools, thinking=None)
         raw, calls = parse_stream_chunks(
-            stream, config.LLM_STREAM_TIMEOUT, _StreamSink(),
+            stream, config.LLM_STREAM_TIMEOUT, _StreamSink(self._agent),
             tag="playtogether", action_fallback=False)
         return raw, ordered_tool_calls(calls)
 

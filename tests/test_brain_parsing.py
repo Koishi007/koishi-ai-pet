@@ -26,12 +26,13 @@ from pet.brain.parsing import (
 
 
 class _Sink:
-    """只记录进展上报、未解析正文与结束原因的最小 sink。"""
+    """只记录进展上报、未解析正文、结束原因与思考正文的最小 sink。"""
 
     def __init__(self):
         self.progress = 0
         self.unparsed = []
         self.finish_reasons = []
+        self.reasoning = []
 
     def note_progress(self):
         self.progress += 1
@@ -41,6 +42,9 @@ class _Sink:
 
     def note_finish_reason(self, reason):
         self.finish_reasons.append(reason)
+
+    def note_reasoning(self, text, tag="", final=False):
+        self.reasoning.append((text, final))
 
 
 def _chunks(*pieces: str) -> list:
@@ -613,3 +617,27 @@ class TestInlineTags:
         normalizer = InlineTagNormalizer()
         assert normalizer.feed("Spee") == ""
         assert normalizer.flush() == "Spee"
+
+
+class TestStreamReasoning:
+    def test_reasoning_streams_and_marks_end(self):
+        sink = _Sink()
+        stream = [StreamEvent(reasoning="先看血"), StreamEvent(reasoning="，再决定"),
+                  StreamEvent(content="Speech: 好")]
+        parse_stream_chunks(stream, total_timeout=5.0, sink=sink, tag="test")
+
+        assert "".join(text for text, _ in sink.reasoning) == "先看血，再决定"
+        assert sink.reasoning[-1] == ("", True)
+
+    def test_large_reasoning_flushes_before_end(self):
+        sink = _Sink()
+        stream = [StreamEvent(reasoning="x" * 250), StreamEvent(content="Speech: 好")]
+        parse_stream_chunks(stream, total_timeout=5.0, sink=sink, tag="test")
+
+        assert any(text and not final for text, final in sink.reasoning)
+
+    def test_no_reasoning_leaves_sink_empty(self):
+        sink = _Sink()
+        _collect("Speech: 好", sink=sink)
+
+        assert sink.reasoning == []
