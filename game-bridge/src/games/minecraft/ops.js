@@ -95,8 +95,8 @@ const OPS = {
   },
   attack: {
     op: AttackOp, timeout: 20,
-    args: { name: 'string' },
-    brief: '打 16 格内的目标，追近后持续攻击到目标倒下或到时限',
+    args: { name: 'string?' },
+    brief: '打 16 格内的目标，追近后持续攻击到目标倒下或到时限；不传 name 时打最近的敌对生物',
     returns: "{target, hits, switched, retreated, weapon, position}",
   },
   find_blocks: {
@@ -119,11 +119,16 @@ const OPS = {
     // 对角坐标与 center + radius 二选一；闭区间，与 fill、dig_area 同口径
     args: { x1: 'number?', y1: 'number?', z1: 'number?', x2: 'number?', y2: 'number?',
             z2: 'number?', center: 'array?', radius: 'array?',
-            mode: 'string?', block: 'string?', block_names: 'array?', position: 'array?' },
-    brief: '扫一片长方体：mode 取 summary 只统计、sparse 列坐标、expect 用 block 核对缺口',
+            mode: 'string?', block: 'string?', block_names: 'array?', position: 'array?',
+            layout: 'object?' },
+    brief: '扫一片长方体，坐标与 layout 都用对象传，例如 '
+      + 'scan_area({x1:825,y1:71,z1:-1390,x2:835,y2:77,z2:-1383, layout:{axis:\'y\', at:[72]}})。'
+      + 'summary 只统计、sparse 列坐标、expect 用 block 或 block_names 核对缺口；'
+      + 'sparse 跳过空气，未加载的格不进 blocks，墙面形状读 layout.rows',
     returns: '{origin:{x,y,z}, size:{x,y,z}, volume, air, unloaded, complete, truncated, '
       + 'truncated_at:{x,y,z}, block_types, palette, blocks:[[dx,dy,dz,palette下标]], '
-      + 'present, missing:[{x,y,z}], extra:[{position:{x,y,z}, name}]}',
+      + 'present, counts:{方块名:格数}, missing:[{x,y,z}], extra:[{position:{x,y,z}, name}], '
+      + 'layout:{axis, at:[坐标], rows:["y=71 z=-1387 x825..835: CCC"], legend:{字符:方块名}}}',
   },
   voxel_snapshot: {
     op: VoxelSnapshotOp, timeout: 10,
@@ -435,35 +440,14 @@ function signatureOf(args) {
     .join(' ');
 }
 
-/** 返回结构的字段名：只列前几个，多的用 +N 交代，细节查 guidance。 */
-function returnsOf(returns, limit = 5) {
-  const text = String(returns || '').trim();
-  const keys = [];
-  const inner = text.startsWith('{') ? text.slice(1, text.lastIndexOf('}')) : '';
-  let depth = 0;
-  let buf = '';
-  for (const ch of inner) {
-    if (ch === '{' || ch === '[') depth += 1;
-    if (ch === '}' || ch === ']') depth -= 1;
-    if (ch === ',' && depth === 0) { keys.push(buf); buf = ''; continue; }
-    buf += ch;
-  }
-  if (buf) keys.push(buf);
-  const names = keys.map((row) => row.trim().split(/[:\s|]/)[0].replace(/[{}[\]]/g, ''))
-    .filter(Boolean);
-  if (!names.length) return '';
-  if (names.length <= limit) return names.join(',');
-  return `${names.slice(0, limit).join(',')},+${names.length - limit}`;
-}
-
-/** 全量 op 清单：脚本里可调的每个 op 的名称、参数、返回结构与用途，供模型逐轮查阅。 */
+/** 全量 op 清单：脚本里可调的每个 op 的名称、参数、完整回执结构与用途，供模型逐轮查阅。 */
 function catalog() {
   return Object.entries(OPS).map(([name, entry]) => ({
     name,
     args: { ...(entry.args || {}), timeoutMs: 'number?' },
     returns: entry.returns || '',
     signature: signatureOf(entry.args),
-    ret: returnsOf(entry.returns),
+    ret: String(entry.returns || '').trim(),
     brief: entry.brief || '',
     scriptable: entry.scriptable !== false,
     timeout: entry.timeout || 0,

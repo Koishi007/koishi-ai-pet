@@ -2,7 +2,7 @@
 
 /** 事件映射：mineflayer 的 bot 事件转成桥的输入类型。不产生动作，只报事实。 */
 
-const { vecOf } = require('./util');
+const { vecOf, isCommandFeedback } = require('./util');
 const { abortRunning } = require('./running');
 const { log } = require('../../log');
 const perception = require('./perception');
@@ -310,6 +310,7 @@ function attachHandlers(ctx, hooks) {
     if (!username || username === bot.username) return;
     if (!(bot.players && username in bot.players)) return;
     if (typeof message === 'string' && message.trim().startsWith('/')) return;
+    if (isCommandFeedback(message)) return;
     perception.pushChat(ctx.state, username, message);
     const addressed = typeof message === 'string'
       && message.toLowerCase().includes(String(bot.username || '').toLowerCase());
@@ -399,6 +400,8 @@ function attachHandlers(ctx, hooks) {
         key: 'hurt',
       });
       if (attacker) {
+        // 记下明确的攻击者，attack 在循环里据此转火
+        ctx.lastHurt = { name: attacker.name, entity: attacker, at: Date.now() };
         // 挨打不中止脚本：正在还手时被打断会让战斗半途而废，让脚本自己跑完
         ctx.emit('hurt_source', {
           headline: `打你的是 ${who}`,

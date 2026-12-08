@@ -300,10 +300,37 @@ function isVillager(entity) {
   return Boolean(entity && String(entity.name || '').toLowerCase() === 'villager');
 }
 
+// 服务端把命令回执当玩家发言广播时的开头；命中就不算玩家原话
+const COMMAND_FEEDBACK = [
+  /^Set own game mode to .+$/i,
+  /^Set \S+'?s game mode to .+$/i,
+  /^Changed \S+'?s game mode to .+$/i,
+  /^Gave .+ to \S+$/i,
+  /^Teleported .+ to [-\d., ]+$/i,
+  /^Set the time to \d+$/i,
+  /^Killed \S+$/i,
+  /^Added .+ to \S+$/i,
+  /^Removed .+ from \S+$/i,
+  /^You have \d+ experience( levels)?$/i,
+  /^Set \S+'?s spawn point to .+$/i,
+  /^Game rule .+ has been updated to .+$/i,
+  /^Toggled .+$/i,
+  /^Applied .+$/i,
+  /^Enabled .+$/i,
+  /^Disabled .+$/i,
+];
+
+/** 是否为服务端命令回执；这类文本会被某些服务端当玩家发言广播。 */
+function isCommandFeedback(text) {
+  const body = String(text || '').trim();
+  if (!body) return false;
+  return COMMAND_FEEDBACK.some((pattern) => pattern.test(body));
+}
+
 module.exports = {
   vecOf, pointOf, nameOf, argsOf, bindArgs, ENTITY_KEYS, ITEM_KEYS, requireBot,
   waitFor, waitForGoal, itemByName, findNearestBlock, findPlayerEntity, isEdible,
   unknownBlock, physicsStalled, haltPath, swingAt, LOW_OXYGEN, notFoundResult,
-  explainError, TREE_BLOCK, treeLike, isVillager,
+  explainError, TREE_BLOCK, treeLike, isVillager, isCommandFeedback,
   loneValue,
 };

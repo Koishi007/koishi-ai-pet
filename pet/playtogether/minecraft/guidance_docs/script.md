@@ -116,6 +116,17 @@ return `补了 ${put.placed} 格，还缺 ${after.missing.length} 格${left ? `�
 
 `extra` 是放着别的方块的位置，可能是刻意留的门或造型，先看清 `name` 再决定补不补。
 
+墙由几种材料拼成时用 `block_names` 一次列全：`counts` 给每种材料的格数，`missing` 仍是空气格，`extra` 是名单外的方块。
+
+要看墙面形状，`sparse` 或 `summary` 加 `layout`。`axis` 选切面方向，`at` 列要看的层，省略时给该轴全部层：
+
+```js
+const face = await bot.scan_area({ ...box, layout: { axis: 'y', at: [71, 72, 73] } });
+return face.layout.rows.join('\n');
+```
+
+`layout.rows` 每行一层：行首是固定坐标与行内轴的起止，行内按该轴递增。`.` 是空气，`?` 是未加载，其余字符与方块名的对照在 `layout.legend`。缺口坐标仍由 `expect` 的 `missing` 给，两件事分开调。
+
 缺口超过 64 处时 `truncated` 为真，`truncated_at` 说明列到哪一格为止。此时缩小范围分次扫，或从 `truncated_at` 之后接着扫。范围超过 32768 格会被直接拒绝，回执里的切法与第一段调用可照抄。
 
 ## 示例：多条件等待

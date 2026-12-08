@@ -24,6 +24,8 @@ const MONSTER_RADIUS = 8;
 const ATTACK_RANGE = 16;
 const ATTACK_REACH = 4;
 const ATTACK_COOLDOWN_MS = 600;
+// 挨打后多久内仍然转火攻击者
+const HURT_TURN_MS = 3000;
 
 // 打不动的生物：近战贴身只会送命，直接拒绝并给出方向
 const UNMELEEABLE = {
@@ -339,7 +341,21 @@ class AttackOp extends Op {
   async execute() {
   
     const bot = this.ctx.bot;
-    const wanted = nameOf(this.args, ENTITY_KEYS);
+    let wanted = nameOf(this.args, ENTITY_KEYS);
+    let autoTarget = null;
+    // 不传名字时打最近的敌对生物；没有就返回空结果，不打断脚本
+    if (!wanted) {
+      const near = perception.hostilesNear(bot, ATTACK_RANGE)[0];
+      if (!near) {
+        return { ok: true, data: {
+          headline: `附近 ${ATTACK_RANGE} 格内没有敌对生物`,
+          target: '', hits: 0, switched: false, retreated: false,
+          position: vecOf(bot.entity),
+        } };
+      }
+      wanted = near.name;
+      autoTarget = near.entity;
+    }
     const weapon = bestWeapon(bot);
     let equipped = '';
     if (weapon && (!bot.heldItem || bot.heldItem.name !== weapon.name)) {
@@ -347,7 +363,8 @@ class AttackOp extends Op {
       equipped = weapon.name;
     }
     // 玩家实体的 name 恒为 'player'，先按 username 找人，再退回实体类型名
-    let target = findPlayerEntity(bot, wanted)
+    let target = autoTarget
+      || findPlayerEntity(bot, wanted)
       || Object.values(bot.entities).find(
         (entity) => entity !== bot.entity && entity.name === wanted);
     if (!target) throw new Error(`附近没有 ${wanted}`);
@@ -378,6 +395,18 @@ class AttackOp extends Op {
     while (true) {
       if (this.cancelled) throw new Error('已取消');
       if (this.remainingMs() <= 0) break;
+      // 挨打先转火：3 秒内有明确的敌对攻击者，就改打它
+      const hurt = this.ctx.lastHurt;
+      if (hurt && hurt.entity && Date.now() - hurt.at <= HURT_TURN_MS
+          && hurt.entity !== target) {
+        const threat = perception.hostilesNear(bot, ATTACK_RANGE)
+          .find((item) => item.entity === hurt.entity);
+        if (threat) {
+          target = threat.entity;
+          wanted = threat.name;
+          switched = true;
+        }
+      }
       // 目标死了或跑出索敌范围：换同类，没有就结束
       if (!inRange(bot, target, ATTACK_RANGE)) {
         const next = nearestSameKind(bot, wanted, target, ATTACK_RANGE);

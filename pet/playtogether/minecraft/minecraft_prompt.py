@@ -38,7 +38,7 @@ def turn_steps(dialog: bool = False) -> str:
     return _SCENE_STEPS["dialog" if dialog else "self"]
 
 
-# op 按用途分组，单行只留名字与参数；每条 op 的说明与返回结构在 guidance 各主题里
+# op 按用途分组，单行给名字、参数与回执字段；用法细节在 guidance 各主题里
 _OP_GROUPS = (
     ("查询", ("state", "players", "find_blocks", "recipe", "scoreboard", "read_sign")),
     ("移动", ("goto", "goto_block", "explore", "follow", "stop_follow")),
@@ -54,7 +54,7 @@ _OP_GROUPS = (
 
 
 def _op_line(op: dict) -> str:
-    """`name(签名) -> 返回字段：简短用途`；签名与字段由桥侧压好，这里只拼一行。"""
+    """`name(签名) -> 回执结构：简短用途`；签名与结构由桥侧压好，这里只拼一行。"""
     name = op.get("name")
     sig = str(op.get("signature") or "")
     ret = str(op.get("ret") or "")
@@ -73,7 +73,8 @@ def catalog_text(catalog) -> str:
     lines = ["可用 op：`await bot.<名>(参数)`。",
              "签名读法：只写名字的是数字，`str`、`bool`、`obj`、`arr` 为其他类型，"
              "末尾 `?` 表示可选，同类参数合并写成 `str:name,item`；"
-             "`->` 后为回执字段，`+N` 表示还有 N 个未列出，细节查 `guidance` 对应主题。"]
+             "参数超过三个的 op 用对象传，位置顺序不可靠；"
+             "`->` 后为完整回执结构，`{}` 与 `[]` 里是字段和元素形态。"]
     listed = set()
     for label, names in _OP_GROUPS:
         rows = [_op_line(ops[name]) for name in names if name in ops]

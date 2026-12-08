@@ -364,6 +364,78 @@ function scanBounds(args, bot) {
   };
 }
 
+/** layout.at：收数字或数组，只保留落在该轴范围内的层，去重后升序。 */
+function planeListOf(value, low, high) {
+  const raw = Array.isArray(value) ? value : [value];
+  const out = [];
+  for (const one of raw) {
+    if (one === undefined || one === null) continue;
+    const n = Math.round(Number(one));
+    if (!Number.isFinite(n) || n < low || n > high || out.includes(n)) continue;
+    out.push(n);
+  }
+  return out.sort((left, right) => left - right);
+}
+
+/** 一段连续的整数坐标；给 layout 的 at 留空时取整层。 */
+function rangeOf(low, high) {
+  const out = [];
+  for (let v = low; v <= high; v += 1) out.push(v);
+  return out;
+}
+
+/** 每个材料分配一个字符：先取名字里第一个空闲字母，用完换字母表与数字。 */
+function layoutChars(names) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const used = new Set(['.']);
+  const table = new Map();
+  for (const name of names) {
+    const letters = name.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const ch = [...letters].find((one) => !used.has(one))
+      || [...alphabet].find((one) => !used.has(one)) || '?';
+    used.add(ch);
+    table.set(name, ch);
+  }
+  return table;
+}
+
+/** 一格的字符：空气是点，未加载是问号。 */
+function cellChar(cells, chars, x, y, z) {
+  const name = cells.get(`${x},${y},${z}`);
+  if (name === null || name === undefined) return '?';
+  if (AIR_NAMES.has(name)) return '.';
+  return chars.get(name) || '?';
+}
+
+/** 按轴切平面：每层每个坐标一行，行首带该行固定不变的两个坐标。 */
+function layoutRows(cells, chars, low, high, axis, planes) {
+  const rows = [];
+  for (const plane of planes) {
+    if (axis === 'y') {
+      for (let z = low.z; z <= high.z; z += 1) {
+        const line = [];
+        for (let x = low.x; x <= high.x; x += 1) line.push(cellChar(cells, chars, x, plane, z));
+        rows.push(`y=${plane} z=${z} x${low.x}..${high.x}: ${line.join('')}`);
+      }
+      continue;
+    }
+    if (axis === 'x') {
+      for (let y = high.y; y >= low.y; y -= 1) {
+        const line = [];
+        for (let z = low.z; z <= high.z; z += 1) line.push(cellChar(cells, chars, plane, y, z));
+        rows.push(`x=${plane} y=${y} z${low.z}..${high.z}: ${line.join('')}`);
+      }
+      continue;
+    }
+    for (let y = high.y; y >= low.y; y -= 1) {
+      const line = [];
+      for (let x = low.x; x <= high.x; x += 1) line.push(cellChar(cells, chars, x, y, plane));
+      rows.push(`z=${plane} y=${y} x${low.x}..${high.x}: ${line.join('')}`);
+    }
+  }
+  return rows;
+}
+
 /** 扫一片长方体的方块：统计、列出坐标，或核对还缺哪些格。 */
 class ScanAreaOp extends Op {
   async execute() {
@@ -377,14 +449,20 @@ class ScanAreaOp extends Op {
         reason: `mode 只有 summary、sparse、expect 三种，收到的是 ${mode}` };
     }
     let expected = '';
+    const wanted = new Set();
     if (mode === 'expect') {
       expected = String(args.block || '').trim();
-      if (!expected) {
-        return { ok: false, code: 'bad_args',
-          reason: 'expect 模式要给 block：说明这片区域应该是什么方块' };
+      for (const name of [expected, ...blockListOf(args.block_names)]) {
+        if (name) wanted.add(name);
       }
-      const bad = unknownBlock(bot, expected);
-      if (bad) return { ok: false, code: 'unknown_block', reason: bad };
+      if (!wanted.size) {
+        return { ok: false, code: 'bad_args',
+          reason: 'expect 模式要给 block 或 block_names：说明这片区域应该是什么方块' };
+      }
+      for (const name of wanted) {
+        const bad = unknownBlock(bot, name);
+        if (bad) return { ok: false, code: 'unknown_block', reason: bad };
+      }
     }
     const { low, high } = scanBounds(args, bot);
     const size = { x: high.x - low.x + 1, y: high.y - low.y + 1, z: high.z - low.z + 1 };
@@ -394,8 +472,15 @@ class ScanAreaOp extends Op {
         reason: volumeHint(low, high, size, volume) };
     }
     const filter = new Set(blockListOf(args.block_names));
+    const layoutArg = args.layout && typeof args.layout === 'object' ? args.layout : null;
+    const layoutAxis = layoutArg && ['x', 'y', 'z'].includes(String(layoutArg.axis))
+      ? String(layoutArg.axis) : 'y';
+    const layoutAt = layoutArg
+      ? planeListOf(layoutArg.at, low[layoutAxis], high[layoutAxis]) : [];
+    const cells = layoutArg ? new Map() : null;
 
     const counts = new Map();
+    const hits = new Map();
     const palette = [];
     const paletteIndex = new Map();
     const blocks = [];
@@ -417,12 +502,17 @@ class ScanAreaOp extends Op {
           const isAir = AIR_NAMES.has(block.name);
           if (isAir) air += 1;
           const name = isAir ? 'air' : block.name;
+          if (cells) cells.set(`${x},${y},${z}`, name);
           if (!filter.size || filter.has(name)) {
             counts.set(name, (counts.get(name) || 0) + 1);
           }
 
           if (mode === 'expect') {
-            if (name === expected) { present += 1; continue; }
+            if (wanted.has(name)) {
+              present += 1;
+              hits.set(name, (hits.get(name) || 0) + 1);
+              continue;
+            }
             // 空位是缺口；放着别的方块单列，可能是刻意留的造型
             const room = isAir
               ? gaps.length < MAX_SCAN_MISSING
@@ -471,34 +561,49 @@ class ScanAreaOp extends Op {
     };
     if (truncated) base.truncated_at = truncatedAt;
 
+    const data = { ...base };
     if (mode === 'expect') {
+      const single = wanted.size === 1;
       const missNote = gaps.length ? `，缺 ${gaps.length} 格` : '，没有缺口';
-      const otherNote = others.length ? `，另有 ${others.length} 格是别的方块` : '';
-      return { ok: true, data: {
-        ...base,
-        headline: `${box} 共 ${volume} 格里 ${present} 格是 ${expected}`
-          + `${missNote}${otherNote}${unloadedNote}${cutNote}`,
-        block: expected,
-        present,
-        missing: gaps,
-        extra: others,
-      } };
+      const otherNote = others.length
+        ? `，另有 ${others.length} 格${single ? '是别的方块' : '不在名单'}` : '';
+      const label = single ? expected : `名单 ${wanted.size} 种`;
+      data.headline = `${box} 共 ${volume} 格里 ${present} 格是 ${label}`
+        + `${missNote}${otherNote}${unloadedNote}${cutNote}`;
+      data.block = single ? expected : '';
+      data.block_names = single ? [] : [...wanted];
+      data.present = present;
+      if (!single) data.counts = Object.fromEntries(hits);
+      data.missing = gaps;
+      data.extra = others;
+    } else {
+      const ranked = [...counts.entries()].sort((left, right) => right[1] - left[1]);
+      const kinds = ranked.slice(0, 5).map(([name, count]) => `${name} ${count}`);
+      const more = ranked.length > 5 ? ` 等 ${ranked.length} 种` : '';
+      data.headline = `扫了 ${box} 共 ${volume} 格：空气 ${air}，有方块 ${volume - air - unloaded}`
+        + `${mode === 'summary' ? '' : `，列出 ${blocks.length} 格`}${unloadedNote}${cutNote}`;
+      data.block_types = Object.fromEntries(ranked);
+      data.palette = palette;
+      data.blocks = blocks;
+      data.body = ranked.length ? `${kinds.join('、')}${more}` : '没有方块';
     }
 
-    const ranked = [...counts.entries()].sort((left, right) => right[1] - left[1]);
-    const kinds = ranked.slice(0, 5).map(([name, count]) => `${name} ${count}`);
-    const more = ranked.length > 5 ? ` 等 ${ranked.length} 种` : '';
-    const body = ranked.length ? `${kinds.join('、')}${more}` : '没有方块';
-    const listed = mode === 'summary' ? '' : `，列出 ${blocks.length} 格`;
-    return { ok: true, data: {
-      ...base,
-      headline: `扫了 ${box} 共 ${volume} 格：空气 ${air}，有方块 ${volume - air - unloaded}`
-        + `${listed}${unloadedNote}${cutNote}`,
-      block_types: Object.fromEntries(ranked),
-      palette,
-      blocks,
-      body,
-    } };
+    if (cells) {
+      const planes = layoutAt.length
+        ? layoutAt : rangeOf(low[layoutAxis], high[layoutAxis]);
+      const names = [...new Set(cells.values())]
+        .filter((name) => name && !AIR_NAMES.has(name));
+      const chars = layoutChars(names);
+      const legend = { '.': 'air' };
+      for (const [name, ch] of chars) legend[ch] = name;
+      data.layout = {
+        axis: layoutAxis,
+        at: planes,
+        rows: layoutRows(cells, chars, low, high, layoutAxis, planes),
+        legend,
+      };
+    }
+    return { ok: true, data };
   }
 }
 

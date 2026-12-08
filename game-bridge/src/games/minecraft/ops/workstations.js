@@ -170,8 +170,11 @@ class SmeltOp extends Op {
     const name = nameOf(this.args);
     const count = Math.max(1, Number(this.args.count || 1));
     const deadline = Date.now() + this.remainingMs();
-    const furnaceBlock = findNearestBlock(bot, 'furnace', 32)
-      || findNearestBlock(bot, 'lit_furnace', 32);
+    // 正在烧的熔炉叫 lit_furnace，与未点燃的按距离取最近的一个
+    const furnaceBlock = bot.findBlock({
+      matching: (block) => block && (block.name === 'furnace' || block.name === 'lit_furnace'),
+      maxDistance: 32,
+    });
     if (!furnaceBlock) throw new Error('附近没有熔炉');
     bot.pathfinder.setGoal(goalsNear(
       furnaceBlock.position.x, furnaceBlock.position.y, furnaceBlock.position.z, 2));

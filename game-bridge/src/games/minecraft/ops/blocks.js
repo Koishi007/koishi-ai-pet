@@ -235,6 +235,10 @@ async function clearSpot(bot, dest, timeoutMs) {
   if (blocksSelf(bot, dest)) {
     throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 是自己站的那格`);
   }
+  // 破坏前换上最快的工具，空手挖石头会慢到超时
+  if (bot.tool && typeof bot.tool.equipForBlock === 'function') {
+    await bot.tool.equipForBlock(block, { requireHarvest: true }).catch(() => {});
+  }
   await digUntilGone(bot, block, timeoutMs);
   return block.name;
 }

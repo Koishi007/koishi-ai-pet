@@ -71,3 +71,28 @@ test('attack 没有剑时用斧', async () => {
   await call(makeCtx(bot), 'attack', { name: 'zombie' });
   assert.equal(bot.equipped, 'stone_axe');
 });
+
+test('attack 不传 name 时没有敌对生物就返回空结果', async () => {
+  const bot = makeBot([{ id: 9, name: 'cow', position: new Vec3(2, 64, 0), isValid: true }]);
+  const result = await call(makeCtx(bot), 'attack', {});
+
+  assert.equal(result.ok, true);
+  assert.equal(result.data.hits, 0);
+});
+
+test('attack 挨打后转火攻击者', async () => {
+  const zombie = { id: 1, name: 'zombie', position: new Vec3(1, 64, 0), isValid: true };
+  const skeleton = { id: 2, name: 'skeleton', position: new Vec3(2, 64, 0), isValid: true };
+  const hit = [];
+  const bot = makeBot([zombie, skeleton], {
+    attack: async (entity) => { hit.push(entity.name); },
+  });
+  const ctx = makeCtx(bot);
+  ctx.lastHurt = { name: 'skeleton', entity: skeleton, at: Date.now() };
+
+  const result = await call(ctx, 'attack', { name: 'zombie' }, { timeoutMs: 50 });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.data.target, 'skeleton');
+  assert.ok(hit.includes('skeleton'));
+});

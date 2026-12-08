@@ -2,15 +2,19 @@
 
 /** 本地反应层：不经过模型，跟随物理 tick 处置；脚本占用身体时整层静默，不出手也不上报。 */
 
-const { isEdible, swingAt, LOW_OXYGEN } = require('./util');
+const { isEdible, LOW_OXYGEN } = require('./util');
 const { hostilesNear, armorState } = require('./perception');
 const { goalsNear } = require('./primitives');
 const { Movements } = require('mineflayer-pathfinder');
 const Vec3 = require('vec3');
 const { abortRunning, runningScript, settleBody } = require('./running');
+const { call } = require('./ops');
 
 // 相邻两次同一反应的冷却，避免抖动式重复触发
 const REACTION_COOLDOWN_MS = 800;
+
+// 迎战限时：打不完就收尾，把身体让回脚本
+const ATTACK_HOLD_MS = 6000;
 
 const OWNER_HURT_WINDOW_MS = 5000;
 
@@ -37,6 +41,7 @@ function createReactions(ctx) {
   let lastAt = {};
   let ownerHurt = null;
   let defendGoal = null;
+  let attackBusy = false;
   let surfaceGoal = null;
   let surfaceSince = 0;
   let surfaceFrom = null;
@@ -239,7 +244,7 @@ function createReactions(ctx) {
     } catch (error) { /* 控制状态在断开后不可用 */ }
   }
 
-  /** 有武器或护甲、血够，才在本地还手；难缠的生物由 attack 自己特判。 */
+  /** 主人挨打时，有武器或护甲、血够才赶过去；难缠的生物由 attack 自己特判。 */
   function canFight(bot) {
     if ((bot.health || 0) <= 8) return false;
     const hand = bot.heldItem;
@@ -322,13 +327,16 @@ function createReactions(ctx) {
       return;
     }
 
-    // 怪贴脸：先逃开火与落石，再谈还手；打不过不动，怎么处理由模型决定
-    if (close && (bot.health || 0) > 8) {
-      if (canFight(bot) && cooled('hostile', now)) {
-        swingAt(bot, close.entity).catch(() => {});
+    // 怪贴脸直接反击
+    if (close) {
+      if (!attackBusy && cooled('hostile', now)) {
+        attackBusy = true;
+        call(ctx, 'attack', {}, { timeoutMs: ATTACK_HOLD_MS })
+          .catch(() => {})
+          .finally(() => { attackBusy = false; });
         report({
           headline: `${close.name} 靠过来了`, act: 'fight', key: 'reaction:fight',
-        }, '还了一下手');
+        }, '主动迎战');
       }
       return;
     }

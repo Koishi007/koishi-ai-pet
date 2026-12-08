@@ -107,3 +107,38 @@ test('scan_area 带 block_names 时统计只算这些名字', async () => {
 
   assert.deepEqual(result.data.block_types, { stone: 1 });
 });
+
+test('scan_area 的 layout 按层给字符行与图例', async () => {
+  const bot = scanBot({
+    '0,0,0': 'cobblestone',
+    '1,0,0': 'cobblestone',
+    '0,1,0': 'acacia_stairs',
+  });
+  const result = await call(ctxOf(bot), 'scan_area', {
+    x1: 0, y1: 0, z1: 0, x2: 1, y2: 1, z2: 0,
+    mode: 'sparse', layout: { axis: 'y', at: [0, 1] },
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.data.layout.at, [0, 1]);
+  assert.deepEqual(result.data.layout.rows, ['y=0 z=0 x0..1: CC', 'y=1 z=0 x0..1: A.']);
+  assert.equal(result.data.layout.legend.C, 'cobblestone');
+  assert.equal(result.data.layout.legend['.'], 'air');
+});
+
+test('scan_area 的 expect 用 block_names 一次核对多种材料', async () => {
+  const bot = scanBot({
+    '0,0,0': 'cobblestone',
+    '1,0,0': 'acacia_stairs',
+    '2,0,0': 'stone',
+  });
+  const result = await call(ctxOf(bot), 'scan_area',
+    { ...BOX, mode: 'expect', block_names: ['cobblestone', 'acacia_stairs'] });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.data.present, 2);
+  assert.deepEqual(result.data.counts, { cobblestone: 1, acacia_stairs: 1 });
+  assert.deepEqual(result.data.missing, [{ x: 3, y: 0, z: 0 }]);
+  assert.deepEqual(result.data.extra,
+    [{ position: { x: 2, y: 0, z: 0 }, name: 'stone' }]);
+});
