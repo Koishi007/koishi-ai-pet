@@ -15,7 +15,7 @@
 
 | 可直接做 | 执行前自动下车 |
 |---|---|
-| `fish`、`attack`、`dig`、`place`、`craft`、`equip`、`eat`、`state`、`chat`、`look`、`look_at`、`wait`、`sow`、`bonemeal` | `goto`、`goto_block`、`explore`、`follow`、`collect`、`pillar`、`fill`、`dig_area`、`place_many`、`container`、`smelt`、`take_liquid`、`give_to_player`、`pickup`、`breed`、`sleep`、`read_sign` |
+| `fish`、`attack`、`dig`、`place`、`craft`、`equip`、`eat`、`state`、`chat`、`look`、`look_at`、`wait`、`sow`、`bonemeal` | `goto`、`goto_block`、`explore`、`follow`、`collect`、`pillar`、`fill`、`dig_area`、`place_many`、`container`、`smelt`、`give_to_player`、`pickup`、`breed`、`sleep`、`read_sign` |
 
 右列动作在脚本里触发前自动下车，不用手写 `dismount()`。
 

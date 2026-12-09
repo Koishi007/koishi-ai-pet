@@ -42,7 +42,7 @@ def turn_steps(dialog: bool = False) -> str:
 _OP_GROUPS = (
     ("查询", ("state", "players", "find_blocks", "recipe", "scoreboard", "read_sign")),
     ("移动", ("goto", "goto_block", "explore", "follow", "stop_follow")),
-    ("采集", ("dig", "collect", "dig_area", "pickup", "harvest", "fish", "take_liquid")),
+    ("采集", ("dig", "collect", "dig_area", "pickup", "harvest", "fish")),
     ("建造", ("place", "fill", "place_many", "pillar")),
     ("农业", ("till", "plant", "sow", "bonemeal", "breed")),
     ("物品", ("equip", "toss", "container", "craft", "smelt", "enchant", "anvil", "smith",

@@ -2,7 +2,7 @@
 
 /** 农业类 op：开垦、播种、收割、催熟与繁殖。 */
 
-const Vec3 = require('vec3');
+const { Vec3 } = require('vec3');
 const { itemByName, waitForGoal, nameOf, vecOf } = require('../util');
 const { plane, points } = require('../structures');
 const perception = require('../perception');
@@ -11,11 +11,12 @@ const {
   MATURE_AGE, CROP_NAMES, CROP_DROPS, HOE, ANIMAL_FOOD, MAX_BONEMEAL,
 } = require('../primitives');
 const { Op } = require('../../../runtime/op');
+const { pourBucket } = require('./fluids');
 
-// 判定「附近没有可耕地」时附带的现场说明，区分开没地和水面、路面这些
+// 报错里列出的不可锄地面
 const UNTILLABLE = /^(dirt_path|grass_path|gravel|cobblestone|stone|water|lava|farmland)$/;
 
-// 作物方块名与种子物品名不同源：harvest 返回方块名，plant 要物品名
+// 方块名与物品名不同：harvest 返回方块名，plant 要物品名
 const CROP_SEEDS = {
   wheat: 'wheat_seeds', carrots: 'carrot', potatoes: 'potato', beetroots: 'beetroot_seeds',
 };
@@ -23,17 +24,17 @@ const CROP_BLOCKS = {
   wheat_seeds: 'wheat', carrot: 'carrots', potato: 'potatoes', beetroot_seeds: 'beetroots',
 };
 
-// 草方块或土上方的草类植物：锄地前清掉，其他方块压着就跳过这格
+// 锄地前清掉的草类植物
 const CLEARABLE = /^(short_grass|grass|tall_grass|fern|large_fern)$/;
 
-// 能锄的三种地面
+// 可锄地面
 const SOIL = /^(grass_block|dirt|farmland)$/;
 
-// area 只给 x/z，纵向以脚下那块方块为基准上下看几层
+// area 只给 x/z，纵向从脚下那格往下 AREA_DOWN 格、往上 AREA_UP 格
 const AREA_DOWN = 3;
 const AREA_UP = 4;
 
-// 一次调用最多处理这么多格，其余坐标进 rest，由下一次调用接着做
+// 单次调用的格数上限，超出的坐标进 rest
 const MAX_FARM_CELLS = 64;
 
 /** 把作物方块名换成种子物品名。 */
@@ -42,12 +43,12 @@ function seedName(bot, asked) {
   return CROP_SEEDS[asked] || asked;
 }
 
-/** 脚下周边是什么地面，用于说明为什么开不了垦；看不出返回空串。 */
+/** 脚下周边地面名，用于报错；看不出返回空串。 */
 function nearbyGround(bot) {
   const here = bot.entity.position.floored();
   const seen = new Map();
   for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
-    // 从脚下一路往下找第一块实体，被垫高或站在半砖上都取得到
+    // 往下 4 格内取第一块实体方块
     for (let dy = 0; dy >= -4; dy -= 1) {
       const block = bot.blockAt(here.offset(dx, dy, dz));
       if (!block || !block.name) break;
@@ -107,7 +108,6 @@ class PlantOp extends Op {
     const name = seedName(bot, asked);
     if (!itemByName(bot, name)) throw new Error(`背包里没有 ${asked}`);
     const { bounds, cells, skip } = farmPlan(this.args);
-    // 只补种已有的空耕地，不锄地
     const targets = targetsOf(bot, bounds, cells, skip, (ground) => ground === 'farmland');
     if (!targets.length) {
       throw new Error('给定范围里没有可补种的耕地；'
@@ -143,14 +143,14 @@ function keyOf(position) {
   return `${position.x},${position.y},${position.z}`;
 }
 
-/** 脚下那块方块的 y：站半砖或水面时也取得到脚下的实地面。 */
+/** 脚下实地面所在格的 y。 */
 function footBase(bot) {
   const feet = bot.entity.position.floored();
   const under = bot.blockAt(feet.offset(0, -1, 0));
   return under && under.boundingBox !== 'empty' ? feet.y - 1 : feet.y;
 }
 
-/** 一列里从上往下找第一块可锄的地面：草类植物和别的方块都越过去。 */
+/** 一列里最上面那块可锄地面。 */
 function columnGround(bot, x, z, low, high) {
   for (let y = high; y >= low; y -= 1) {
     const block = bot.blockAt(new Vec3(x, y, z));
@@ -160,7 +160,7 @@ function columnGround(bot, x, z, low, high) {
   return null;
 }
 
-/** area 与 cells 二选一，skip 汇成排除集合；都不给就报错。 */
+/** area 与 cells 二选一，skip 为排除集合；都不给就报错。 */
 function farmPlan(args) {
   const cells = points(args.cells);
   const bounds = cells.length || !args.area ? null : plane(args.area);
@@ -172,7 +172,7 @@ function farmPlan(args) {
   return { bounds, cells, skip };
 }
 
-/** 待处理的格：cells 直接用，area 逐列找地面；accept 只筛 area 找出来的地面。 */
+/** 待处理的格：cells 直接用，area 逐列找地面；accept 只筛 area 找出的地面。 */
 function targetsOf(bot, bounds, cells, skip, accept) {
   const wanted = accept || ((name) => SOIL.test(name));
   const found = new Map();
@@ -196,14 +196,14 @@ function targetsOf(bot, bounds, cells, skip, accept) {
     || (left.z - right.z) || (left.x - right.x));
 }
 
-/** 走到格子 4 格内；已经够得着就不动。 */
+/** 走到格子的 4 格内。 */
 async function walkNearCell(op, bot, position) {
   if (bot.entity.position.distanceTo(position) <= 4) return;
   bot.pathfinder.setGoal(goalsNear(position.x, position.y, position.z, 2));
   await waitForGoal(bot, op.within(12000));
 }
 
-/** 清掉目标格上方连着的草；压着别的方块或区块没加载返回原因。 */
+/** 清掉目标格上方至多 3 格的草；压着别的方块或区块没加载返回原因。 */
 async function clearAbove(bot, position) {
   for (let dy = 1; dy <= 3; dy += 1) {
     const above = bot.blockAt(position.offset(0, dy, 0));
@@ -215,12 +215,12 @@ async function clearAbove(bot, position) {
   return { ok: true };
 }
 
-/** 处理一格：清草、锄开。已经是耕地直接算成，失败返回原因。 */
+/** 处理一格：清草、锄开；已是耕地直接算成，失败返回原因。 */
 async function prepareCell(op, bot, position, hoe) {
   let soil = bot.blockAt(position);
   if (!soil) return { ok: false, reason: '不在已加载的区块里' };
   if (!SOIL.test(soil.name)) return { ok: false, reason: `地面是 ${soil.name}` };
-  // 锄头检查放在走路与清草之前：缺锄头时不该先清掉地面的草
+  // 锄头检查先于走路与清草：缺锄头时不清草
   if (soil.name !== 'farmland' && !hoe) return { ok: false, reason: '背包里没有锄头' };
   await walkNearCell(op, bot, position);
   const opened = await clearAbove(bot, position);
@@ -239,7 +239,7 @@ async function prepareCell(op, bot, position, hoe) {
   return { ok: true, tilled: true };
 }
 
-/** 处理一格：清草、在已有耕地上播种。地面不是耕地就跳过。 */
+/** 处理一格：清草、在已有耕地上播种。 */
 async function plantCell(op, bot, position, seedItem) {
   let soil = bot.blockAt(position);
   if (!soil) return { ok: false, reason: '不在已加载的区块里' };
@@ -311,7 +311,7 @@ async function processCells(op, targets, handle) {
   return { ok, tilled, skipped, rest, expired };
 }
 
-/** 给 water 列出的格放水：挖开那格，装备水桶对着坑底倒；没有桶只记失败，不拦播种。 */
+/** 给 water 列出的格放水；失败只记入 failed，不拦播种。 */
 async function fillWater(op, bot, positions) {
   const out = { placed: 0, failed: [] };
   for (const position of positions) {
@@ -328,17 +328,13 @@ async function fillWater(op, bot, positions) {
       await walkNearCell(op, bot, position);
       const here = bot.blockAt(position);
       if (here && here.name.includes('water')) { out.placed += 1; continue; }
-      // 只挖目标这一格，坑底留着当倒水的参照面
+      // 只挖目标格，坑底留作参照面
       if (here && here.boundingBox !== 'empty') await bot.dig(here, true);
-      await bot.equip(bucket, 'hand');
-      await bot.lookAt(position.offset(0.5, 0, 0.5), true);
-      await bot.activateItem();
-      await pause(400);
-      const after = bot.blockAt(position);
-      if (after && after.name.includes('water')) out.placed += 1;
+      const poured = await pourBucket(bot, itemByName(bot, 'water_bucket') || bucket, position);
+      if (poured && poured.ok) out.placed += 1;
       else {
         out.failed.push({ ...vecOf({ position }),
-          reason: `倒水后这里是 ${after ? after.name : '未知'}` });
+          reason: (poured && poured.reason) || '没放上水' });
       }
     } catch (error) {
       out.failed.push({ ...vecOf({ position }),
@@ -348,7 +344,7 @@ async function fillWater(op, bot, positions) {
   return out;
 }
 
-/** 按给定范围或坐标逐格锄地播种：自己挑地会散，位置一律由调用方给。 */
+/** 按给定范围或坐标逐格锄地播种，位置由调用方给。 */
 class SowOp extends Op {
   async execute() {
     const bot = this.ctx.bot;
@@ -356,11 +352,11 @@ class SowOp extends Op {
     const seeds = wanted ? itemByName(bot, seedName(bot, wanted))
       : bot.inventory.items().find((item) => /_seeds$/.test(item.name));
     if (!seeds) throw new Error('背包里没有种子');
-    // 锄头只在需要锄地时用，空耕地补种没有锄头也能做
+    // 锄头仅在需要锄地时使用，空耕地补种不需要
     const hoe = bot.inventory.items().find((item) => HOE.test(item.name));
     const { bounds, cells, skip } = farmPlan(this.args);
     const water = points(this.args.water);
-    // 水坑不种东西
+    // 水坑不参与播种
     for (const one of water) skip.add(keyOf(one));
     const targets = targetsOf(bot, bounds, cells, skip);
     if (!targets.length) {
@@ -450,7 +446,6 @@ class HarvestOp extends Op {
       const why = lastError && lastError.message ? `：${lastError.message}` : '';
       throw new Error(`找到 ${attempted} 株成熟作物，一株也没收下来${why}`);
     }
-    // 自动捡起掉落物
     const drops = [...harvested.keys()].flatMap((name) => CROP_DROPS[name] || [name]);
     const pickup = await pickupDrops(bot, HARVEST_PICKUP_RADIUS, this.within(8000), drops);
     if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);

@@ -1,22 +1,45 @@
-# 液体：取水、取岩浆与装桶
+# 液体：装桶、倒桶与灌溉
 
-## 取液体
+## 装桶
 
-`take_liquid({liquid:'water'})` 在 32 格内只挑源头装成 `water_bucket`，`liquid:'lava'` 装成 `lava_bucket`；省略 `liquid` 先找水再找岩浆。背包要有空桶 `bucket`，桶的合成见 `craft`。
+两步：`find_blocks` 拿坐标，`use` 装成桶。取岩浆把 `water` 换成 `lava`。
 
-已知坐标可传 `take_liquid({x:822, y:74, z:1383})`，也能把 `find_blocks` 结果里的 `positions[0]` 整段传进去。站在源头旁用 `use({x:822, y:74, z:1383})` 同样能装桶，两条路都只认源头。
+`find_blocks({block:'water'})` 的 `positions` 里液体行带 `source` 与 `level`：`level=0` 是源头，`1` 到 `7` 是流水，`8` 是下落水。只有源头能装满桶，挑 `source:true` 的那一行。手上要拿空桶 `bucket`，没有先 `equip({item:'bucket'})`；桶的合成见 `craft`。
+
+```js
+const found = await bot.find_blocks({ block: 'water', count: 8, maxDistance: 32 });
+const source = found.positions.find((row) => row.source);
+if (!source) throw new Error('32 格内没有水源');
+await bot.equip({ item: 'bucket' });
+const got = await bot.use({ position: source.position });
+```
 
 | code | 触发条件 | 处置方式 |
 |---|---|---|
-| `not_found` | 范围内没有目标液体 | 扩大 `maxDistance` 或换处寻找 |
-| `not_liquid` | 坐标上不是液体 | 用 `find_blocks({block:'water'})` 查准确坐标 |
-| `not_source` | 坐标是流动水，或范围内只有流动水 | 报错里带最近源头的坐标，把它传给 `take_liquid`；没给就扩大 `maxDistance` 或换处找 |
-| `item_missing` | 背包没有空桶 | 用 3 个铁锭 `craft({item:'bucket'})` 补上 |
-| `too_far` | 站位超过 5 格 | 寻路没到岸边，换一侧靠近 |
+| `not_source` | 坐标上是流水 | 换 `source:true` 的坐标 |
+| `item_missing` | 手上不是空桶 | `equip({item:'bucket'})`；没有桶先用 3 个铁锭 `craft` |
 | `fill_failed` | 用桶后背包未出现满桶 | 确认目标是源头且上方无遮挡 |
 
-成功时返回 `item`、`count`、`liquid` 和源头 `position`。
+成功时 `action` 为 `liquid`，返回 `item`、`count`、`liquid` 与源头 `position`。气泡柱是 `bubble_column`，不在 `water` 结果里。
 
-## 放液体与灌溉
+## 倒桶
 
-灌溉把水坑坐标写进 `sow` 的 `water`，由它挖开那格再倒水，见 `farm`。`place` 只认方块物品，水桶由 `sow` 处理。
+手上是装满的桶，`use` 就按桶里的东西倒；不给坐标时倒在自己朝前那一格，给了坐标就倒在那一格。
+
+| 手上的桶 | 倒出来 | 判成功的依据 |
+|---|---|---|
+| `water_bucket`、`lava_bucket`、`powder_snow_bucket` | 落点生成 `water`、`lava`、`powder_snow` | 落点方块变成对应名字 |
+| `cod_bucket` 等六种鱼桶 | 放出对应生物 | 落点 4 格内出现该实体 |
+| `milk_bucket` | 自己喝掉，不放进世界 | 背包里少一个 |
+
+落点必须是空气，被别的方块占着会报 `occupied`，先 `dig` 挖开；落点已是同种液体时直接算成，不重复倒。倒液体走视线射线，视线被挡或距离超过 4 格都会报 `pour_failed`，回执里带那一格实际是什么、手上还拿着什么。
+
+| code | 处置方式 |
+|---|---|
+| `occupied` | 先 `dig` 挖开那格，或换一格 |
+| `not_water` | 鱼桶只能对着水倒 |
+| `pour_failed` | 确认视线没被挡、距离在 4 格内，换一格再倒 |
+
+## 灌溉
+
+灌溉把水坑坐标写进 `sow` 的 `water`，由它挖开那格再倒水，见 `farm`。`sow` 走的就是上面这套倒桶实现。

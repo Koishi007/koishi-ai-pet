@@ -1,24 +1,41 @@
 'use strict';
 
-/** 液体类 op：把水、岩浆这类液体装进对应的桶。 */
+/** 液体与桶：装桶与倒桶都由 use 分派。 */
 
-const { requireBot, vecOf, notFoundResult, unknownBlock } = require('../util');
+const { vecOf } = require('../util');
 const { point } = require('../structures');
-const { walkNear } = require('../navigation');
-const perception = require('../perception');
-const { pause } = require('../primitives');
-const { Op } = require('../../../runtime/op');
+const { pause, isEmptySpot } = require('../primitives');
 
-// 液体方块名 → 装满后的容器物品；方块名只按真实 id 写，流动与源头共用同一个名字
+// 液体方块名 → 装满后的容器物品；流动与源头共用一个方块名
 const LIQUID_ITEMS = {
   water: 'water_bucket',
   lava: 'lava_bucket',
 };
 
-// 不传坐标时扫液体的默认半径
-const LIQUID_RADIUS = 32;
+// 装满的桶倒出来是方块、生物还是饮用
+const BUCKET_EFFECTS = {
+  water_bucket: { block: 'water' },
+  lava_bucket: { block: 'lava' },
+  powder_snow_bucket: { block: 'powder_snow' },
+  cod_bucket: { entity: 'cod' },
+  salmon_bucket: { entity: 'salmon' },
+  pufferfish_bucket: { entity: 'pufferfish' },
+  tropical_fish_bucket: { entity: 'tropical_fish' },
+  axolotl_bucket: { entity: 'axolotl' },
+  tadpole_bucket: { entity: 'tadpole' },
+  milk_bucket: { drink: true },
+};
 
-// 装填的等待上限：交互包发出后服务端要同步背包
+const EMPTY_BUCKET = 'bucket';
+
+// 倒完等服务端同步方块与背包
+const POUR_SETTLE_MS = 120;
+
+// 鱼桶放生后等实体生成
+const SPAWN_TIMEOUT_MS = 2500;
+const SPAWN_RADIUS = 4;
+
+// 交互包发出后等服务端同步背包，单位毫秒
 const FILL_TIMEOUT_MS = 3000;
 
 /** 液体方块名；不是液体返回空串。 */
@@ -32,34 +49,197 @@ function containerFor(liquid) {
   return LIQUID_ITEMS[liquid] || '';
 }
 
-/** 只有源头能装满桶：流动的液体 level 大于 0。 */
+/** 只有源头能装满桶：流动液体 level 大于 0。 */
 function isSource(block) {
   const props = block && typeof block.getProperties === 'function' ? block.getProperties() : {};
   return props.level === undefined || Number(props.level) === 0;
 }
 
-/** 半径内最近的液体；onlySource 为真时只认源头。 */
-function findLiquid(bot, liquid, maxDistance, onlySource = false) {
-  return bot.findBlock({
-    matching: (candidate) => Boolean(candidate) && liquidOf(candidate) === liquid
-      && (!onlySource || isSource(candidate)),
-    maxDistance,
-  }) || null;
+/** 液体方块的 level：0 是源头，1 到 7 是流水，8 是下落水；读不到返回 null。 */
+function liquidLevel(block) {
+  const props = block && typeof block.getProperties === 'function' ? block.getProperties() : {};
+  if (props.level === undefined) return null;
+  const level = Number(props.level);
+  return Number.isFinite(level) ? level : null;
 }
 
-/** 方块坐标：报错与回执统一用这一种写法。 */
-function spotOf(block) {
-  return `(${block.position.x}, ${block.position.y}, ${block.position.z})`;
+/** 手上的桶倒出来是什么；不是装满的桶返回空对象。 */
+function bucketEffect(item) {
+  if (!item || !item.name) return null;
+  return BUCKET_EFFECTS[item.name] || null;
 }
 
-/** 背包里的空容器；不指定就用 bucket。 */
+/** 背包某物品的总数。 */
+function countOf(bot, name) {
+  return ((bot.inventory && bot.inventory.items()) || [])
+    .filter((item) => item.name === name)
+    .reduce((sum, item) => sum + item.count, 0);
+}
+
+/** 倒方块落点：给了坐标用坐标，否则取朝前那一格。 */
+function pourTarget(bot, args) {
+  if (args.position != null || args.x != null) return point(args);
+  // 站位常在脚下方块顶部下方一点，加半格再取整才落在站立那一格
+  const here = bot.entity.position.offset(0, 0.5, 0).floored();
+  const yaw = bot.entity.yaw || 0;
+  // 朝向向量取主轴方向，避免斜对着时四舍五入成原地
+  const forwardX = -Math.sin(yaw);
+  const forwardZ = -Math.cos(yaw);
+  const dx = Math.abs(forwardX) >= Math.abs(forwardZ) ? Math.sign(forwardX) : 0;
+  const dz = dx === 0 ? Math.sign(forwardZ) : 0;
+  return here.offset(dx, 0, dz);
+}
+
+/** 目标格可倒状态：空、同种液体或占用。 */
+function pourableSpot(bot, dest, kind) {
+  const block = bot.blockAt(dest);
+  if (!block) return 'unloaded';
+  if (isEmptySpot(block)) return '';
+  if (block.name === kind) return 'same';
+  return 'occupied';
+}
+
+/** 等目标格变成指定方块，超时兜底服务端同步延迟。 */
+async function waitForBlock(bot, dest, name, timeoutMs) {
+  const deadline = Date.now() + Math.max(1, timeoutMs);
+  while (Date.now() < deadline) {
+    const block = bot.blockAt(dest);
+    if (block && block.name === name) return true;
+    await pause(POUR_SETTLE_MS);
+  }
+  const block = bot.blockAt(dest);
+  return Boolean(block && block.name === name);
+}
+
+/** 等指定名字的实体出现在落点附近，鱼桶以它判成功。 */
+function waitForEntity(bot, name, dest, timeoutMs) {
+  const near = () => Object.values(bot.entities || {}).find((entity) => entity
+    && entity.name === name && entity.position
+    && entity.position.distanceTo(dest) <= SPAWN_RADIUS);
+  const hit = near();
+  if (hit) return Promise.resolve(hit);
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { bot.removeListener('entitySpawn', check); } catch (error) { /* 已断开 */ }
+      resolve(value);
+    };
+    const check = () => {
+      const found = near();
+      if (found) finish(found);
+    };
+    const timer = setTimeout(() => finish(near() || null), Math.max(1, timeoutMs));
+    if (timer.unref) timer.unref();
+    bot.on('entitySpawn', check);
+  });
+}
+
+/** 倒水、岩浆、细雪：对着参照面右键，目标格出现方块才算成。 */
+async function pourBlock(bot, item, effect, dest, spot) {
+  const status = pourableSpot(bot, dest, effect.block);
+  if (status === 'unloaded') {
+    return { ok: false, code: 'unloaded',
+      reason: `${spot} 不在已加载的区块里，先走近再倒` };
+  }
+  if (status === 'occupied') {
+    const block = bot.blockAt(dest);
+    return { ok: false, code: 'occupied',
+      reason: `${spot} 是 ${block ? block.name : '别的方块'}，倒不进液体；先 dig 挖开这格` };
+  }
+  if (status === 'same') {
+    return { ok: true, data: {
+      headline: `${spot} 已经是 ${effect.block}，不用再倒`,
+      action: 'block', target: effect.block, position: vecOf({ position: dest }),
+      poured: false,
+    } };
+  }
+  await bot.equip(item, 'hand');
+  const held = bot.heldItem;
+  if (!held || held.name !== item.name) {
+    return { ok: false, code: 'item_missing',
+      reason: `拿不上 ${item.name}，手上现在是 ${held ? held.name : '空手'}` };
+  }
+  // 倒液体走 use_item 的视线射线，block_place 被服务端忽略
+  await bot.lookAt(dest.offset(0.5, 0.5, 0.5), true);
+  bot.activateItem();
+  if (await waitForBlock(bot, dest, effect.block, POUR_SETTLE_MS * 8)) {
+    return { ok: true, data: {
+      headline: `在 ${spot} 倒了 ${effect.block}`,
+      action: 'block', target: effect.block, position: vecOf({ position: dest }),
+      poured: true, item: effect.block,
+    } };
+  }
+  const after = bot.blockAt(dest);
+  const stillHeld = bot.heldItem ? bot.heldItem.name : '空手';
+  return { ok: false, code: 'pour_failed',
+    reason: `${spot} 倒完后是 ${after ? after.name : '未知'}，没出现 ${effect.block}`
+      + `（手上现在是 ${stillHeld}）；确认视线没被挡，换一格再倒` };
+}
+
+/** 鱼桶放生：只能对着水倒，目标附近出现对应生物才算成。 */
+async function pourEntity(bot, item, effect, dest, spot) {
+  const block = bot.blockAt(dest);
+  if (!block) {
+    return { ok: false, code: 'unloaded',
+      reason: `${spot} 不在已加载的区块里，先走近再倒` };
+  }
+  if (!block.name || !block.name.includes('water')) {
+    return { ok: false, code: 'not_water',
+      reason: `${spot} 是 ${block.name}，${item.name} 只能对着水倒` };
+  }
+  await bot.equip(item, 'hand');
+  // 鱼桶同样走 use_item，服务端按视线判定对着的是哪片水
+  await bot.lookAt(dest.offset(0.5, 0.5, 0.5), true);
+  bot.activateItem();
+  const spawned = await waitForEntity(bot, effect.entity, dest, SPAWN_TIMEOUT_MS);
+  if (spawned) {
+    return { ok: true, data: {
+      headline: `在 ${spot} 放出了 ${effect.entity}`,
+      action: 'entity', target: effect.entity, position: vecOf({ position: dest }),
+      poured: true, item: effect.entity,
+    } };
+  }
+  return { ok: false, code: 'pour_failed',
+    reason: `${spot} 没放出 ${effect.entity}；鱼桶要对着水倒，且那一格上方要留空间` };
+}
+
+/** 奶桶：右键喝掉，手上换回空桶。 */
+async function drinkMilk(bot, item) {
+  const before = countOf(bot, item.name);
+  await bot.equip(item, 'hand');
+  await bot.consume();
+  const after = countOf(bot, item.name);
+  if (after >= before) {
+    return { ok: false, code: 'pour_failed',
+      reason: `喝了 ${item.name}，背包里还是 ${after} 个，没消耗掉` };
+  }
+  return { ok: true, data: {
+    headline: `喝掉了 ${item.name}`,
+    action: 'drink', target: item.name, poured: true, item: EMPTY_BUCKET,
+  } };
+}
+
+/** 倒桶入口：按桶名分派到方块、生物、饮用三条路径。 */
+async function pourBucket(bot, item, dest) {
+  const effect = bucketEffect(item);
+  if (!effect) return null;
+  const spot = `(${dest.x}, ${dest.y}, ${dest.z})`;
+  if (effect.drink) return drinkMilk(bot, item);
+  if (effect.entity) return pourEntity(bot, item, effect, dest, spot);
+  return pourBlock(bot, item, effect, dest, spot);
+}
+
+/** 背包里的空容器，默认 bucket。 */
 function emptyContainer(bot, wanted) {
   const items = (bot.inventory && bot.inventory.items()) || [];
   const name = wanted || 'bucket';
   return items.find((item) => item.name === name) || null;
 }
 
-/** 等背包里出现指定物品；服务端同步有延迟，靠事件而不是固定 sleep。 */
+/** 等背包里出现指定物品，监听更新事件加超时。 */
 function waitForItem(bot, name, timeoutMs) {
   const found = () => ((bot.inventory && bot.inventory.items()) || [])
     .find((item) => item.name === name) || null;
@@ -87,7 +267,7 @@ function waitForItem(bot, name, timeoutMs) {
   });
 }
 
-/** 空桶对着液体源装填：调用方负责走位，这里换桶、右键、等背包。 */
+/** 空桶对着液体源装填；走位由调用方负责。 */
 async function fillBucket(bot, block, spot, wantedItem = '') {
   const liquid = liquidOf(block);
   const product = containerFor(liquid);
@@ -97,8 +277,9 @@ async function fillBucket(bot, block, spot, wantedItem = '') {
       reason: `背包里没有装${liquid}的空桶，先备一只 bucket` };
   }
   await bot.equip(item, 'hand');
+  // 装桶走 use_item，服务端按视线射线找源头
   await bot.lookAt(block.position.offset(0.5, 0.5, 0.5), true);
-  await bot.activateBlock(block);
+  await bot.activateItem();
   const filled = await waitForItem(bot, product, FILL_TIMEOUT_MS);
   if (!filled) {
     const held = bot.heldItem ? bot.heldItem.name : '空手';
@@ -109,75 +290,8 @@ async function fillBucket(bot, block, spot, wantedItem = '') {
   return { ok: true, item: filled.name, count: filled.count, liquid };
 }
 
-class TakeLiquidOp extends Op {
-  async execute() {
-    const missing = requireBot(this.ctx);
-    if (missing) return missing;
-    const bot = this.ctx.bot;
-    const missed = notFoundResult(this.args, '要取液体的坐标');
-    if (missed) return missed;
-    const wanted = String(this.args.liquid || '').trim();
-    const radius = Number(this.args.maxDistance || LIQUID_RADIUS);
-    const wantedItem = String(this.args.item || '').trim();
-
-    let target = null;
-    if (this.args.position != null || this.args.x != null) {
-      const at = point(this.args);
-      const block = bot.blockAt(at);
-      if (!block) return { ok: false, code: 'no_block', reason: '该坐标没有方块' };
-      const liquid = liquidOf(block);
-      if (!liquid) {
-        return { ok: false, code: 'not_liquid',
-          reason: `(${at.x}, ${at.y}, ${at.z}) 是 ${block.name}，不是液体` };
-      }
-      if (!isSource(block)) {
-        const source = findLiquid(bot, liquid, radius, true);
-        const hint = source
-          ? `；最近的 ${liquid} 源头在 ${spotOf(source)}`
-          : `；${radius} 格内没有源头，扩大 maxDistance 或换处找`;
-        return { ok: false, code: 'not_source',
-          reason: `${spotOf(block)} 是流动的 ${liquid}，只有源头能装满桶${hint}` };
-      }
-      target = block;
-    } else {
-      for (const name of (wanted ? [wanted] : ['water', 'lava'])) {
-        if (unknownBlock(bot, name)) continue;
-        const source = findLiquid(bot, name, radius, true);
-        if (source) { target = source; break; }
-        const flowing = findLiquid(bot, name, radius);
-        if (flowing) {
-          return { ok: false, code: 'not_source',
-            reason: `${radius} 格内只有流动的 ${name}，没有源头；`
-              + `最近的 ${name} 在 ${spotOf(flowing)}，扩大 maxDistance 或换处找` };
-        }
-      }
-      if (!target) {
-        return { ok: false, code: 'not_found',
-          reason: `${radius} 格内没有${wanted || '水或岩浆'}` };
-      }
-    }
-
-    const liquid = liquidOf(target);
-    const spot = spotOf(target);
-    await walkNear(this.ctx, target.position, 4, this.within(8000));
-    const gap = bot.entity.position.distanceTo(target.position);
-    if (gap > 5) {
-      return { ok: false, code: 'too_far',
-        reason: `走不到 ${liquid} 旁边，还差 ${Math.round(gap)} 格，够不着` };
-    }
-
-    const filled = await fillBucket(bot, target, spot, wantedItem);
-    if (!filled.ok) return filled;
-    await pause(150);
-    if (this.ctx.state) this.ctx.state.inventory = perception.snapshotInventory(bot);
-    return { ok: true, data: {
-      headline: `装到 ${filled.item}×${filled.count}，来自 ${spot} 的 ${filled.liquid}`,
-      item: filled.item,
-      count: filled.count,
-      liquid: filled.liquid,
-      position: vecOf(target),
-    } };
-  }
-}
-
-module.exports = { TakeLiquidOp, LIQUID_ITEMS, liquidOf, containerFor, isSource, fillBucket };
+module.exports = {
+  LIQUID_ITEMS, BUCKET_EFFECTS, EMPTY_BUCKET,
+  liquidOf, containerFor, isSource, liquidLevel, fillBucket,
+  bucketEffect, pourBucket, pourTarget,
+};

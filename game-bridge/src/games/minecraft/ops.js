@@ -1,7 +1,6 @@
 'use strict';
 
-/** op 注册表：名称、参数、返回结构、超时与用途；实现是 ./ops/ 下继承 Op 的类。
- *  scriptable 为 false 的 op 不进脚本沙箱，也不进脚本 op 目录；缺省为 true。 */
+/** op 注册表；scriptable 为 false 的 op 不进脚本沙箱与脚本 op 目录，缺省为 true。 */
 
 const POS = '{x,y,z}';
 const R_POS = `{found, item, position:${POS}}`;
@@ -18,9 +17,8 @@ const {
   CraftOp, SmeltOp, RecipeOp, EnchantOp,
   TillOp, PlantOp, SowOp, HarvestOp, BonemealOp, BreedOp,
   SleepOp, FishOp, EatOp, AttackOp, GiveToPlayerOp, SneakOp, JumpOp, WaitOp,
-  ScriptOp, VoxelSnapshotOp, TakeLiquidOp, TradesOp, TradeOp, AnvilOp, SmithOp,
+  ScriptOp, VoxelSnapshotOp, TradesOp, TradeOp, AnvilOp, SmithOp,
 } = require('./ops/index');
-// 农活的纵向口径只写一处，brief 与 op 内报错共用
 const { AREA_DOWN, AREA_UP } = require('./ops/farming');
 
 const OPS = {
@@ -84,19 +82,13 @@ const OPS = {
     brief: '穿护甲或拿到手上；slot 可选 head、chest、legs、feet、hand、off-hand',
     returns: "{item, slot}",
   },
-  take_liquid: {
-    op: TakeLiquidOp, timeout: 15,
-    args: { liquid: 'string?', maxDistance: 'number?', item: 'string?',
-            x: 'number?', y: 'number?', z: 'number?', position: 'object?' },
-    brief: '就近装满一桶水或岩浆；只挑源头，坐标是流动水时报出最近的源头',
-    returns: "{item, count, liquid, position:{x,y,z}}",
-  },
   use: {
-    op: UseOp, timeout: 8,
-    // 目标种类由给的键决定：name 找实体，坐标找方块，两个都不给就用手上的物品
+    op: UseOp, timeout: 15,
+    // 目标由给的键决定：name 找实体，坐标找方块，都不给则用手上物品
     args: { x: 'number?', y: 'number?', z: 'number?', position: 'object?', name: 'string?' },
-    brief: '右键方块、实体或手上的物品：门、奶牛、鸡蛋；对着水源或岩浆源用空桶即装桶',
-    returns: "{action, target, position}；装桶时 action=liquid，另有 item、count、liquid",
+    brief: '右键方块、实体或手上的物品：开门、按按钮、挤奶、吃东西、拿桶装水、拿水桶倒水等',
+    returns: "{action:'block'|'entity'|'item'|'drink'|'liquid', target, position:{x,y,z}, "
+      + "changed?, window?, verified?, item?, count?, liquid?；倒桶时另有 poured",
   },
   attack: {
     op: AttackOp, timeout: 20,
@@ -107,12 +99,14 @@ const OPS = {
   find_blocks: {
     op: FindBlocksOp, timeout: 8,
     args: { block: 'stringOrArray', count: 'number?', maxDistance: 'number?' },
-    brief: '找最近的若干处目标方块，按距离升序',
-    returns: "{found, item, position, count, positions:[{name,position,distance}], skipped}",
+    brief: '找最近的若干处目标方块，按距离升序；液体行另带 source 与 level，'
+      + 'source 为 true 的才是能装桶的源头',
+    returns: "{found, item, position, count, positions:[{name,position,distance,source?,level?}], "
+      + "skipped}",
   },
   inspect: {
     op: InspectOp, timeout: 5,
-    // position 只查一格；多格写 cells，数组一次最多查 32 格
+    // position 只查一格；cells 一次最多查 32 格
     args: { x: 'number?', y: 'number?', z: 'number?', position: 'object?', cells: 'array?' },
     brief: '查一格或几格是什么方块、六面是什么、能不能放，放不上卡在哪；'
       + '多格用 cells:[{x,y,z}]',
@@ -122,7 +116,7 @@ const OPS = {
   },
   scan_area: {
     op: ScanAreaOp, timeout: 15,
-    // area、对角坐标与 center + radius 三选一；闭区间，与 fill、dig_area 同口径
+    // 范围三选一：area、对角坐标、center + radius；闭区间，同 fill、dig_area
     args: { area: 'object?', x1: 'number?', y1: 'number?', z1: 'number?', x2: 'number?',
             y2: 'number?', z2: 'number?', center: 'array?', radius: 'array?',
             mode: 'string?', block: 'string?', block_names: 'array?', position: 'array?',
@@ -137,7 +131,7 @@ const OPS = {
   voxel_snapshot: {
     op: VoxelSnapshotOp, timeout: 10,
     args: { radius: 'number?', height: 'number?' },
-    // 返回体素 base64 体积大，只由 Python 端 view 的 handler 调用并渲染成图
+    // 返回体素 base64 体积大，只由 Python 端 view 的 handler 调用
     scriptable: false,
     brief: '体素视图，只有 view 工具用',
     returns: '{origin:{x,y,z}, size:{x,y,z}, palette:[名字], voxels:base64, '
@@ -157,7 +151,7 @@ const OPS = {
   },
   look_at: {
     op: LookAtOp, timeout: 5,
-    // 坐标排在前面：摊开写 look_at(822, 74, -1383) 时按 x/y/z 自然对齐；找人写 name
+    // 参数顺序即位置传参顺序，坐标在前，找人传 name
     args: { x: 'number?', y: 'number?', z: 'number?', name: 'string?', position: 'object?' },
     brief: '看向玩家或坐标',
     returns: "{}",
@@ -426,15 +420,11 @@ const OPS = {
   },
 };
 
-// 参数类型的缩写：数字是常态，省掉不写，其余标出来
 const TYPE_ABBR = {
   string: 'str', boolean: 'bool', object: 'obj', array: 'arr', stringOrArray: 'str|arr',
 };
 
-/**
- * 参数签名：相邻同类型合并成一组，`str?:name,item` 表示两个都可选字符串。
- * `number` 不标类型，省下的字用来放别的信息；可选数字标 `num?:`。
- */
+/** 参数签名：相邻同类型合并成一组；number 不标类型，可选数字标 `num?:`。 */
 function signatureOf(args) {
   const groups = [];
   for (const [key, declared] of Object.entries(args || {})) {
@@ -452,17 +442,17 @@ function signatureOf(args) {
     .join(' ');
 }
 
-/** op 名 → 一行调用示例：坐标一律写成对象，模型照着换数值。 */
+/** op 名 → 一行调用示例，坐标一律写成对象。 */
 const EXAMPLES = {
   state: `state({})`,
   goto: `goto({position:{x,y,z}, range:2})`,
   dig: `dig({position:{x,y,z}})`,
   place: `place({position:{x,y,z}, block:'oak_planks'})`,
   equip: `equip({item:'iron_sword'})`,
-  take_liquid: `take_liquid({liquid:'water'})`,
-  use: `use({name:'cow'})；use({position:{x,y,z}})；use({})`,
+  use: `use({position:{x,y,z}})；use({name:'cow'})；use({})`,
   attack: `attack({name:'zombie'})`,
-  find_blocks: `find_blocks({block:'stone', count:8})`,
+  find_blocks: `find_blocks({block:'stone', count:8})；`
+    + `find_blocks({block:'water', count:8, maxDistance:32})`,
   inspect: `inspect({position:{x,y,z}})；inspect({cells:[{x,y,z},{x,y,z}]})`,
   scan_area: `scan_area({area:{x1,y1,z1,x2,y2,z2}, layout:{axis:'y', at:[y]}})；`
     + `scan_area({area:{x1,y1,z1,x2,y2,z2}, mode:'summary', block_names:['stone','dirt']})；`
@@ -529,7 +519,7 @@ function catalog() {
   }));
 }
 
-// 参数名的通用范围：越界值当场挡掉
+// 参数名的通用取值范围
 const ARG_LIMITS = {
   x: [-30000000, 30000000], y: [-64, 320], z: [-30000000, 30000000],
   x1: [-30000000, 30000000], y1: [-64, 320], z1: [-30000000, 30000000],
@@ -557,7 +547,6 @@ const TYPE_NAMES = {
 // 坐标键允许点对象，具体坐标由 structures.js 的 point 解析
 const COORD_KEYS = new Set(['x', 'y', 'z', 'x1', 'y1', 'z1', 'x2', 'y2', 'z2']);
 
-// 取值固定几个的枚举参数
 const ENUM_ARGS = {
   wait: { mode: ['any', 'all'] },
   equip: { slot: ['head', 'chest', 'legs', 'feet', 'hand', 'off-hand'] },
@@ -578,7 +567,7 @@ function validateArgs(name, args) {
     if (!(key in declaredArgs)) declaredArgs[key] = 'number?';
   }
   const declared = Object.keys(declaredArgs);
-  // 位置传参多出来的值：这些值没有参数名可绑，直接拒掉
+  // 超出声明的参数直接拒绝
   const extra = Array.isArray(args && args.__extra) ? args.__extra : [];
   if (extra.length) {
     return { ok: false, code: 'bad_args',
@@ -640,7 +629,7 @@ function createOp(name, ctx, args, options) {
   const entry = OPS[name];
   if (!entry) return null;
   const opts = options || {};
-  // 预算的唯一来源：调用方显式给的 > 模型传的 timeoutMs > 声明的 timeout
+  // timeoutMs 的来源优先级：调用方显式给的 > args.timeoutMs > 声明的 timeout
   const asked = Number(args && args.timeoutMs);
   const declared = entry.timeout ? entry.timeout * 1000 : 0;
   const timeoutMs = opts.timeoutMs !== undefined ? opts.timeoutMs
@@ -669,7 +658,7 @@ async function call(ctx, op, args, options) {
   if (bad) return bad;
   await instance.run();
   const result = instance.toResult();
-  // 底层抛的英文错误换成说得清的提示；参数错误已在上面拦掉，不受影响
+  // 底层英文错误换成可读提示；参数错误已在上方拦掉
   if (result.ok === false) result.reason = explainError(result.reason);
   return result;
 }

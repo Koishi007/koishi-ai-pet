@@ -1,24 +1,24 @@
 'use strict';
 
-/** 脚本入口：把一段 JS 放进沙箱跑，按调用签名归并内部 op 的调用结果。 */
+/** 脚本入口：在沙箱里执行 JS，按调用签名归并内部 op 的结果。 */
 
 const { Op } = require('../../../runtime/op');
 const { dismountVehicle } = require('../primitives');
 const script = require('../script');
 
-// 保留最近这么多条不同签名的步骤，避免长脚本把回执撑大
+// 回执最多保留的不同签名步骤数
 const MAX_STEPS = 20;
-// 第二个脚本落在同一份 bot 上会与在跑的那段交叉操作
+// 同一份 bot 上两段脚本会交叉操作
 const BUSY_REASON = '有脚本还在跑，等它结束再提交';
 
-// 需要双脚着地的 op：上载具时执行这些之前先下来，其余动作在载具上照做
+// 需要双脚着地的 op：上载具时执行这些之前先下来
 const ON_FOOT_OPS = new Set([
   'goto', 'goto_block', 'explore', 'follow', 'collect', 'pillar',
   'fill', 'dig_area', 'place_many', 'container', 'smelt',
-  'take_liquid', 'give_to_player', 'pickup', 'breed', 'sleep', 'read_sign',
+  'give_to_player', 'pickup', 'breed', 'sleep', 'read_sign',
 ]);
 
-/** 脚本开始前先起床；载具上的动作由 op 名单决定要不要下地。 */
+/** 脚本开始前先起床；载具上的动作按 op 名单决定是否下地。 */
 async function settleBody(bot) {
   if (!bot.isSleeping) return '';
   await bot.wake();
@@ -26,7 +26,7 @@ async function settleBody(bot) {
   return '先起床';
 }
 
-/** 一条步骤：同签名的调用合并成一条，只记次数与最后一次结果。 */
+/** 一条步骤：同签名合并，只记次数与最后一次结果。 */
 class Step {
   constructor(op) {
     this.name = op.name;
@@ -48,7 +48,7 @@ class Step {
       : (op.error || op.reason || op.status);
   }
 
-  /** 回执的一行：重复调用折成一次，标出次数与累计耗时。 */
+  /** 回执一行：重复调用折成一次，标出次数与累计耗时。 */
   describe() {
     const times = this.count > 1 ? ` ×${this.count}` : '';
     const seconds = this.elapsedMs ? ` ${Math.round(this.elapsedMs / 100) / 10}s` : '';
@@ -68,11 +68,11 @@ class ScriptOp extends Op {
     this._createOp = opts.createOp || (() => null);
     this._active = null;
     this.failureText = '';
-    // 正在跑的那一份：cancel 靠它找到目标，第二次提交靠它判定忙
+    // 正在跑的那份：cancel 靠它找目标，第二次提交靠它判定忙
     this.active = false;
   }
 
-  /** 上一段脚本没结束就不受理新的，避免两段操作交错。 */
+  /** 上一段脚本未结束时不接受新脚本。 */
   validate() {
     if (this.ctx.script && this.ctx.script.active) {
       return { ok: false, code: 'script_busy', reason: BUSY_REASON };
@@ -92,7 +92,7 @@ class ScriptOp extends Op {
     } catch (error) {
       if (error instanceof script.ScriptError) {
         this.failureText = this._failureText(error);
-        // 语法错、op 失败这些分类要进回执：Python 侧按它给不同的下一步
+        // 分类进回执：调用方按它决定下一步
         this.code = error.kind;
       }
       throw error;
@@ -101,7 +101,7 @@ class ScriptOp extends Op {
     }
   }
 
-  /** 失败与被打断时一回带入出错原文与跑过的步骤：这条回执就是唯一的结果。 */
+  /** 失败与被打断时回执附上出错原文与已跑步骤。 */
   toResult() {
     const result = super.toResult();
     if (result.ok !== false) return result;
@@ -111,7 +111,7 @@ class ScriptOp extends Op {
     return result;
   }
 
-  /** 失败原文：出错行、异常与全部日志，不做归类或截取。 */
+  /** 失败原文：出错行、异常与全部日志，不截取。 */
   _failureText(error) {
     const rows = [];
     if (error.line) rows.push(`第 ${error.line} 行：${error.sourceText}`);
@@ -129,7 +129,7 @@ class ScriptOp extends Op {
 
 
   async _invoke(opName, payload) {
-    // 沙箱绑定已按 scriptable 过滤，这里再挡一次不走绑定的调用
+    // scriptable 为 false 的 op 沙箱里没有绑定，这里再挡一次
     const { OPS, validateArgs } = require('../ops');
     if (OPS[opName]?.scriptable === false) {
       return { ok: false, code: 'op_not_callable_from_script', reason: opName };
@@ -153,7 +153,7 @@ class ScriptOp extends Op {
     }
   }
 
-  /** 同签名的调用合并成一条，只记次数与最后一次结果。 */
+  /** 同签名合并，只记次数与最后一次结果。 */
   _record(op) {
     const key = `${op.name}(${JSON.stringify(op.args || {})})`;
     const exists = this.steps.find((step) => step.key === key);

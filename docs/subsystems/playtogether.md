@@ -169,7 +169,7 @@ token 缓存与 `settings.json` 同目录（Windows 为 `%APPDATA%/KoishiAI/mine
 `return` 的值、`log()` 的日志、失败时的出错行与已跑步骤都在这一条回执里。
 
 模型的工具面由 Python 侧决定：`tools.py` 的 `SESSION_METHODS` 登记 `script`、`cancel`、`view`、`guidance` 四个入口。
-op 表共 57 条，能在脚本里调的有 53 条，写法是 `await bot.<op名>(参数)`；`script`、
+op 表共 56 条，能在脚本里调的有 52 条，写法是 `await bot.<op名>(参数)`；`script`、
 `cancel` 与体素数据源 `voxel_snapshot`、`env_snapshot` 不进沙箱。桥交出的是全量词表：op 的名称、
 参数与用途经 `ready` 的 `catalog` 一并上报，逐轮写进系统提示的 `[Minecraft]` 段，
 模型不必先探名字再试参数。换一款游戏由那款游戏的子包交出词表与提示块，
@@ -202,7 +202,7 @@ op 表共 57 条，能在脚本里调的有 53 条，写法是 `await bot.<op名
 
 | 入口 | 类型 | 用途 |
 |---|---|---|
-| `script` | 同步 | 一段 JS，内部可调 53 个 op，整段跑完才回执；上一段没结束再提交会被拒 |
+| `script` | 同步 | 一段 JS，内部可调 52 个 op，整段跑完才回执；上一段没结束再提交会被拒 |
 | `cancel` | 同步 | 取消当前动作，包括正在跑的脚本 |
 | `guidance` | 同步 | 按主题取一份操作指引，不带 topic 返回主题清单；正文来自 `guidance_docs/` 下的 markdown，不进系统提示 |
 | `memorize__write` | 同步 | 写一条长期记忆：`content` 必填，另有 `category`、`keywords`、`importance`、`level` |

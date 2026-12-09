@@ -72,7 +72,7 @@ return opened.headline;
 
 ## 引水
 
-水坑坐标写进 `sow` 的 `water`。它挖掉那格，装备 `water_bucket` 对着坑底倒水，回执的 `water` 给 `placed` 与 `failed`。没有水桶只进 `failed`，不拦播种；缺桶先用 `take_liquid({liquid:'water'})` 就近装一只。
+水坑坐标写进 `sow` 的 `water`。它挖掉那格，装上 `water_bucket` 对着坑底倒水，回执的 `water` 给 `placed` 与 `failed`。没有水桶只进 `failed`，不拦播种；缺桶先按 `liquid` 主题用 `find_blocks` 加 `use` 装一只。
 
 只有 `level` 为 0 的源头能装满，流动水报 `not_source`。水面不挡走路。取液体与装桶的细节见 `liquid`。
 

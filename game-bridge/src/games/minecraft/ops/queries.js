@@ -1,8 +1,8 @@
 'use strict';
 
-/** 查询与轻交互类 op：类内自实现，生命周期在基类。 */
+/** 查询类 op，生命周期由基类管理。 */
 
-const Vec3 = require('vec3');
+const { Vec3 } = require('vec3');
 const { requireBot, unknownBlock, nameOf, vecOf, findPlayerEntity,
   notFoundResult, TREE_BLOCK, treeLike, ENTITY_KEYS } = require('../util');
 const { point, box, radii, levels, blockNames } = require('../structures');
@@ -11,17 +11,18 @@ const recipes = require('../recipes');
 const { checkCommand, looksFailed } = require('../commands');
 const { waitReplies, pause, placeReport } = require('../primitives');
 const { abortRunning } = require('../running');
+const { liquidOf, isSource, liquidLevel } = require('./fluids');
 const { Op } = require('../../../runtime/op');
 
-// 服务器单行聊天上限，超出的部分会被截掉
+// 服务器单行聊天上限 256 字符，超出部分被截掉
 const CHAT_LIMIT = 256;
-// 切段发送的间隔，太密会被服务器当刷屏
+// 切段发送的间隔，毫秒
 const CHAT_GAP_MS = 300;
 
 // 一次最多查几格，与 find_blocks 的 count 上限一致
 const MAX_INSPECT = 32;
 
-/** 按上限把长文本切成几段，优先在句读处断开，切不动就硬切。 */
+/** 按上限切段，优先在句读处断开，切不动就硬切。 */
 function splitChat(text) {
   const value = String(text || '');
   if (value.length <= CHAT_LIMIT) return [value];
@@ -52,7 +53,7 @@ class StateOp extends Op {
       health: bot.health,
       food: bot.food,
       saturation: typeof bot.foodSaturation === 'number' ? bot.foodSaturation : null,
-      // 陆地上没有氧气条，这个字段省掉
+      // 陆地上没有氧气条，字段省略
       ...(typeof bot.oxygenLevel === 'number' ? { oxygenLevel: bot.oxygenLevel } : {}),
       experience: bot.experience
         ? { level: bot.experience.level || 0, points: bot.experience.points || 0 } : null,
@@ -98,7 +99,7 @@ class LookOp extends Op {
   }
 }
 
-/** 转头看向玩家或生物的头部，或某个坐标点；有人说话后看他就用它。 */
+/** 转头看向玩家或生物头部，或某个坐标点。 */
 class LookAtOp extends Op {
   async execute() {
   
@@ -210,7 +211,7 @@ class FindBlocksOp extends Op {
     const count = Math.min(32, Math.max(1, Number(this.args.count) || 5));
     const label = known.join('、');
     const skipNote = skipped.length ? `，跳过了不认识的 ${skipped.join('、')}` : '';
-    // 多取几倍候选：建筑也用同名木头，先把没有树叶与树干的滤掉
+    // 多取几倍候选，再滤掉不属于树的同名方块
     const positions = bot.findBlocks({
       matching: (candidate) => candidate && known.includes(candidate.name),
       maxDistance: distance,
@@ -219,11 +220,19 @@ class FindBlocksOp extends Op {
     const rows = positions
       .map((position) => bot.blockAt(position))
       .filter((block) => block && (!TREE_BLOCK.test(block.name) || treeLike(bot, block)))
-      .map((block) => ({
-        name: block.name,
-        position: vecOf(block),
-        distance: Math.round(bot.entity.position.distanceTo(block.position) * 10) / 10,
-      }))
+      .map((block) => {
+        const row = {
+          name: block.name,
+          position: vecOf(block),
+          distance: Math.round(bot.entity.position.distanceTo(block.position) * 10) / 10,
+        };
+        // 液体的源头与流水同名，靠 level 区分；只有源头能装满桶
+        if (liquidOf(block)) {
+          row.source = isSource(block);
+          row.level = liquidLevel(block);
+        }
+        return row;
+      })
       .sort((left, right) => left.distance - right.distance)
       .slice(0, count);
     if (!rows.length) {
@@ -249,13 +258,13 @@ class FindBlocksOp extends Op {
   }
 }
 
-/** position 可给单个点，也可给点的数组；全数字的三元组按一个点算。 */
+/** position 可给单个点或点的数组；全数字三元组按一个点算。 */
 function cellsOf(value) {
   if (!Array.isArray(value)) return [value];
   return value.every((item) => typeof item === 'number') ? [value] : value;
 }
 
-/** 看一格或几格的方块结构：是什么、六面是什么、能不能放、放不上卡在哪。 */
+/** 看一格或几格的方块结构：是什么、六面是什么、能不能放。 */
 class InspectOp extends Op {
   async execute() {
     const missing = requireBot(this.ctx);
@@ -282,13 +291,13 @@ class InspectOp extends Op {
   }
 }
 
-// 扫描体积上限：32×32×32，再大让模型自己拆；遍历本身很快，卡的是回执体量
+// 扫描体积上限 32×32×32
 const MAX_SCAN_VOLUME = 32768;
 // sparse 一次最多列几格，超出的按遍历顺序截断
 const MAX_SCAN_BLOCKS = 2048;
-// expect 一次最多报几处缺口，够覆盖一整面墙
+// expect 一次最多报几处缺口
 const MAX_SCAN_MISSING = 64;
-// 与体素快照同一套空气判定：洞穴空气与虚空空气都算空位
+// 空气判定：洞穴空气与虚空空气都算空位
 const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
 const SCAN_MODES = new Set(['summary', 'sparse', 'expect']);
 
@@ -301,10 +310,7 @@ function sliceCall(low, high, axis, span) {
     + `x2:${to.x},y2:${to.y},z2:${to.z}})`;
 }
 
-/**
- * 超体积时给出可照抄的切法：最长轴均分，保证每段都在上限内。
- * 单轴切不开时给一句范围该收到多大。
- */
+/** 超体积时给出可照抄的切法：最长轴均分，每段都在上限内；切不开时说明范围该收到多大。 */
 function volumeHint(low, high, size, volume) {
   const head = `${size.x}×${size.y}×${size.z} = ${volume} 格，超过上限 ${MAX_SCAN_VOLUME}`;
   const axes = ['x', 'y', 'z'];
@@ -322,7 +328,7 @@ function volumeHint(low, high, size, volume) {
   return `${head}；范围太大，先把范围缩到 32×32×32 以内再扫`;
 }
 
-/** 扫描范围：给 area 或对角就按两角，否则按中心与半径；闭区间，与 fill、dig_area 同口径。 */
+/** 扫描范围：给 area 或对角就按两角，否则按中心与半径；闭区间，同 fill、dig_area。 */
 function scanBounds(args, bot) {
   const hasBox = args.area != null
     || ['x1', 'y1', 'z1'].every((key) => args[key] !== undefined);
@@ -337,14 +343,13 @@ function scanBounds(args, bot) {
   };
 }
 
-/** 一段连续的整数坐标；给 layout 的 at 留空时取整层。 */
 function rangeOf(low, high) {
   const out = [];
   for (let v = low; v <= high; v += 1) out.push(v);
   return out;
 }
 
-/** 每个材料分配一个字符：先取名字里第一个空闲字母，用完换字母表与数字。 */
+/** 每个方块名分配一个字符，先取名字里的空闲字母，用完取字母表与数字。 */
 function layoutChars(names) {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
   const used = new Set(['.']);
@@ -367,7 +372,7 @@ function cellChar(cells, chars, x, y, z) {
   return chars.get(name) || '?';
 }
 
-/** 按轴切平面：每层每个坐标一行，行首带该行固定不变的两个坐标。 */
+/** 按轴切平面：每层每个坐标一行，行首带该行固定的两个坐标。 */
 function layoutRows(cells, chars, low, high, axis, planes) {
   const rows = [];
   for (const plane of planes) {
@@ -396,7 +401,7 @@ function layoutRows(cells, chars, low, high, axis, planes) {
   return rows;
 }
 
-/** 扫一片长方体的方块：统计、列出坐标，或核对还缺哪些格。 */
+/** 扫一片长方体：统计、列坐标，或核对缺口。 */
 class ScanAreaOp extends Op {
   async execute() {
     const missing = requireBot(this.ctx);
@@ -457,7 +462,7 @@ class ScanAreaOp extends Op {
         for (let x = low.x; x <= high.x; x += 1) {
           if (this.cancelled) throw new Error('已取消');
           const block = bot.blockAt(new Vec3(x, y, z), false);
-          // 未加载区块读不到方块，既不算空也不算有，单独记账
+          // 未加载区块读不到方块，单独计数
           if (!block) { unloaded += 1; continue; }
           const isAir = AIR_NAMES.has(block.name);
           if (isAir) air += 1;
@@ -473,7 +478,7 @@ class ScanAreaOp extends Op {
               hits.set(name, (hits.get(name) || 0) + 1);
               continue;
             }
-            // 空位是缺口；放着别的方块单列，可能是刻意留的造型
+            // 空位是缺口，其他方块单列
             const room = isAir
               ? gaps.length < MAX_SCAN_MISSING
               : others.length < MAX_SCAN_MISSING;
@@ -594,7 +599,7 @@ class ChatOp extends Op {
     if (!text.trim()) {
       return { ok: false, code: 'empty_text', reason: '聊天内容为空' };
     }
-    // 服务器单行上限 256 字符，超了会被截断；按句读切段发，别丢后半句
+    // 服务器单行上限 256 字符，超出会被截断，按句读切段发送
     const chunks = splitChat(text);
     for (const chunk of chunks) {
       this.ctx.bot.chat(chunk);
@@ -627,7 +632,7 @@ class CommandOp extends Op {
     this.ctx.noteReply(`执行 ${checked.text}`);
     const replies = await waitReplies(this.ctx.bot, 1500);
     for (const line of replies) this.ctx.noteReply(line);
-    // 一条指令常连回几行，任何一行像失败就按失败算
+    // 一条指令常回几行，任何一行像失败就按失败处理
     const bad = replies.find((line) => looksFailed(line));
     if (bad) throw new Error(`服务器回：${bad}`);
     const reply = replies.length ? replies[replies.length - 1] : '';
@@ -649,7 +654,7 @@ class CancelOp extends Op {
   }
 }
 
-/** 环境快照：八块结构化读数，供 Python 拼当前环境章节。 */
+/** 环境快照：八块结构化读数，供 Python 拼环境章节。 */
 class EnvSnapshotOp extends Op {
   async execute() {
     const missing = requireBot(this.ctx);
