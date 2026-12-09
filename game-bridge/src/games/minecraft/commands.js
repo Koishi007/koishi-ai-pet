@@ -1,8 +1,8 @@
 'use strict';
 
-/** 服务器指令：白名单、选择器禁令与回执判定，规则集中在此，不在调用处放宽。 */
+/** 服务器指令的白名单、选择器禁令与回执判定。 */
 
-// 放行的动词：够用且后果可控。/fill /kill /gamerule /op /ban 一律不放
+// 放行的动词；/fill /kill /gamerule /op /ban 不放
 const ALLOWED = new Set([
   'give', 'tp', 'time', 'weather', 'summon', 'locate',
   'effect', 'enchant', 'setblock', 'list', 'seed',
@@ -10,14 +10,14 @@ const ALLOWED = new Set([
 
 const MAX_LENGTH = 200;
 
-// 失败回执的典型措辞，命中即判失败
+// 失败回执措辞，命中即判失败
 const FAILURE_HINTS = [
   'unknown', 'error', 'invalid', 'not found', 'no player', 'permission',
   'usage:', 'cannot', 'could not', 'failed', 'too many', 'not loaded', 'out of range',
   'no structure', 'no biome', '[here]',
 ];
 
-/** 校验一条指令；不通过时给模型可读的原因。 */
+/** 校验一条指令，不通过时附原因。 */
 function checkCommand(text) {
   const raw = String(text || '').trim();
   if (!raw.startsWith('/')) return { ok: false, reason: '指令要以 / 开头' };
@@ -30,7 +30,7 @@ function checkCommand(text) {
   if (!ALLOWED.has(verb)) {
     return { ok: false, verb, reason: `/${verb} 不在白名单里，能用的只有 ${[...ALLOWED].join('、')}` };
   }
-  // 目标选择器一条指令就能波及全服，除 /list 外都不允许
+  // 选择器可波及全服，除 /list 外禁止
   if (verb !== 'list' && raw.includes('@')) {
     return { ok: false, verb, reason: '带 @ 的选择器被禁止，改用具体名字或坐标' };
   }
@@ -44,7 +44,7 @@ function looksFailed(reply) {
   return FAILURE_HINTS.some((hint) => text.includes(hint));
 }
 
-/** 探一次「能不能执行指令」：发一条无害查询，看服务器回什么。 */
+/** 探一次指令权限：发一条无害查询看回执。 */
 function probeAccess(bot) {
   return new Promise((resolve) => {
     if (!bot || typeof bot.chat !== 'function') {
@@ -68,7 +68,7 @@ function probeAccess(bot) {
     const timer = setTimeout(() => finish(''), 2000);
     if (timer.unref) timer.unref();
     bot.on('message', onMessage);
-    // /seed 没有副作用，且只有 OP 能用：回种子说明有权限，回 unknown/permission 说明没有
+    // /seed 无副作用且只有 OP 可用：回种子即有权限
     try { bot.chat('/seed'); } catch (error) { finish(''); }
   });
 }

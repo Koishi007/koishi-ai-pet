@@ -1,7 +1,5 @@
 'use strict';
 
-/** 桥入口：参数解析、端口绑定、就绪行与退出清理；配置经 KOISHI_BRIDGE_* 环境变量传入。 */
-
 const { BridgeServer } = require('./server');
 const registry = require('./games/registry');
 const { readyLine } = require('./protocol');
@@ -100,8 +98,7 @@ async function main() {
   const port = await server.listen();
   process.stdout.write(`${readyLine(port, options.game)}\n`);
 
-  // 游戏库在连接失败时抛未捕获异常，这里兜住
-  // 同一异常可能每个 tick 重抛，按首行归并计数，超过上限只留一行汇总。
+  // 游戏库断连时抛未捕获异常，这里兜住；同一异常每个 tick 重抛，按首行归并计数
   const seen = new Map();
   const report = (label, value) => {
     const text = String((value && value.stack) || value || '');
@@ -134,9 +131,7 @@ if (require.main === module) {
   });
 }
 
-/**
- * 父进程退出后自行收场；Windows 不连带杀掉子进程。
- */
+/** 父进程退出后自行收场；Windows 不连带杀子进程。 */
 function watchParent(shutdown) {
   const parentPid = process.ppid;
   if (!parentPid) return;

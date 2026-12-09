@@ -8,7 +8,7 @@ const EDIBLE_NAMES = new Set(('apple golden_apple bread carrot potato baked_pota
   + 'honey_bottle cookie cake pumpkin_pie mushroom_stew rabbit_stew '
   + 'suspicious_stew chorus_fruit').split(' '));
 
-// 气泡数低于这个值算快溺水：反应层据此上浮，风险列表据此报警
+// 气泡数低于此值算快溺水
 const LOW_OXYGEN = 6;
 
 function vecOf(entity) {
@@ -21,11 +21,7 @@ function vecOf(entity) {
   };
 }
 
-/**
- * 取名字类参数。`keys` 里给的键按顺序优先；都没命中时只在 `fallback` 范围内找同义词。
- * `fallback` 默认是方块/物品的同义词 `name`、`item`、`block`；
- * 收实体名的 op 传 `ENTITY_KEYS`，避免把物品名当成玩家名。
- */
+/** 按键序取名字参数；收实体名的 op 传 ENTITY_KEYS 以排除物品名。 */
 const ENTITY_KEYS = ['name', 'player', 'username'];
 const ITEM_KEYS = ['name', 'item', 'block'];
 
@@ -43,17 +39,17 @@ function nameOf(args, ...rest) {
   return '';
 }
 
-/** 传进来的是 find_blocks 的返回值且没找到时，给统一的失败结果；否则返回 null。 */
+/** find_blocks 返回值标记未找到时的统一失败结果。 */
 function notFoundResult(args, hint) {
   const source = args || {};
   if (source.found !== false) return null;
-  // place、container 的 item 是物品名不是方块名，这两处传自己的说法
+  // place、container 的 item 是物品名，这两处传自己的说法
   if (hint) return { ok: false, code: 'not_found', reason: `${hint}没有找到` };
   return { ok: false, code: 'not_found',
     reason: `没有找到 ${String(source.item || '目标方块').trim()}` };
 }
 
-/** 未连上时的统一错误码，op 实现的第一句都调它。 */
+/** 未连上时的统一错误码。 */
 function requireBot(ctx) {
   if (!ctx.bot || !ctx.bot.entity) {
     return { ok: false, code: 'not_connected', reason: '还没连上服务器' };
@@ -61,7 +57,7 @@ function requireBot(ctx) {
   return null;
 }
 
-/** 停下寻路：stop() 只置内部标记，补一次 setGoal(null) 消费掉。 */
+/** 停下寻路：stop() 只置内部标记，需补一次 setGoal(null)。 */
 function haltPath(bot) {
   if (!bot || !bot.pathfinder) return;
   try {
@@ -70,7 +66,7 @@ function haltPath(bot) {
   } catch (error) { /* 未在寻路或已断开 */ }
 }
 
-/** 光标结果按物理帧缓存，等下一帧再读才是瞄准之后的。 */
+/** 光标结果按物理帧缓存，须等下一帧再读。 */
 function nextPhysicsTick(bot, timeoutMs) {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, timeoutMs);
@@ -82,7 +78,7 @@ function nextPhysicsTick(bot, timeoutMs) {
   });
 }
 
-/** 瞄向目标打一下：光标命中实体时交给 mineflayer-mouse 点左键，没命中就走原生攻击。 */
+/** 瞄向目标攻击：光标命中实体时走 mineflayer-mouse，否则用原生攻击。 */
 async function swingAt(bot, target) {
   const height = Number(target.height || 1.6);
   await bot.lookAt(target.position.offset(0, height / 2, 0));
@@ -100,12 +96,12 @@ async function swingAt(bot, target) {
   await bot.attack(target);
 }
 
-/** 物理没在跑时寻路不会推进：连接早期还没记录就放行。 */
+/** 物理 tick 超过 2 秒未更新时视为未运行；连接早期未记录则放行。 */
 function physicsStalled(ctx) {
   return ctx.lastPhysicsAt !== undefined && Date.now() - ctx.lastPhysicsAt > 2000;
 }
 
-/** 等一个事件，超时按 ms 计算；用于把 mineflayer 的回调变成可 await 的任务。 */
+/** 等一个事件，超时按 ms 计。 */
 function waitFor(bot, eventName, timeoutMs) {
   return new Promise((resolve, reject) => {
     if (!bot) {
@@ -126,10 +122,7 @@ function waitFor(bot, eventName, timeoutMs) {
   });
 }
 
-/**
- * 等寻路到点；pathfinder 报 noPath 时立刻失败。
- * `timeout` 只说明 A* 用光了搜索预算，已有的一段路径仍会带着走，交给总超时与卡住判定。
- */
+/** 等寻路到点；pathfinder 报 noPath 时立即失败，timeout 只表示 A* 搜索预算用尽，已有路径仍会走完。 */
 function waitForGoal(bot, timeoutMs) {
   return new Promise((resolve, reject) => {
     let timer = null;
@@ -174,7 +167,7 @@ function treeLike(bot, block) {
     if (/_leaves$/.test(above.name)) return true;
     if (above.name !== block.name) break;
   }
-  // 金合欢树干顶部可能先空一格，树叶在斜上方
+  // 金合欢树干顶部可能空一格，树叶在斜上方
   for (let dy = 0; dy <= 5; dy += 1) {
     for (let dx = -1; dx <= 1; dx += 1) {
       for (let dz = -1; dz <= 1; dz += 1) {
@@ -187,7 +180,7 @@ function treeLike(bot, block) {
   return false;
 }
 
-/** 按名字找在线玩家的实体；玩家实体的 name 是 'player'，真名在 username。 */
+/** 按名字找在线玩家实体；玩家实体 name 是 'player'，真名在 username。 */
 function findPlayerEntity(bot, name) {
   if (!bot || !bot.players) return null;
   const wanted = String(name || '').toLowerCase();
@@ -200,7 +193,7 @@ function findPlayerEntity(bot, name) {
   return entity || null;
 }
 
-/** 方块名认不认识；不认识时给一句带示例的说明，认识时返回空串。 */
+/** 方块名是否认识；不认识时返回带示例的说明。 */
 function unknownBlock(bot, name) {
   const known = bot && bot.registry && bot.registry.blocksByName
     ? bot.registry.blocksByName[name] : null;
@@ -213,7 +206,7 @@ function isEdible(item) {
   return EDIBLE_SUFFIXES.some((suffix) => item.name.includes(suffix.trim()));
 }
 
-/** 按 keys 顺序绑定位置参数，键名末尾的 `?` 是可选标记；多出来的值挂在 __extra 上报。 */
+/** 按 keys 顺序绑定位置参数，键名末尾的 `?` 为可选标记；多出的值挂在 __extra。 */
 function bindArgs(values, keys) {
   const list = keys || [];
   const out = {};
@@ -234,7 +227,7 @@ function argsOf(args, keys) {
   return bindArgs([args], keys);
 }
 
-// mineflayer 的英文错误换成一句中文说明，怎么改交给 hint
+// mineflayer 的英文错误换成中文说明
 const KNOWN_ERRORS = [
   [/Food is full/i, '不饿，吃不下'],
   [/Consuming cancelled/i, '进食被打断'],
@@ -247,10 +240,7 @@ const KNOWN_ERRORS = [
   [/not connected|socket closed|Connection reset/i, '与服务器断开'],
 ];
 
-/**
- * 把底层抛出的错误换成给模型看的说法；认不出的保留原话，不吞信息。
- * 参数错误不在这里处理：那类问题由参数校验当场报出。
- */
+/** 底层错误换成中文说明，认不出的保留原话；参数错误由参数校验处理。 */
 function explainError(error) {
   const raw = String((error && error.message) || '').trim()
     || String(error || '').trim();
@@ -266,7 +256,7 @@ function isVillager(entity) {
   return Boolean(entity && String(entity.name || '').toLowerCase() === 'villager');
 }
 
-// 服务端把命令回执当玩家发言广播时的开头；命中就不算玩家原话
+// 部分服务端把命令回执当玩家发言广播，命中这些前缀即不算玩家原话
 const COMMAND_FEEDBACK = [
   /^Set own game mode to .+$/i,
   /^Set \S+'?s game mode to .+$/i,
@@ -286,7 +276,7 @@ const COMMAND_FEEDBACK = [
   /^Disabled .+$/i,
 ];
 
-/** 是否为服务端命令回执；这类文本会被某些服务端当玩家发言广播。 */
+/** 是否为服务端命令回执。 */
 function isCommandFeedback(text) {
   const body = String(text || '').trim();
   if (!body) return false;

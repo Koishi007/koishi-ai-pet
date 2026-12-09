@@ -44,7 +44,7 @@ test('harvest 收完顺手捡起掉落的作物', async () => {
   assert.equal(result.data.count, 1);
   assert.equal(collected.length, 1);
   assert.deepEqual(collected[0], [drop]);
-  // 插件 resolve 不代表真走到了，掉落物还在地上就如实报数
+  // 插件 resolve 不代表掉落物已进背包，按实体是否消失报数
   assert.equal(result.data.picked, 0);
   assert.equal(result.data.left, 1);
 });

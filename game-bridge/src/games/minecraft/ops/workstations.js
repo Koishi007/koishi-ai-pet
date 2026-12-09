@@ -11,38 +11,38 @@ const { placeCraftingTable, goalsNear, withDeadline, pause } = require('../primi
 const { walkNear } = require('../navigation');
 const { Op } = require('../../../runtime/op');
 
-// 产出槽轮询间隔
+// 产出槽轮询间隔，毫秒
 const SMELT_POLL_MS = 500;
-// 连续这么多次没产出、没燃料、进度不动，判炉子熄了
+// 连续这么多次轮询无产出且进度不动，判炉子熄灭
 const IDLE_POLLS = 3;
-// 还没见过炉子点着时给更长的宽限，等它点燃
+// 尚未观察到点燃时的宽限轮询次数
 const STARTUP_POLLS = 12;
-// 烧一个要的秒数
+// 烧炼一个物品所需秒数
 const SMELT_SECONDS = 10;
 
 const STOP_TEXT = { done: '', fuel_out: '，燃料烧完了', timeout: '，到时限' };
 
-// 一个燃料能烧的秒数
+// 每种燃料可燃烧的秒数
 const FUEL_SECONDS = {
   coal: 80, charcoal: 80, coal_block: 800, blaze_rod: 120, dried_kelp_block: 200,
 };
 
-// 手挑燃料的优先顺序：先挑烧得久的，木头放后面
+// 燃料选取的优先顺序
 const FUEL_ORDER = ['coal', 'charcoal', 'coal_block', 'blaze_rod', 'dried_kelp_block'];
 
-// 木板、原木、木头都能当燃料
+// 木板、原木、木头可作燃料
 const WOOD_FUEL = /(_planks|_log|_wood)$/;
 
-// 开界面要走到这么近，找不到就走过去，走不到才报
+// 搜索半径与操作距离，单位格；APPROACH_MS 为毫秒
 const WORK_SCAN = 32;
 const WORK_REACH = 4.5;
 const WORK_APPROACH_RANGE = 3;
 const APPROACH_MS = 10000;
 
-// 铁砧有三级损耗状态，三个都认
+// 铁砧的三级损耗状态
 const ANVIL_NAMES = ['anvil', 'chipped_anvil', 'damaged_anvil'];
 
-/** 给了坐标就验收那格，否则找 32 格内最近的一个。 */
+/** 有坐标就校验该格，否则找最近的同名方块。 */
 function findWorkstation(op, bot, names, label, hint) {
   if (op.args.position !== undefined || op.args.x !== undefined) {
     const dest = point(op.args);
@@ -62,7 +62,7 @@ function findWorkstation(op, bot, names, label, hint) {
   return bot.blockAt(found[0]);
 }
 
-/** 走到能开界面的距离；走不到时报坐标与寻路给的原因。 */
+/** 走到可开界面的距离，够不着时报坐标与原因。 */
 async function approachBlock(op, bot, block, label) {
   if (bot.entity.position.distanceTo(block.position) <= WORK_REACH) return;
   const stopped = await walkNear(op.ctx, block.position, WORK_APPROACH_RANGE,
@@ -73,7 +73,7 @@ async function approachBlock(op, bot, block, label) {
   throw new Error(`(${spot}) 的${label}够不着：${why}`);
 }
 
-/** 缺料方案里已备齐的比例，用来把最接近的配方排在前面。 */
+/** 缺料方案里已备齐的比例。 */
 function missingRatio(rows) {
   let need = 0;
   let have = 0;
@@ -93,10 +93,10 @@ class CraftOp extends Op {
     const count = Math.max(1, Number(this.args.count || 1));
     const def = bot.registry && bot.registry.itemsByName && bot.registry.itemsByName[name];
     if (!def) throw new Error(`没有叫「${name}」的物品`);
-    // 配方要按物品 id 查；结果的 RecipeItem 只有 id，没有名字
+    // 配方按物品 id 查，RecipeItem 只有 id 没有名字
     const list = bot.recipesAll(def.id, null, true);
     if (!list.length) throw new Error(`没有 ${name} 的配方`);
-    // 同一物品常有多个配方变体，先筛掉材料不齐的
+    // 同一物品可能有多个配方变体
     const candidates = list.map((recipe) => {
       const making = Math.max(1, Math.ceil(count / (recipe.result.count || 1)));
       return { recipe, making, missing: recipes.missingOf(bot, recipe, making) };
@@ -132,7 +132,6 @@ class CraftOp extends Op {
           if (bot.entity.position.distanceTo(table.position) > 3) {
             bot.pathfinder.setGoal(
               goalsNear(table.position.x, table.position.y, table.position.z, 2));
-            // 走不到跟前也照样试：够得着就能用台子
             try {
               await waitForGoal(bot, this.within(20000));
             } catch (error) {
@@ -179,7 +178,7 @@ class SmeltOp extends Op {
     if (!furnaceBlock) throw new Error('附近没有熔炉');
     bot.pathfinder.setGoal(goalsNear(
       furnaceBlock.position.x, furnaceBlock.position.y, furnaceBlock.position.z, 2));
-    // 走不到跟前也照样试：够得着就能开，寻路失败不该让整次熔炼作废
+    // 寻路失败但已够得着时继续
     try {
       await waitForGoal(bot, Math.max(1000, Math.min(20000, deadline - Date.now())));
     } catch (error) {
@@ -194,19 +193,19 @@ class SmeltOp extends Op {
         throw new Error(`熔炉输入槽里是 ${inSlot.name}，不是 ${name}`);
       }
       const loaded = inSlot ? Math.min(Number(inSlot.count) || 0, count) : 0;
-      // 背包没料但炉里还有上次剩下的，就接着烧完取回
+      // 背包没料但炉里还有上次剩下的，继续烧完
       if (!input && !loaded) {
         return { ok: false, code: 'no_input',
           reason: `背包和熔炉里都没有 ${name}` };
       }
       const fuel = fuelChoice(bot, this.args);
-      // 燃料槽空、炉子没在烧且没有可投的燃料：停手
+      // 燃料槽空、炉子没在烧且无可用燃料时中止
       if (!furnace.fuelItem() && !(Number(furnace.fuelSeconds) > 0) && !fuel) {
         throw new Error('背包里没有能当燃料的东西，炉子也没在烧');
       }
       const target = Math.min(count, loaded + (input ? input.count : 0));
       const toPut = target - loaded;
-      // 炉里留下的成品先取走，单独报，不算进本次烧出来的数量
+      // 炉里已有的成品单独报，不计入本次产出
       let cleared = '';
       const pending = furnace.outputItem();
       if (pending) {
@@ -214,7 +213,7 @@ class SmeltOp extends Op {
         await furnace.takeOutput();
       }
       let fuelUsed = '';
-      // 炉里原有的燃料也算数：之前的调用投过，本次沿用
+      // 炉里原有的燃料本次沿用
       let fuelSource = '';
       const carried = Number(furnace.fuelSeconds) > 0;
       if (fuel && !furnace.fuelItem()) {
@@ -251,7 +250,7 @@ class SmeltOp extends Op {
         stopped: collected.stopped,
         cleared,
         fuel: fuelUsed,
-        // added 本次投的；carried 炉里本来在烧；in_slot 燃料槽有料；空串是没找到燃料
+        // added 本次投入；carried 炉内已在烧；in_slot 槽内有料；空串为没找到燃料
         fuelSource,
         fuelLeft,
         position: vecOf(furnaceBlock),
@@ -262,7 +261,7 @@ class SmeltOp extends Op {
   }
 }
 
-/** 取产出：炉子熄了就收手。 */
+/** 轮询取产出，炉子熄灭时结束。 */
 async function collectOutput(op, furnace, target, deadline, position) {
   const bot = op.ctx.bot;
   let count = 0;
@@ -299,7 +298,7 @@ async function collectOutput(op, furnace, target, deadline, position) {
   return { count, stopped };
 }
 
-/** 炉子在烧：方块点着了，或者进度在走、燃料还有剩。 */
+/** 熔炉是否在燃烧。 */
 function isBurning(bot, furnace, position, lastProgress) {
   if (position && litAt(bot, position)) return true;
   if (Number(furnace.fuelSeconds) > 0) return true;
@@ -307,7 +306,7 @@ function isBurning(bot, furnace, position, lastProgress) {
   return Number.isFinite(progress) && progress > lastProgress;
 }
 
-/** 方块自带的点燃状态；低版本没有这个属性时返回 false。 */
+/** 方块点燃状态；低版本无该属性时返回 false。 */
 function litAt(bot, position) {
   const block = bot.blockAt(position);
   if (!block) return false;
@@ -317,7 +316,7 @@ function litAt(bot, position) {
   return props.lit === true || props.lit === 'true';
 }
 
-/** 燃料：参数指定就用指定的，否则从背包挑最好烧的。 */
+/** 燃料：参数指定就用指定的，否则从背包选取。 */
 function fuelChoice(bot, args) {
   const wanted = args && args.fuel ? nameOf(args, 'fuel') : '';
   if (wanted) {
@@ -335,23 +334,23 @@ function fuelChoice(bot, args) {
     || null;
 }
 
-/** 一个燃料能烧多少秒；认不出返回 0。 */
+/** 该燃料可燃烧的秒数；认不出返回 0。 */
 function fuelSecondsOf(name) {
   if (FUEL_SECONDS[name]) return FUEL_SECONDS[name];
   if (WOOD_FUEL.test(name)) return 15;
   return 0;
 }
 
-// 开界面后等三个选项同步出来的上限
+// 开界面后等三个选项同步的上限，毫秒
 const ENCHANT_READY_MS = 4000;
 
-// 放进槽位后等服务器回包
+// 放入槽位后等服务器回包，毫秒
 const ENCHANT_SETTLE_MS = 400;
 
-// 罗马数字只到 5，再高按阿拉伯数字写
+// 附魔等级罗马数字只到 5，更高用阿拉伯数字
 const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
 
-/** 附魔名与等级拼成一句话；id 认不出时只给等级。 */
+/** 附魔名与等级拼成文本；id 认不出时只给等级。 */
 function enchantLabel(bot, expected) {
   if (!expected || typeof expected.enchant !== 'number' || expected.enchant < 0) return '';
   const table = (bot.registry && bot.registry.enchantments) || {};
@@ -361,7 +360,7 @@ function enchantLabel(bot, expected) {
   return `${found.name}${level ? ' ' + level : ''}`;
 }
 
-/** 等附魔选项同步完成；超时返回 false，交给调用方按经验或青金石不足处理。 */
+/** 等附魔选项同步完成；超时返回 false。 */
 function waitEnchantReady(table, timeoutMs) {
   const ready = () => (table.enchantments || []).every((slot) => slot.level >= 0);
   if (ready()) return Promise.resolve(true);
@@ -379,7 +378,7 @@ function waitEnchantReady(table, timeoutMs) {
   });
 }
 
-/** 选哪一档：给了 choice 就按它的，否则挑等级最高的一档。 */
+/** 给了 choice 用它，否则选等级最高的一档。 */
 function pickEnchantChoice(table, asked) {
   const slots = table.enchantments || [];
   if (asked !== undefined && asked !== null && asked !== '') {
@@ -455,12 +454,12 @@ class EnchantOp extends Op {
   }
 }
 
-// 开界面后等产出同步的上限
+// 开界面后等产出同步的上限，毫秒
 const OPEN_MS = 3000;
 const OUTPUT_WAIT_MS = 2500;
 const OUTPUT_POLL_MS = 100;
 
-/** 背包里有没有这件东西，没有时给一句带名字的说法。 */
+/** 背包里没有时抛出带物品名的错误。 */
 function needItem(bot, name, what) {
   const item = itemByName(bot, name);
   if (!item) throw new Error(`背包里没有 ${name}${what ? `，${what}` : ''}`);
@@ -515,7 +514,6 @@ class AnvilOp extends Op {
     }
   }
 
-  /** 给了坐标就查那格，否则找 32 格内最近的铁砧。 */
   /** 第二件：显式给了 with 就用它，否则取这件装备的材料。 */
   secondItem(bot, main) {
     const asked = String(this.args.with || '').trim();
@@ -532,7 +530,7 @@ class AnvilOp extends Op {
     return Array.isArray(list) && list.length ? list[0] : '';
   }
 
-  /** 这一步要几级经验；算不出时返回 0，交给插件自己判。 */
+  /** 这一步要几级经验；算不出时返回 0。 */
   xpCost(bot, main, second, name, creative) {
     try {
       const Item = require('prismarine-item')(bot.registry);
@@ -543,7 +541,7 @@ class AnvilOp extends Op {
     }
   }
 
-  /** 插件抛的是英文断言，换成能照着改的说法。 */
+  /** 把插件抛出的英文断言转成中文原因。 */
   explain(bot, error, wanted) {
     const text = String((error && error.message) || '');
     if (/anvil-able/i.test(text)) {
@@ -599,14 +597,14 @@ class SmithOp extends Op {
   }
 }
 
-/** 槽位：1.20 起四个槽，模板、装备、材料、产出；更早三个槽，装备、材料、产出。 */
+/** 槽位布局：1.20 起四槽，模板、装备、材料、产出；更早三槽。 */
 function smithSlots(window) {
   const start = Number(window.inventoryStart);
   if (start >= 4) return { template: 0, base: 1, addition: 2, output: 3 };
   return { template: null, base: 0, addition: 1, output: 2 };
 }
 
-/** 把一件物品放进指定槽位，从背包区取。 */
+/** 把一件物品放进指定槽位。 */
 function putInto(bot, window, item, slot) {
   return bot.transfer({
     window,
@@ -621,7 +619,7 @@ function putInto(bot, window, item, slot) {
   });
 }
 
-/** 等产出槽出现东西；服务器算完才下发。 */
+/** 轮询产出槽，服务器计算完成后才有内容。 */
 async function waitForOutput(window, slot, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

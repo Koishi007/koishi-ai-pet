@@ -1,6 +1,6 @@
 'use strict';
 
-/** WS 服务端：单条连接、token 校验、op 路由与事件广播；只绑回环地址，token 走环境变量。 */
+/** WS 服务端仅绑回环地址，token 走环境变量。 */
 
 const { WebSocketServer } = require('ws');
 const registry = require('./games/registry');
@@ -9,13 +9,13 @@ const { Throttle, CLASSES } = require('./throttle');
 
 const REPLY_TIMEOUT_MS = 10000;
 
-/** 对端已关闭时 send 会抛错；回包失败按调用方超时处理。 */
+/** 对端已关闭时 send 抛错。 */
 function send(socket, text) {
   if (!socket || socket.readyState !== 1) return;
   try {
     socket.send(text);
   } catch (error) {
-    // 连接刚断开，丢弃回包
+    // 连接已断开
   }
 }
 
@@ -188,7 +188,6 @@ class BridgeServer {
         { toolCallId: checked.toolCallId }), guard]);
       clearTimeout(timer);
       if (timedOut && this._impl) {
-        // 兜底超时后停掉仍在跑的动作
         this._impl.call('cancel', {}, {}).catch(() => {});
       }
       if (result && result.ok === false) {

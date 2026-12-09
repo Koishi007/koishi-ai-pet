@@ -1,6 +1,6 @@
 'use strict';
 
-/** Minecraft 子包入口：连接生命周期、上下文装配与对协议暴露的五项。 */
+/** Minecraft 子包入口：连接生命周期、上下文装配与协议暴露的接口。 */
 
 const { RuntimeContext } = require('../../runtime/context');
 const perception = require('./perception');
@@ -19,7 +19,7 @@ let reconnectTimer = null;
 let ctx = null;
 let reactions = null;
 
-/** 事件出口：补上分档与合并键，节流在协议层按这两个字段办事。 */
+/** 事件出口：补上分档与合并键，协议层按它们节流。 */
 function emit(name, payload) {
   const cls = EVENT_CLASS[name] || 'immediate';
   const key = payload && payload.key ? payload.key : name;
@@ -28,7 +28,7 @@ function emit(name, payload) {
   emitEvent(name, { ...payload, __event: name, __delivery: { cls, key } });
 }
 
-/** 运行时上下文：第一次连接前建好，之后一直复用。 */
+/** 运行时上下文：首次连接前建好，之后复用。 */
 function ensureContext() {
   if (ctx) return ctx;
   ctx = new RuntimeContext({ emit, settings });
@@ -59,7 +59,7 @@ function scheduleReconnect() {
 
 /** 第三方插件表：顺序即注入顺序，pathfinder 必须先于 collectblock。 */
 const PLUGINS = [
-  // pathfinder 默认 thinkTimeout 5 秒，复杂地形容易在搜索阶段用光，放宽到 10 秒
+  // pathfinder 的 thinkTimeout 默认 5 秒，这里放宽到 10 秒
   { name: 'mineflayer-pathfinder', pick: (mod) => mod.pathfinder,
     setup: (bot) => { bot.pathfinder.thinkTimeout = 10000; } },
   { name: 'mineflayer-collectblock', pick: (mod) => mod.plugin },
@@ -69,7 +69,6 @@ const PLUGINS = [
   { name: 'mineflayer-auto-eat', pick: (mod) => mod.loader,
     setup: (bot) => bot.autoEat.enableAuto() },
   { name: 'mineflayer-totem-auto', pick: (mod) => mod },
-  // 喝完药把原来的手持物换回来
   { name: '@nxg-org/mineflayer-auto-buff', pick: (mod) => mod.default,
     setup: (bot) => { bot.autoBuff.returnToLastItem = true; } },
   { name: 'mineflayer-mouse', pick: (mod) => mod.createMouse() },
@@ -77,7 +76,7 @@ const PLUGINS = [
 
 function injectPlugin(bot, entry) {
   const plugin = entry.pick(require(entry.name));
-  // class 也是 function，但直接调用会抛 TypeError
+  // class 也是 function，直接调用会抛 TypeError
   if (typeof plugin !== 'function' || /^class\s/.test(plugin.toString())) {
     throw new Error('导出不是插件函数');
   }
@@ -86,7 +85,7 @@ function injectPlugin(bot, entry) {
   if (entry.setup) entry.setup(bot);
 }
 
-/** 插件读 bot.registry 与 bot.version，这两个字段在 `inject_allowed` 之前都不存在。 */
+/** 插件读 bot.registry 与 bot.version，两者在 inject_allowed 之前不存在。 */
 function injectPlugins(bot) {
   const missing = [];
   for (const entry of PLUGINS) {
@@ -103,7 +102,7 @@ function injectPlugins(bot) {
     + `${missing.length ? `，缺 ${missing.join('、')}` : ''}`);
 }
 
-/** 首次 spawn 之前的失败立刻报给客户端。 */
+/** 首次 spawn 之前连接失败时立即报给客户端。 */
 function reportConnectFailure(headline) {
   const callback = onFailedCallback;
   if (!callback) return;
@@ -136,7 +135,7 @@ const hooks = {
     reactions.stop();
   },
   onDisconnected(why) {
-    // 必须清掉 bot 引用：connectBot 以 bot 非空作为「已在连接」的判据
+    // 必须清掉 bot 引用：connectBot 以 bot 非空作为已在连接的判据
     detachBot();
     reportConnectFailure(`与服务器断开：${why}`);
     scheduleReconnect();
@@ -164,16 +163,15 @@ function connectBot() {
     port: Number(settings.port || 25565),
     username: settings.username || 'Koishi',
     auth,
-    // mineflayer 默认不自动重生，死后会一直停在死亡界面
+    // mineflayer 默认不自动重生，死后停在死亡界面
     respawn: true,
   };
   if (settings.version) options.version = settings.version;
   if (auth === 'microsoft') {
-    // 缓存由同目录的 login.js 预先写入；这里只读，缺失时提示去登录。
-    // 正版通道下 username 是缓存键，必须与登录脚本用同一个账号；游戏内名字取自档案。
+    // 正版通道下 username 是缓存键，须与 login.js 用同一账号，缓存由 login.js 写入
     options.username = settings.auth_account || options.username;
-    // 与 login.js 一致；MinecraftJava 的 title 会被 Xbox Live 拒为 403。
-    // 显式给 authTitle 时协议库不补 flow，要自己填。
+    // 与 login.js 一致；MinecraftJava 的 title 会被 Xbox Live 拒为 403
+    // 显式给 authTitle 时协议库不补 flow，须自己填
     options.authTitle = settings.auth_title || '00000000441cc96b';
     options.flow = 'live';
     if (settings.profiles_folder) options.profilesFolder = settings.profiles_folder;
@@ -197,7 +195,7 @@ function connectBot() {
   }
   context.settings = settings;
   context.attach(bot, perception.freshState());
-  // 内置插件在 inject_allowed 之后才执行
+  // 内置插件在 inject_allowed 之后执行
   bot.once('inject_allowed', () => injectPlugins(bot));
   attachHandlers(context, hooks);
 }

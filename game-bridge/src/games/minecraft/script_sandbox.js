@@ -1,19 +1,19 @@
 'use strict';
 
-/** 脚本沙箱子进程：只跑模型写的代码，op 调用经 IPC 交回桥进程执行。 */
+/** 脚本沙箱子进程：只跑模型写的代码，op 调用经 IPC 回桥进程执行。 */
 
 const vm = require('node:vm');
 
 const MAX_LOGS = 200;
 const MAX_SLEEP_MS = 30000;
-// 同步段的上限：死循环在这里被 vm 掐断，异步等待不受它约束
+// 同步段上限：死循环由 vm 在此打断，异步等待不受限
 const SYNC_TIMEOUT_MS = 10000;
 
 let cancelled = false;
 const pending = new Map();
 let nextId = 1;
 
-/** 沙箱侧异常：错误分类与日志随错误一起回桥进程，行号由那边从栈里取。 */
+/** 沙箱侧异常，错误分类与日志随错误回桥进程。 */
 class ScriptError extends Error {
   constructor(message, kind, logs) {
     super(message);
@@ -23,7 +23,7 @@ class ScriptError extends Error {
   }
 }
 
-/** 脚本返回值压成一行可读文本；循环引用退化成字符串。 */
+/** 返回值压成一行文本，循环引用退化为字符串。 */
 function summarize(value) {
   if (value === undefined) return '没有返回值';
   if (value === null) return 'null';
@@ -37,10 +37,10 @@ function summarize(value) {
   }
 }
 
-// 坐标键：x/y/z 与 x1..z2
+// 坐标键：x/y/z 或 x1..z2
 const COORD_KEY = /^[xyz]\d?$/;
 
-/** 值能当坐标点用时返回点；{position:{x,y,z}} 与整个 op 结果都收。 */
+/** 值能作坐标点时返回该点，接受 {position:{x,y,z}} 与 op 结果。 */
 function pointValue(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const point = value.position && typeof value.position === 'object' ? value.position : value;
@@ -49,11 +49,11 @@ function pointValue(value) {
   return point;
 }
 
-/** 按 keys 顺序绑定位置参数，键名末尾的 `?` 是可选标记；多出来的值挂在 __extra 上报。 */
+/** 按 keys 顺序绑定位置参数，末尾 `?` 为可选；多余值挂到 __extra。 */
 function bindArgs(values, keys) {
   const list = keys || [];
   const out = {};
-  // 首参是点时绑到 position，其余值继续按剩余键绑定
+  // 首参为坐标点时绑到 position，其余值按剩余键绑定
   const point = pointValue(values[0]);
   if (point && list.includes('position')
       && COORD_KEY.test(list[0].replace(/\?$/, ''))) {
@@ -79,7 +79,7 @@ function bindArgs(values, keys) {
   return out;
 }
 
-/** 调用参数归一：对象原样返回，数组与单值按位置绑定。 */
+/** 参数归一：对象原样返回，数组与单值按位置绑定。 */
 function argsOf(args, keys) {
   if (args === undefined || args === null) return {};
   if (Array.isArray(args)) return bindArgs(args, keys);
@@ -116,7 +116,7 @@ function callOp(name, args) {
   });
 }
 
-/** 未登记的 op 名给一个空实现：这一步跳过并记一行日志，脚本继续往下跑。 */
+/** 未登记的 op 名给空实现：跳过并记一行日志，脚本继续执行。 */
 function skippedOp(name, log, skipped) {
   return async () => {
     skipped.push(name);
@@ -125,7 +125,7 @@ function skippedOp(name, log, skipped) {
   };
 }
 
-/** `__extra` 是位置传参多出来的值，没有对应参数名，直接报错。 */
+/** `__extra` 无对应参数名，直接报错。 */
 function checkExtra(name, args, keys) {
   if (!args || !Array.isArray(args.__extra) || !args.__extra.length) return args;
   const extra = args.__extra.map((item) => summarize(item)).join('、');
@@ -134,7 +134,7 @@ function checkExtra(name, args, keys) {
   throw new ScriptError(`${name} 只收 ${accepts}，多给了 ${extra}`, 'bad_args');
 }
 
-/** `blocked` 是存在但脚本调不到的 op，它们保持 undefined；其余未登记的名字都跳过。 */
+/** `blocked` 里的 op 调不到，保持 undefined；其余未登记名字跳过。 */
 function makeBot(ops, blocked, log, skipped) {
   const bot = {};
   for (const op of ops) {
@@ -151,7 +151,7 @@ function makeBot(ops, blocked, log, skipped) {
     };
   }
   const reserved = new Set(blocked || []);
-  // 这几个名字留给运行时：bot 被当成 thenable 会反复调用 then
+  // 这几个名字留给运行时，bot 被当成 thenable 会反复调用 then
   for (const name of ['then', 'toJSON', 'inspect', 'constructor']) reserved.add(name);
   return new Proxy(bot, {
     get(target, name) {
@@ -239,7 +239,7 @@ async function main() {
   }
 }
 
-/** 返回值要经 IPC 传回，能转 JSON 就传原值，转不了只传文本。 */
+/** 返回值经 IPC 传回：可转 JSON 传原值，否则只传文本。 */
 function safeValue(value) {
   try {
     JSON.stringify(value);

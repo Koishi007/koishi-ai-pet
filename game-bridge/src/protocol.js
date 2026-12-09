@@ -1,6 +1,6 @@
 'use strict';
 
-/** 四类消息的格式与校验；单行 JSON，不合法就返回带 code 的错误而不抛异常。 */
+/** 四类消息的格式与校验：单行 JSON，不合法时返回 code 而非抛异常。 */
 
 const PROTOCOL_VERSION = 1;
 
@@ -75,7 +75,7 @@ function event(name, payload) {
   return JSON.stringify({ type: 'event', event: name, ...(payload || {}) });
 }
 
-/** 就绪行的固定前缀：stdout 只认这一行，npm install 的输出不混进来。 */
+/** 就绪行前缀：stdout 只认这一行，避开 npm install 输出。 */
 const READY_PREFIX = 'KOISHI_BRIDGE_READY ';
 
 function readyLine(port, game) {

@@ -2,7 +2,7 @@
 
 /** op 入参的数据结构：多种写法归一成 ops 内部用的表示。 */
 
-const Vec3 = require('vec3');
+const { Vec3 } = require('vec3');
 
 const POINT_HINT = '坐标不完整：写 {x, y, z}、{position:{x,y,z}}，'
   + '或直接把上一个 op 的 position / 实体传进来';

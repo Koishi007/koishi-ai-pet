@@ -34,7 +34,7 @@ test('A* 报 timeout 不算失败，继续等', async () => {
 
 test('没人报结果时按自己的超时收场', async () => {
   const bot = fakeBot();
-  // 生产里的定时器是 unref 的，测试要自己撑住事件循环才等得到它
+  // 生产里的定时器是 unref 的，测试要自己撑住事件循环
   const keepAlive = setTimeout(() => {}, 100);
   try {
     await assert.rejects(waitForGoal(bot, 5), /寻路超时/);

@@ -57,7 +57,7 @@ test('枚举条件 drop 在距离内才算', () => {
   const bot = fakeBot();
   bot.entity.position.distanceTo = (position) => (position.distance === undefined
     ? 2 : position.distance);
-  // 两个掉落物：一个 3 格，一个 9 格；距离由实体的 distance 字段决定
+  // 两个掉落物分别 3 格与 9 格，距离取自实体的 distance 字段
   bot.entities = {
     near: { position: { x: 1, y: 64, z: 0, distance: 3 }, getDroppedItem: () => ({ name: 'bread', count: 1 }) },
     far: { position: { x: 2, y: 64, z: 0, distance: 9 }, getDroppedItem: () => ({ name: 'bread', count: 1 }) },

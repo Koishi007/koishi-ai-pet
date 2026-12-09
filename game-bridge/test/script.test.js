@@ -38,7 +38,7 @@ test('循环里能拿到 op 的 data 并带参数继续调', async () => {
   const result = await run({}, { code }, { cancelled: false }, callOp);
   assert.strictEqual(result.data.headline, '10');
   assert.strictEqual(calls.filter((item) => item.name === 'dig').length, 3);
-  // 沙箱里的对象原型不同，用宽松比较
+  // 沙箱对象原型不同，用宽松比较
   assert.deepEqual(calls[1].args, { x: 10, y: 64, z: 5 });
 });
 
@@ -113,7 +113,7 @@ test('位置参数与数组按 op 声明的键序绑定', async () => {
     return 'done';
   `;
   await run({}, { code }, { cancelled: false }, callOp);
-  // 沙箱传出的对象原型不同，按序列化结果比较
+  // 沙箱对象原型不同，按序列化结果比较
   assert.deepStrictEqual(calls.map((item) => JSON.stringify(item.args)), [
     JSON.stringify({ x: 1, y: 2, z: 3 }),
     JSON.stringify({ x: 4, y: 5, z: 6 }),

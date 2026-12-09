@@ -1,10 +1,10 @@
 'use strict';
 
-/** 村庄判定：床、村民、职业站点与铃铛聚类打分，给出中心坐标与是否身在村内。 */
+/** 村庄判定：床、村民、职业站点与铃铛聚类打分，给出中心与是否在村内。 */
 
 const { isVillager } = require('./util');
 
-// 床是带颜色的方块名，red_bed 到 white_bed 都算
+// 床的方块名带颜色前缀，如 red_bed
 const BED = /_bed$/;
 const JOB_SITES = new Set([
   'composter', 'blast_furnace', 'smoker', 'cartography_table', 'loom', 'stonecutter',
@@ -14,15 +14,15 @@ const JOB_SITES = new Set([
 const FEATURE_BLOCKS = new Set([...JOB_SITES, 'bell']);
 
 const WEIGHTS = { villager: 4, bell: 3, bed: 2, job_site: 1.5 };
-// 单独一张床或一个木桶在玩家基地、野外都常见，低于这个分数不当村庄
+// 村庄判定分数下限
 const MIN_SCORE = 6;
-// 簇的合并范围：水平 32 格、垂直 16 格，对得上村庄建筑的分布
+// 簇合并范围：水平 32 格、垂直 16 格
 const MERGE_HORIZONTAL = 32;
 const MERGE_VERTICAL = 16;
-// 自带包围半径的下限，避免小村庄被判成「不在村里」
+// 村庄半径下限，避免小村庄判成不在村内
 const MIN_RADIUS = 12;
 const SCAN_RADIUS = 48;
-// 扫描要遍历已加载区块，五秒内复用一次结果
+// 扫描结果缓存 5 秒
 const CACHE_MS = 5000;
 const CACHE_STEP = 16;
 
@@ -30,7 +30,7 @@ const KIND_KEYS = { bed: 'beds', villager: 'villagers', job_site: 'job_sites', b
 
 let cache = { bot: null, key: '', at: 0, value: null };
 
-/** 扫描范围内能当村庄证据的点：方块按名字分类，村民取实体。 */
+/** 扫描范围内的村庄证据点：方块按名字分类，村民取实体。 */
 function featurePoints(bot) {
   const here = bot.entity && bot.entity.position;
   const points = [];
@@ -56,7 +56,7 @@ function featurePoints(bot) {
   return points;
 }
 
-/** 按水平与垂直距离把特征点并成若干簇。 */
+/** 按水平与垂直距离把特征点并成簇。 */
 function clusterPoints(points) {
   const parent = points.map((_, index) => index);
   const find = (index) => {
@@ -118,7 +118,7 @@ function pickVillage(points, origin) {
     if (score < MIN_SCORE) continue;
     const counts = { beds: 0, villagers: 0, job_sites: 0, bells: 0 };
     for (const point of members) counts[KIND_KEYS[point.kind]] += 1;
-    // 一张床或一堆职业方块可能只是玩家工作区，必须有村民或成组床
+    // 单床或单堆职业方块可能是玩家工作区，需有村民或两张以上床
     if (!counts.villagers && counts.beds < 2) continue;
     const center = centroidOf(members);
     const radius = radiusOf(members, center);
@@ -134,7 +134,7 @@ function pickVillage(points, origin) {
   return best;
 }
 
-/** 附近的村庄；位置变动超过一格缓存网格才重扫。 */
+/** 附近村庄；按 16 格网格变动才重扫。 */
 function villageOf(bot) {
   if (!bot || !bot.entity || !bot.entity.position) return null;
   const here = bot.entity.position;

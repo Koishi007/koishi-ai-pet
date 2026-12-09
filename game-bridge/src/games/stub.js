@@ -1,6 +1,6 @@
 'use strict';
 
-/** 桩实现：不连任何游戏，只为联调协议、节流与工具注册。 */
+/** 桩实现：不连游戏，用于联调协议、节流与工具注册。 */
 
 const name = 'stub';
 
@@ -33,7 +33,7 @@ module.exports = {
     emit = emitFn || (() => {});
     counter = 0;
     currentTask = null;
-    // 桩实现没有真实连接，握手后立即可用
+    // 桩实现无真实连接，握手后即可用
     if (typeof onReady === 'function') onReady();
   },
 

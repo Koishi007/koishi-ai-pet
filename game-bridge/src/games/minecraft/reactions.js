@@ -1,19 +1,19 @@
 'use strict';
 
-/** 本地反应层：不经过模型，跟随物理 tick 处置；脚本占用身体时整层静默，不出手也不上报。 */
+/** 本地反应层：不经模型，随物理 tick 处置；脚本占用身体时整层静默。 */
 
 const { isEdible, LOW_OXYGEN } = require('./util');
 const { hostilesNear, armorState } = require('./perception');
 const { goalsNear } = require('./primitives');
 const { Movements } = require('mineflayer-pathfinder');
-const Vec3 = require('vec3');
+const { Vec3 } = require('vec3');
 const { abortRunning, runningScript, settleBody } = require('./running');
 const { call } = require('./ops');
 
-// 相邻两次同一反应的冷却，避免抖动式重复触发
+// 同一反应的冷却，单位毫秒
 const REACTION_COOLDOWN_MS = 800;
 
-// 迎战限时：打不完就收尾，把身体让回脚本
+// 迎战限时，超时后把身体让回脚本，单位毫秒
 const ATTACK_HOLD_MS = 6000;
 
 const OWNER_HURT_WINDOW_MS = 5000;
@@ -28,11 +28,11 @@ const SHORE_RADIUS = 24;
 const SURFACE_HOLD_MS = 1000;
 const SURFACE_STALL_MS = 2500;
 
-// 先试远的内陆格，站不住再退近的
+// 落脚点距岸的格数范围，由远到近尝试
 const SHORE_INLAND_MIN = 1;
 const SHORE_INLAND_MAX = 2;
 
-// 手里的武器与身上的护甲决定迎战还是撤
+// 武器物品名：决定迎战还是撤离
 const WEAPON = /_(sword|axe)$/;
 
 function createReactions(ctx) {
@@ -46,7 +46,7 @@ function createReactions(ctx) {
   let surfaceSince = 0;
   let surfaceFrom = null;
 
-  /** 反应冷却：同一反应在窗口内只触发一次，避免周期性抖动。 */
+  /** 冷却检查：窗口内未触发过则记录并返回 true，窗口单位毫秒。 */
   function cooled(name, now, windowMs) {
     const last = lastAt[name] || 0;
     if (now - last < (windowMs || REACTION_COOLDOWN_MS)) return false;
@@ -59,7 +59,7 @@ function createReactions(ctx) {
     return Boolean(runningScript(ctx));
   }
 
-  /** 推一条 reaction，收尾说明身体做了什么。 */
+  /** 发一条 reaction 事件。 */
   function report(payload, acted) {
     ctx.emit('reaction', { ...payload, headline: `${payload.headline}；${acted}` });
   }
@@ -81,10 +81,10 @@ function createReactions(ctx) {
     return { name: held.name || '', count: 1 };
   }
 
-  // 低血时优先喝药：效果按恢复量从即时到持续排，有哪瓶喝哪瓶
+  // 药水效果按优先级排列，取第一个背包里有的
   const POTION_EFFECTS = ['instant_health', 'regeneration', 'absorption'];
 
-  /** 掉进岩浆：有水源就在脚下浇一桶，没有只好先跑。 */
+  /** 掉进岩浆：有水源桶就在脚下浇一桶。 */
   function rescueFromLava(bot) {
     const bucket = bot.inventory && bot.inventory.items()
       .find((item) => item.name === 'water_bucket');
@@ -95,19 +95,19 @@ function createReactions(ctx) {
       .catch(() => {});
   }
 
-  /** 站得住：不挡路的方块算空位，水不算。 */
+  /** 站得住：空气或不挡路的方块算空位，水不算。 */
   function standable(block) {
     if (!block) return false;
     if (AIR_NAMES.has(block.name)) return true;
     return block.boundingBox === 'empty' && !block.name.includes('water');
   }
 
-  /** 最近的岸：实心方块且上方两格站得住；找不到返回 null。 */
+  /** 最近的岸：实心方块且上方两格站得住。 */
   function nearestShore(bot, radius = SHORE_RADIUS) {
     if (!bot || !bot.entity || typeof bot.findBlocks !== 'function') return null;
     const here = bot.entity.position;
     const positions = bot.findBlocks({
-      // 预筛区块调色板时方块没有坐标，这里不能读坐标
+      // 预筛调色板时方块没有坐标，这里不能读坐标
       matching: (block) => Boolean(block) && block.boundingBox === 'block',
       maxDistance: radius,
       count: 128,
@@ -125,12 +125,12 @@ function createReactions(ctx) {
     return best;
   }
 
-  /** 落脚点：从岸块朝内陆推 1~2 格，取站人的那一层。 */
+  /** 落脚点：岸块朝内陆推 1~2 格，取可站立的一层。 */
   function inlandSpot(bot, shore) {
     const shoreAt = shore.position;
     const here = bot.entity.position;
     const standY = shoreAt.y + 1;
-    // 从水朝岸的方向取反是朝内陆；水平重合时随便挑一边
+    // 从水指向岸的方向取反即朝内陆，重合时任选一侧
     const dx = Math.sign(shoreAt.x - here.x) || (Math.random() < 0.5 ? 1 : -1);
     const dz = Math.sign(shoreAt.z - here.z) || 0;
     const usable = (x, y, z) => {
@@ -143,7 +143,7 @@ function createReactions(ctx) {
     for (let step = SHORE_INLAND_MAX; step >= SHORE_INLAND_MIN; step -= 1) {
       const x = shoreAt.x + dx * step;
       const z = shoreAt.z + dz * step;
-      // 内陆地面可能高差一格
+      // 内陆地面可能高差一格，依次试三个高度
       for (const y of [standY, standY + 1, standY - 1]) {
         if (usable(x, y, z)) return new Vec3(x, y, z);
       }
@@ -218,7 +218,7 @@ function createReactions(ctx) {
     }, 1200);
     surfaceSince = Date.now();
   }
-  /** 后退一段：浇灭岩浆后离开原地。 */
+  /** 后退一段，用于浇灭岩浆后离开原地。 */
   function retreat(bot) {
     bot.setControlState('sprint', true);
     bot.setControlState('back', true);
@@ -230,7 +230,7 @@ function createReactions(ctx) {
     }, 700);
   }
 
-  /** 往前冲一段：踩到火、头顶落石时离开原地。 */
+  /** 前冲一段，用于踩到火或头顶落石时离开原地。 */
   function stepAway(bot, holdMs) {
     try {
       bot.setControlState('sprint', true);
@@ -244,7 +244,7 @@ function createReactions(ctx) {
     } catch (error) { /* 控制状态在断开后不可用 */ }
   }
 
-  /** 主人挨打时，有武器或护甲、血够才赶过去；难缠的生物由 attack 自己特判。 */
+  /** 血过半，且有武器或护甲才算能迎战。 */
   function canFight(bot) {
     if ((bot.health || 0) <= 8) return false;
     const hand = bot.heldItem;
@@ -253,7 +253,7 @@ function createReactions(ctx) {
     return armed || armored;
   }
 
-  /** 脚本在跑时也要立刻处置的项：会要命的那几种。 */
+  /** 脚本占用身体时也要立刻处置的致命情形。 */
   function fatalNow(bot) {
     const inDanger = blockNameAt(null);
     const above = blockNameAt([0, 1, 0]);
@@ -269,7 +269,7 @@ function createReactions(ctx) {
     if (scriptBusy() && !fatalNow(bot)) return;
     try {
       reactNow(bot);
-    } catch (error) { /* 反应层出错不能拖停物理 tick */ }
+    } catch (error) { /* 出错不得中断物理 tick */ }
   }
 
   function reactNow(bot) {
@@ -290,7 +290,7 @@ function createReactions(ctx) {
       return;
     }
 
-    // 快没气了先浮上去，同时游向最近的岸
+    // 快没气了先浮上去，并游向最近的岸
     if (typeof bot.oxygenLevel === 'number' && bot.oxygenLevel <= LOW_OXYGEN
         && (bot.entity.isInWater || inDanger.includes('water'))) {
       if (cooled('drown', now, SURFACE_HOLD_MS)) {
@@ -374,7 +374,7 @@ function createReactions(ctx) {
       return;
     }
 
-    // 自己被打不再转身回击，是否还手交给模型；这一步只在主人挨打时赶过去
+    // 自己被打不回击，还手由模型决定；这里只处理主人挨打
     defendOwner();
   }
 
@@ -404,7 +404,7 @@ function createReactions(ctx) {
     }, '赶过去了');
   }
 
-  /** 反应层挂在物理 tick 上，20 tick/s。定时器兜底服务端 tick 暂停时仍能检查。 */
+  /** 反应层挂在 physicsTick 上，20 tick/s；定时器兜底服务端 tick 暂停。 */
   function start() {
     stop();
     const bot = ctx.bot;
@@ -436,7 +436,7 @@ function createReactions(ctx) {
   return {
     start,
     stop,
-    /** 记下挨打的玩家；owner_names 为空时所有人都算。 */
+    /** 记录挨打的玩家，owner_names 为空时所有人都算。 */
     noteOwnerHurt(name) {
       const owners = (ctx.settings && ctx.settings.owner_names) || [];
       const wanted = String(name || '').toLowerCase();

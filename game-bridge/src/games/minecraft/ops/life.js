@@ -2,7 +2,7 @@
 
 /** 生存、姿态与社交类 op：睡、钓、吃、打、递东西、蹲、跳。 */
 
-const Vec3 = require('vec3');
+const { Vec3 } = require('vec3');
 const {
   itemByName, findPlayerEntity, isEdible, waitForGoal, swingAt, nameOf, vecOf,
   ENTITY_KEYS, ITEM_KEYS,
@@ -16,32 +16,32 @@ const {
 } = require('../primitives');
 const { Op } = require('../../../runtime/op');
 
-// 拦着睡觉的敌对生物：只清床边这一圈，远处的够不着
+// 会阻拦睡觉的敌对生物，只清理床周围这一圈
 const MONSTER_NAMES = /^(zombie|husk|drowned|skeleton|stray|spider|cave_spider|witch|pillager|vindicator|phantom|creeper|slime|magma_cube|zombie_villager)$/;
 const MONSTER_RADIUS = 8;
 
-// 近战范围与两次攻击的间隔
+// 近战范围与攻击间隔，距离单位格、间隔单位毫秒
 const ATTACK_RANGE = 16;
 const ATTACK_REACH = 4;
 const ATTACK_COOLDOWN_MS = 600;
-// 挨打后多久内仍然转火攻击者
+// 挨打后多久内仍转火攻击者，毫秒
 const HURT_TURN_MS = 3000;
 
-// 打不动的生物：近战贴身只会送命，直接拒绝并给出方向
+// 近战打不动的生物直接拒绝
 const UNMELEEABLE = {
   warden: 'warden 有 500 点生命与被感知就追的攻击性，近战打不动；先离开它的感知范围',
 };
 
-// 近战武器的类别优先级，同类里比材质；材质顺序按各自的伤害排
+// 近战武器的类别优先级，同类按材质伤害排序
 const WEAPON_KINDS = ['sword', 'axe', 'pickaxe', 'hoe', 'shovel'];
 const MATERIAL_RANK = ['netherite', 'diamond', 'iron', 'stone', 'golden', 'wooden'];
 
-// 爆炸类：挥完要退开等冷却，点燃后停手再退远
+// 爆炸类生物，挥砍后需退开，单位毫秒
 const EXPLOSIVE = new Set(['creeper']);
 const BLAST_BACK_MS = 500;
 const BLAST_FLEE_MS = 900;
 
-/** 元数据里的布尔项；当前版本没有这个键时按 false。 */
+/** 元数据布尔项；该键不存在时返回 false。 */
 function metadataFlag(bot, entity, key) {
   const table = (bot.registry && bot.registry.entitiesByName) || {};
   const keys = (table[entity.name] || {}).metadataKeys;
@@ -50,7 +50,7 @@ function metadataFlag(bot, entity, key) {
   return Boolean((entity.metadata || {})[index]);
 }
 
-/** 朝目标反方向退一段，用控制状态，不走寻路。 */
+/** 用控制状态后退一段，不走寻路。 */
 async function backAway(bot, ms) {
   try {
     bot.setControlState('sprint', true);
@@ -63,7 +63,7 @@ async function backAway(bot, ms) {
   } catch (error) { /* 已断开 */ }
 }
 
-// 找床的扫描半径
+// 找床的扫描半径，单位格
 const BED_SCAN = 32;
 
 class SleepOp extends Op {
@@ -75,11 +75,10 @@ class SleepOp extends Op {
     const time = bot.time || {};
     const night = time.timeOfDay >= 12500 || time.timeOfDay <= 1000;
     if (!night && !bot.thunderState) throw new Error('现在不是夜晚');
-    // 拦着睡的怪在走过去之前清掉
     const killed = await clearNearbyMonsters(bot, this.within(15000));
     if (killed) this.note(`清掉 ${killed} 只挡在床边的怪`);
     bot.pathfinder.setGoal(goalsNear(bed.position.x, bed.position.y, bed.position.z, 2));
-    // 走不到跟前也照样试：够得着就能睡，寻路失败不该让整次过夜作废
+    // 寻路失败但已够得着时继续
     try {
       await waitForGoal(bot, this.within(12000));
     } catch (error) {
@@ -92,12 +91,11 @@ class SleepOp extends Op {
       if (/already sleeping/i.test(message)) throw new Error('已经在睡觉');
       if (/occupied|in use/i.test(message)) throw new Error('床被别人占着');
       if (/monster/i.test(message)) {
-        // 清怪清在寻路前，走到跟前还被拦说明怪是新刷出来的
         throw new Error('床边又冒出了怪物，睡不了');
       }
       throw error;
     }
-    // 睡下后等到醒来：天亮或被人叫醒，期间别的脚本不该动身体
+    // 睡下后等到醒来，期间其他脚本不应操作身体
     while (bot.isSleeping) {
       if (this.cancelled) throw new Error('已取消');
       if (this.remainingMs() <= 0) {
@@ -119,7 +117,7 @@ class SleepOp extends Op {
   }
 }
 
-/** 最近一张没人占的床；都以有人占着时返回 null。 */
+/** 最近一张无人占用的床，没有时返回 null。 */
 function findFreeBed(bot) {
   const beds = bot.findBlocks({
     matching: (candidate) => candidate && candidate.name.endsWith('_bed'),
@@ -135,14 +133,14 @@ function findFreeBed(bot) {
   return null;
 }
 
-/** 床头或床尾被标记为 occupied 就算有人占。 */
+/** 床头或床尾标记为 occupied 即视为被占。 */
 function isBedOccupied(bed) {
   if (typeof bed.getProperties !== 'function') return false;
   const props = bed.getProperties() || {};
   return props.occupied === true || props.occupied === 'true';
 }
 
-/** 扫到了床但全被占时，把原因写进失败消息。 */
+/** 扫到床但全被占时返回提示文本。 */
 function bedBusyNote(bot) {
   const beds = bot.findBlocks({
     matching: (candidate) => candidate && candidate.name.endsWith('_bed'),
@@ -155,7 +153,7 @@ function bedBusyNote(bot) {
   return free.length ? '' : '，扫到的几张床都被占着';
 }
 
-/** 打掉床边近处的敌对生物；返回清掉的只数。 */
+/** 打掉床边近处敌对生物，返回清掉的只数。 */
 async function clearNearbyMonsters(bot, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   let killed = 0;
@@ -177,18 +175,18 @@ async function clearNearbyMonsters(bot, timeoutMs) {
   return killed;
 }
 
-// 钓鱼水域：水平 5x5、深度 2
+// 钓鱼水域：水平 5x5 格、深 2 格
 const FISH_AREA = 5;
 const FISH_DEPTH = 2;
 const FISH_SCAN = 32;
 
-/** 静止水源方块；流动水不算。 */
+/** 静止水源方块，流动水不算。 */
 function stillWater(block) {
   return Boolean(block) && block.name === 'water'
     && Number(block.metadata || 0) === 0;
 }
 
-/** 以水块为中心，水平 5x5 与向下 2 格都是静止水。 */
+/** 以水块为中心，水平 5x5 格与向下 2 格均为静止水。 */
 function waterAreaAt(bot, position) {
   const half = Math.floor(FISH_AREA / 2);
   for (let dx = -half; dx <= half; dx += 1) {
@@ -204,7 +202,7 @@ function waterAreaAt(bot, position) {
   return true;
 }
 
-/** 水域外一圈找能站人的岸；找不到返回 null。 */
+/** 水域外一圈找可站立的岸，找不到返回 null。 */
 function bankNear(bot, position) {
   for (let half = Math.floor(FISH_AREA / 2) + 1; half <= 6; half += 1) {
     for (let dx = -half; dx <= half; dx += 1) {
@@ -220,7 +218,7 @@ function bankNear(bot, position) {
   return null;
 }
 
-/** 最近的合格水域与岸边落脚点；找不到返回 null。 */
+/** 最近的合格水域与岸边落脚点，找不到返回 null。 */
 function findFishingSpot(bot) {
   const positions = bot.findBlocks({
     matching: (block) => stillWater(block),
@@ -259,7 +257,7 @@ class FishOp extends Op {
     }
     await bot.equip(rod, 'hand');
     await bot.lookAt(spot.water.offset(0.5, 0.5, 0.5), true);
-    // bot.fish 没有超时，按本步预算收线
+    // bot.fish 没有超时，按本步剩余预算收线
     const expired = Symbol('timeout');
     const caught = await Promise.race([
       bot.fish(),
@@ -290,7 +288,7 @@ class EatOp extends Op {
     const bot = this.ctx.bot;
     const food = bot.inventory.items().find(isEdible);
     if (!food) throw new Error('背包里没有吃的');
-    // 不饿时目标已经达成，不算失败：吃了也白吃，如实说吃饱了
+    // 饥饿值已满时不算失败
     const mode = bot.game && bot.game.gameMode;
     if (mode !== 'creative' && typeof bot.food === 'number' && bot.food >= 20) {
       return { ok: true, data: {
@@ -319,7 +317,7 @@ function inRange(bot, target, range) {
     && bot.entity.position.distanceTo(target.position) <= range);
 }
 
-/** 背包里最适合近战的那件：剑优先，同类里挑材质最高的，材质顺序按伤害排。 */
+/** 背包里最适合近战的那件：剑优先，同类比材质。 */
 function bestWeapon(bot) {
   const items = (bot.inventory && bot.inventory.items()) || [];
   let best = null;
@@ -343,7 +341,7 @@ class AttackOp extends Op {
     const bot = this.ctx.bot;
     let wanted = nameOf(this.args, ENTITY_KEYS);
     let autoTarget = null;
-    // 不传名字时打最近的敌对生物；没有就返回空结果，不打断脚本
+    // 无名字时打最近的敌对生物，没有则返回空结果
     if (!wanted) {
       const near = perception.hostilesNear(bot, ATTACK_RANGE)[0];
       if (!near) {
@@ -362,7 +360,7 @@ class AttackOp extends Op {
       await bot.equip(weapon, 'hand');
       equipped = weapon.name;
     }
-    // 玩家实体的 name 恒为 'player'，先按 username 找人，再退回实体类型名
+    // 玩家实体 name 恒为 'player'，先按 username 找，再退回实体类型名
     let target = autoTarget
       || findPlayerEntity(bot, wanted)
       || Object.values(bot.entities).find(
@@ -371,7 +369,7 @@ class AttackOp extends Op {
     const blocked = UNMELEEABLE[target.name];
     if (blocked) throw new Error(blocked);
     let switched = false;
-    // 目标一开始就不在或超出索敌范围：先找近处的同类
+    // 目标不在或超出索敌范围时改找近处同类
     if (!inRange(bot, target, ATTACK_RANGE)) {
       const next = nearestSameKind(bot, wanted, target, ATTACK_RANGE);
       if (next) {
@@ -395,7 +393,7 @@ class AttackOp extends Op {
     while (true) {
       if (this.cancelled) throw new Error('已取消');
       if (this.remainingMs() <= 0) break;
-      // 挨打先转火：3 秒内有明确的敌对攻击者，就改打它
+      // 挨打后 3 秒内有敌对攻击者则转火
       const hurt = this.ctx.lastHurt;
       if (hurt && hurt.entity && Date.now() - hurt.at <= HURT_TURN_MS
           && hurt.entity !== target) {
@@ -407,7 +405,7 @@ class AttackOp extends Op {
           switched = true;
         }
       }
-      // 目标死了或跑出索敌范围：换同类，没有就结束
+      // 目标死亡或超出索敌范围时换同类，没有则结束
       if (!inRange(bot, target, ATTACK_RANGE)) {
         const next = nearestSameKind(bot, wanted, target, ATTACK_RANGE);
         if (!next) {
@@ -417,13 +415,13 @@ class AttackOp extends Op {
         target = next;
         switched = true;
       }
-      // 苦力怕已经点燃，留下只会挨炸，停手退开
+      // 苦力怕已点燃时停手退开
       if (EXPLOSIVE.has(target.name) && metadataFlag(bot, target, 'is_ignited')) {
         await backAway(bot, BLAST_FLEE_MS);
         retreated = true;
         break;
       }
-      // 在索敌范围内但够不着：走到近战距离
+      // 在索敌范围内但够不着时走到近战距离
       if (!inRange(bot, target, ATTACK_REACH)) {
         chased = true;
         try {
@@ -449,7 +447,7 @@ class AttackOp extends Op {
         switched = true;
         continue;
       }
-      // 苦力怕挥完就退，别站在爆炸半径里等冷却
+      // 苦力怕每次挥砍后立即退开
       if (EXPLOSIVE.has(target.name)) await backAway(bot, BLAST_BACK_MS);
       await pause(ATTACK_COOLDOWN_MS);
     }
@@ -479,7 +477,7 @@ class AttackOp extends Op {
   }
 }
 
-/** 同名的最近实体；玩家按 username 找，其余按实体类型名找。 */
+/** 同名的最近实体，玩家按 username 找。 */
 function nearestSameKind(bot, wanted, exclude, maxDistance = ATTACK_RANGE) {
   const player = findPlayerEntity(bot, wanted);
   if (player && player !== exclude && inRange(bot, player, maxDistance)) {

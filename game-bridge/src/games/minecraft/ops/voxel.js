@@ -1,13 +1,13 @@
 'use strict';
 
-/** 体素快照：把 bot 周围的方块区域采样成紧凑数组，供 Python 端渲染第一人称视图。 */
+/** 体素快照：结果由 Python 端渲染成第一人称视图。 */
 
-const Vec3 = require('vec3');
+const { Vec3 } = require('vec3');
 const { requireBot } = require('../util');
 const { Op } = require('../../../runtime/op');
 
 const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
-// 未加载区块的标记 id，渲染端画成不透明未知色
+// 未加载区块的标记 id
 const UNKNOWN_ID = 65535;
 
 function clampInt(value, fallback, min, max) {
@@ -16,21 +16,21 @@ function clampInt(value, fallback, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
-// 形状盒按 1/16 格记，与游戏模型的网格一致
+// 形状盒按 1/16 格记
 function box(x1, y1, z1, x2, y2, z2) {
   return [x1 / 16, y1 / 16, z1 / 16, x2 / 16, y2 / 16, z2 / 16];
 }
 
 const FULL_BOX = box(0, 0, 0, 16, 16, 16);
 
-// 十字薄片：草、花、庄稼、树苗这类没有碰撞盒的植物
+// 十字薄片：草、花、庄稼、树苗这类植物
 function cross(height) {
   return [box(7, 0, 0, 9, height, 16), box(0, 0, 7, 16, height, 9)];
 }
 
-// 无碰撞体积方块的视觉近似：碰撞盒给不出模型，按方块族补一组盒子
+// 无碰撞盒方块的视觉近似形状
 const VISUAL_SHAPES = {
-  // 液体按实际液面高度收顶，水面下是空的
+  // 液体按液面高度收顶
   water: [box(0, 0, 0, 16, 14, 16)],
   lava: [box(0, 0, 0, 16, 14, 16)],
   waterlogged: [box(0, 0, 0, 16, 14, 16)],
@@ -78,7 +78,7 @@ const VISUAL_SHAPES = {
   end_gateway: [],
 };
 
-// 名称到近似形状的后缀规则；顺序有意义，先匹配到的先用
+// 名称到近似形状的后缀规则，按顺序先匹配到的先用
 const VISUAL_RULES = [
   [/_sapling$/, cross(12)],
   [/^mangrove_propagule$/, cross(8)],
@@ -94,7 +94,7 @@ const VISUAL_RULES = [
   [/_torch$/, VISUAL_SHAPES.torch],
 ];
 
-/** 无碰撞盒的方块取视觉近似；表里没有的一律按十字薄片处理。 */
+/** 无碰撞盒的方块取视觉近似，未匹配的按十字薄片。 */
 function visualShapeOf(name) {
   const fixed = VISUAL_SHAPES[name];
   if (fixed) return fixed;
@@ -104,7 +104,7 @@ function visualShapeOf(name) {
   return cross(14);
 }
 
-/** 方块的实际形状：有碰撞盒用碰撞盒，没有就取视觉近似。 */
+/** 有碰撞盒用碰撞盒，否则取视觉近似。 */
 function shapeOf(block) {
   const shapes = block.shapes;
   if (Array.isArray(shapes) && shapes.length) return shapes;
@@ -128,7 +128,6 @@ class VoxelSnapshotOp extends Op {
 
     // palette[0] 固定 air；voxels 存调色板下标，x 变化最快
     const palette = ['air'];
-    // 形状集按内容去重：整格、十字薄片、各种薄层各存一份
     const shapeSets = [[]];
     const shapeKeys = new Map([['', 0]]);
     const shapeOfPalette = [0];

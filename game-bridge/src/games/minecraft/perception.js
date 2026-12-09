@@ -1,13 +1,13 @@
 'use strict';
 
-/** 感知：状态缓存的初始化、各字段快照与聊天缓冲。只读 bot，不产生动作。 */
+/** 感知：状态缓存、各字段快照与聊天缓冲。只读 bot，不产生动作。 */
 
 const { vecOf } = require('./util');
-const Vec3 = require('vec3');
+const { Vec3 } = require('vec3');
 
 const CHAT_BUFFER = 30;
 
-// 会主动打人的生物：模型要按它决定迎战、架高还是撤，桥先分类好
+// 会主动攻击玩家的生物
 const HOSTILE_NAMES = new Set((
   'zombie husk drowned skeleton stray bogged creeper spider cave_spider witch '
   + 'pillager vindicator evoker illusioner ravager phantom slime magma_cube blaze '
@@ -15,21 +15,21 @@ const HOSTILE_NAMES = new Set((
   + 'zoglin wither_skeleton guardian elder_guardian shulker vex warden breeze creaking'
 ).split(' '));
 
-// 装备槽：0 主手，1 头 2 胸 3 腿 4 脚，5 副手
+// 装备槽位：0 主手，1 头 2 胸 3 腿 4 脚，5 副手
 const GEAR_SLOTS = [1, 2, 3, 4];
 
 // 背包窗口里护甲的固定位置：5 头 6 胸 7 腿 8 脚
 const ARMOR_WINDOW_SLOTS = [5, 6, 7, 8];
 
-// 作物成熟 age 与可养的动物：自驱与农业动作都按这张表判断
+// 作物成熟的 age 阈值
 const CROP_AGE = { wheat: 7, carrots: 7, potatoes: 7, beetroots: 3 };
 const ANIMAL_KINDS = ('cow sheep pig chicken rabbit').split(' ');
 
-// 农田扫描要遍历附近区块，`state` 每两秒就被节奏层调一次，5 秒内复用一次结果
+// 农田扫描结果缓存 5 秒
 const FARM_CACHE_MS = 5000;
 let farmCache = { bot: null, at: 0, value: null };
 
-/** 附近农田与畜牧概况：有几块耕地、几块空着、哪些作物熟了、有什么动物。 */
+/** 附近农田与畜牧概况：耕地数、空耕地、成熟作物与动物。 */
 function farmOf(bot, radius = 12) {
   if (!bot || !bot.entity || !bot.entity.position) return null;
   const now = Date.now();
@@ -42,7 +42,7 @@ function farmOf(bot, radius = 12) {
   let emptyFarmland = 0;
   for (const position of farmland) {
     const above = bot.blockAt(position.offset(0, 1, 0));
-    // 作物是交叉形状，碰撞箱也是 empty，只有真的是空气才算空耕地
+    // 作物碰撞箱为 empty，需以 air 判定空耕地
     if (above && above.name === 'air') emptyFarmland += 1;
   }
   const mature = [];
@@ -93,7 +93,7 @@ function hostilesNear(bot, maxDistance = 16, origin) {
   return out;
 }
 
-/** 广域粗看：按步长采样周围方块给出地带画像，不追求精确计数。 */
+/** 广域粗看：按步长采样周围方块，不精确计数。 */
 const SURVEY_CACHE_MS = 20000;
 let surveyCache = { bot: null, key: '', at: 0, value: null };
 
@@ -148,7 +148,7 @@ function surveyOf(bot, radius = 48, step = 4) {
   return value;
 }
 
-/** 生存相关的即时危险：脚下是什么、有没有敌对生物、身上有什么装备。 */
+/** 生存相关的即时危险：脚下方块、敌对生物与身上装备。 */
 function dangerOf(bot) {
   if (!bot || !bot.entity || !bot.entity.position) return null;
   const feet = bot.blockAt(bot.entity.position);
@@ -198,7 +198,7 @@ function nearbyEntities(bot) {
     if (!entity || entity === bot.entity) continue;
     const distance = entity.position && bot.entity
       ? bot.entity.position.distanceTo(entity.position) : null;
-    // 实体只遍历现成的表，比扫方块便宜得多，看远一点
+    // 实体表遍历成本远低于扫方块，半径可到 24 格
     if (distance === null || distance > 24) continue;
     out.push({
       // 玩家实体的 name 恒为 'player'，真实名字在 username 里
@@ -227,7 +227,7 @@ function snapshotInventory(bot) {
   }));
 }
 
-/** 背包按名字聚合的计数：同名分多堆也合并成一个数，回答「有几块铁」不必逐堆累加。 */
+/** 背包按名字聚合计数：同名多堆合并为一个数。 */
 function inventoryCounts(bot) {
   const counts = {};
   for (const item of (bot && bot.inventory && bot.inventory.items()) || []) {
@@ -236,10 +236,7 @@ function inventoryCounts(bot) {
   return counts;
 }
 
-/**
- * 身上穿着的护甲：背包窗口 5 到 8 格固定是头、胸、腿、脚，每件给出名字与剩余耐久。
- * `bot.entity.equipment` 的下标是装备槽位，1 号是副手或靴子，不能按它取名。
- */
+/** 护甲取自背包窗口 5 到 8 格；equipment 下标是装备槽位，不能取名。 */
 function armorState(bot) {
   const slots = (bot && bot.inventory && bot.inventory.slots) || [];
   const armorOfSlot = (slot) => {
@@ -251,7 +248,7 @@ function armorState(bot) {
     legs: armorOfSlot(7), feet: armorOfSlot(8) };
 }
 
-/** 自身状态效果：中毒、加速、夜视这类直接影响决策的效果。 */
+/** 自身状态效果列表。 */
 function selfEffects(bot) {
   if (!bot || !bot.entity || !bot.entity.effects) return [];
   return Object.values(bot.entity.effects).map((effect) => ({
@@ -261,7 +258,7 @@ function selfEffects(bot) {
   }));
 }
 
-/** 在线玩家：名字与是否同队由 tablist 与 scoreboard 一起给。 */
+/** 在线玩家：名字、延迟、位置与距离。 */
 function onlinePlayers(bot) {
   if (!bot || !bot.players) return [];
   return Object.keys(bot.players).filter((name) => name !== bot.username).map((name) => {
@@ -274,7 +271,7 @@ function onlinePlayers(bot) {
   });
 }
 
-/** Boss 血条：末影龙、凋灵这类事件需要它来判断战况。 */
+/** Boss 血条：标题与进度。 */
 function bossBars(bot) {
   if (!bot || !bot.bossBars) return [];
   return Object.values(bot.bossBars).map((bar) => ({

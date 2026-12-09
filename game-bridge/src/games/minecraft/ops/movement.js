@@ -24,7 +24,6 @@ class GotoOp extends Op {
     if (missed) return missed;
     const range = Number(this.args.range || 1);
     const target = point(this.args);
-    // 已经在目标范围内：不发寻路，回执要说明没有移动
     if (bot.entity.position.distanceTo(target) <= range) {
       return { ok: true, data: {
         headline: `已经在 (${target.x}, ${target.y}, ${target.z})，没有移动`,
@@ -50,7 +49,7 @@ class GotoBlockOp extends Op {
     const bot = this.ctx.bot;
     const missed = notFoundResult(this.args);
     if (missed) return missed;
-    // 允许直接把 find_blocks 的结果传进来，省一次查找
+    // position 可直接传 find_blocks 的结果
     if (this.args.position) {
       const target = point(this.args);
       await walkTo(this.ctx, `goto_block (${target.x}, ${target.y}, ${target.z})`,
@@ -69,7 +68,7 @@ class GotoBlockOp extends Op {
     if (bad) throw new Error(bad);
     let block;
     if (TREE_BLOCK.test(wanted)) {
-      // 建筑也用同名木头，没有树就不走
+      // 建筑也用同名木头，需 treeLike 过滤
       const positions = bot.findBlocks({
         matching: (candidate) => candidate && candidate.name === wanted,
         maxDistance: distance,
@@ -138,7 +137,7 @@ class ExploreOp extends Op {
 }
 
 class FollowOp extends Op {
-/** 目标不在视野时当场拒绝，不进队列。 */
+/** 目标不在视野时直接拒绝。 */
   validate() {
     
       const who = nameOf(this.args, ENTITY_KEYS);
@@ -166,7 +165,7 @@ class FollowOp extends Op {
       log('nav', `已在 ${range} 格内，跟随只在对方移动时生效`);
     }
   
-    // 目标不动时停在原地是正常的，只看位置
+    // 目标不动时原地等待属正常，只看位置变化
     const watch = watchProgress(bot, `follow ${name}`, 0);
     let noPath = 0;
     let lastStatus = '';
@@ -178,7 +177,7 @@ class FollowOp extends Op {
       }
       if (result.status === 'noPath') {
         noPath += 1;
-        // 目标翻个坎、绕个弯都会短暂无路，连续多次才算跟不过去
+        // 目标翻坎时 pathfinder 会短暂报 noPath，连续 3 次才算失败
         if (noPath >= 3) log('nav', `follow ${name} 连续无路 ${noPath} 次`);
       } else {
         noPath = 0;
@@ -188,7 +187,7 @@ class FollowOp extends Op {
     bot.on('path_update', onUpdate);
     try {
       bot.pathfinder.setGoal(new goals.GoalFollow(target, range), true);
-      // 跟随不设终点：直到被取消、目标离开、连续无路，或者目标在范围外而自己不动
+      // 跟随不设终点：取消、目标离开、连续无路或在范围外不动时结束
       let anchor = null;
       let movedAt = Date.now();
       let asideAt = 0;
@@ -197,7 +196,7 @@ class FollowOp extends Op {
         if (!bot || !bot.entity) break;
         if (!target.isValid) throw new Error(`${name} 不见了`);
         if (noPath >= 3) throw new Error(`跟不上 ${name}：找不到路`);
-        // 挡住主人视线与放置方向：退到身后，之后恢复动态跟随
+        // 挡住视线时退到身后，之后恢复动态跟随
         if (blocksView(bot, target)) {
           if (Date.now() - asideAt >= AVOID_RETRY_MS) {
             stepAside(bot, target);

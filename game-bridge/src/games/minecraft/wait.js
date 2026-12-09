@@ -1,15 +1,11 @@
 'use strict';
 
-/**
- * 等待条件：一次 wait 可以同时等多个枚举条件或一个比较表达式。
- *
- * 条件都读同一份轻量快照，轮询不产生游戏网络往返。
- */
+/** 等待条件：可多个枚举条件或一个比较表达式，条件读同一份快照，轮询不走网络。 */
 
 const { vecOf } = require('./util');
 const { hostilesNear } = require('./perception');
 
-/** 轮询用的轻量快照：只取判定需要的字段，不扫方块。 */
+/** 轮询用快照：只取判定字段，不扫方块。 */
 function snapshotOf(ctx) {
   const bot = ctx.bot;
   const here = bot.entity && bot.entity.position;
@@ -55,20 +51,20 @@ function snapshotOf(ctx) {
   };
 }
 
-/** 距离比较：条件没给距离时只要求存在。 */
+/** 距离比较，未给距离时只要求存在。 */
 function within(distance, limit) {
   if (limit === undefined || limit === null) return true;
   return distance !== null && distance <= Number(limit);
 }
 
-// 每类条件必须给的参数：缺了直接报错
+// 各类条件的必需参数，缺了直接报错
 const REQUIRED = {
   item: ['name'],
   player: ['name'],
   effect: ['name'],
 };
 
-// 每类条件的求值函数；返回 true 表示这一刻已满足
+// 各类条件的求值函数，返回 true 表示当前已满足
 const CHECKS = {
   health: (snap, want) => {
     if (want.min !== undefined && !(snap.health >= Number(want.min))) return false;
@@ -97,7 +93,7 @@ const CHECKS = {
   effect: (snap, want) => snap.effects.includes(String(want.name)),
 };
 
-// 表达式可读的路径：只认这张表，别的写法直接报错
+// 表达式可读的固定路径，其余写法报错
 const PATHS = {
   health: (snap) => snap.health,
   food: (snap) => snap.food,
@@ -117,7 +113,7 @@ const OPS = {
   ne: (left, right) => left !== right,
 };
 
-/** 解析一条表达式：支持 `health` 这类固定路径与 `inventory.<name>`。 */
+/** 解析表达式路径，支持固定路径与 `inventory.<name>`、`players.<x>.distance`。 */
 function readPath(snap, path) {
   const text = String(path || '').trim();
   if (PATHS[text]) return { ok: true, value: PATHS[text](snap) };
@@ -134,10 +130,7 @@ function readPath(snap, path) {
     + 'inventory.<名字>、players.<名字>.distance' };
 }
 
-/**
- * 编译一条条件。返回 { ok, check(snap), text } 或 { ok:false, reason }。
- * 表达式写成 `{ path, op, value }`，枚举条件写成 `{ type, ...参数 }`。
- */
+/** 编译一条条件，返回 { ok, check(snap), text } 或 { ok:false, reason }。 */
 function compile(condition) {
   if (!condition || typeof condition !== 'object') {
     return { ok: false, reason: '条件必须是对象，如 { type: "health", min: 16 }' };
@@ -147,7 +140,7 @@ function compile(condition) {
     if (!OPS[op]) {
       return { ok: false, reason: `比较符不认识：${op}；可用 ${Object.keys(OPS).join('、')}` };
     }
-    // 只校验路径写法与比较符，具体值留给轮询时读
+    // 只校验路径写法与比较符，值留给轮询时读
     const shape = readPath({ inventory: {}, players: [], drops: [], hostiles: [] },
                            condition.path);
     if (!shape.ok) return shape;

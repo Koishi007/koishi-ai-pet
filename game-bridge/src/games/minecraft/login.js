@@ -1,15 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-/**
- * 正版登录：跑一次设备码授权，把 token 缓存到应用数据目录。
- *
- * 用法：
- *     node game-bridge/src/games/minecraft/login.js --account <邮箱> [--cache-dir <目录>] [--check] [--logout]
- *
- * 缓存与 settings.json 同目录，不随源码目录覆盖而丢失；桌宠面板会传入同一路径。
- * 桥是隐藏子进程，stdout 只留就绪行，因此设备码必须由调用方转给用户。
- */
+/** 正版登录。设备码由调用方转发，token 缓存在应用数据目录。 */
 
 const fs = require('fs');
 const os = require('os');
@@ -67,7 +59,7 @@ function parseArgs(argv) {
 
 function cacheEntries(cacheDir) {
   if (!fs.existsSync(cacheDir)) return [];
-  // 文件名形如 <hash>_live-cache.json，按账号哈希打头
+  // 文件名形如 <hash>_live-cache.json
   return fs.readdirSync(cacheDir).filter((name) => name.includes('_live-cache'));
 }
 
@@ -75,11 +67,11 @@ async function login(account, cacheDir, { machine = false } = {}) {
   fs.mkdirSync(cacheDir, { recursive: true });
   const flow = new Authflow(account, cacheDir, {
     flow: 'live',
-    // 必须与 minecraft-protocol 默认一致：MinecraftJava 的 title 会被 Xbox Live 拒为 403
+    // 须与 minecraft-protocol 默认一致，MinecraftJava 的 title 会被 Xbox Live 拒为 403
     authTitle: Titles.MinecraftNintendoSwitch,
   }, (code) => {
     if (machine) {
-      // 面板拉起时由 Python 解析这一行并打开浏览器
+      // 面板拉起时由 Python 解析此行并打开浏览器
       process.stdout.write(`KOISHI_MC_CODE ${code.verification_uri} ${code.user_code}\n`);
       return;
     }

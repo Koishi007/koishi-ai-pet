@@ -1,6 +1,6 @@
 'use strict';
 
-/** 运行时上下文：连接、配置、感知缓存与事件出口；一次连接一个实例。 */
+/** 运行时上下文：连接、配置、感知缓存与事件出口。 */
 class RuntimeContext {
   constructor(options) {
     const opts = options || {};
@@ -9,7 +9,7 @@ class RuntimeContext {
     this.bot = null;
     this.state = null;
     this.script = null;
-    // 最近收到的服务器消息与「能不能执行指令」的自检结果
+    // 最近的服务器消息与指令权限自检结果
     this.replies = [];
     this.commandAccess = { allowed: null, reason: '' };
   }

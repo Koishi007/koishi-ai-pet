@@ -1,6 +1,6 @@
 'use strict';
 
-/** 合成树推演：只读 bot 的注册表与配方库，不产生动作。 */
+/** 合成树推演：只读注册表与配方库，不产生动作。 */
 
 function itemNameOf(bot, id) {
   if (!bot || !bot.registry || !bot.registry.items) return '';
@@ -16,7 +16,7 @@ function inventoryCount(bot, id, metadata) {
   }
 }
 
-/** 一次合成需要的原料与手上有多少；`recipe.delta` 里负数项才是原料。 */
+/** 一次合成的原料与库存；`recipe.delta` 里负数项才是原料。 */
 function materialsOf(bot, recipe, crafts) {
   const rows = [];
   for (const delta of recipe.delta || []) {
@@ -31,12 +31,12 @@ function materialsOf(bot, recipe, crafts) {
   return rows;
 }
 
-/** 这个配方当前还缺哪些原料。 */
+/** 这个配方当前缺的原料。 */
 function missingOf(bot, recipe, crafts) {
   return materialsOf(bot, recipe, crafts).filter((row) => row.have < row.need);
 }
 
-/** 递归展开合成树：把「做 N 个 X 要什么」摊成原料清单，只读推演。 */
+/** 递归展开合成树为原料清单，只读推演。 */
 function buildRecipeTree(bot, itemName, count, depth, seen = new Set()) {
   if (!bot || depth <= 0 || !itemName) return null;
   const key = `${itemName}x${count}`;
@@ -89,7 +89,7 @@ function buildRecipeTree(bot, itemName, count, depth, seen = new Set()) {
            ingredients, raw };
 }
 
-/** 把合成树压成一行可读文本，只到第二层。 */
+/** 合成树压成一行文本，只展到第二层。 */
 function describeTree(tree) {
   const parts = tree.ingredients
     .slice(0, 6)

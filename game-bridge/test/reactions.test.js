@@ -44,7 +44,7 @@ function makeCtx(bot, owners) {
   return ctx;
 }
 
-/** 让反应层认为脚本占着身体；脚本被停时记下原因。 */
+/** 让反应层认为脚本占着身体，脚本被停时记录原因。 */
 function scriptRunning(ctx) {
   ctx.script = {
     active: true,
@@ -288,7 +288,7 @@ test('快溺水：停掉脚本，上浮并寻路到最近的岸', async () => {
   bot.lookAt = async () => {};
   const shore = { name: 'grass_block', boundingBox: 'block', position: new Vec3(6, 63, 0) };
   bot.findBlocks = () => [shore.position];
-  // 岸块上方是空气，其余格子也都是空气
+  // 岸块上方及周围都是空气
   bot.blockAt = (spot) => (spot.x === 6 && spot.y === 63
     ? { name: 'grass_block', boundingBox: 'block', position: spot }
     : { name: 'air', boundingBox: 'empty', position: spot });
@@ -315,7 +315,7 @@ test('上岸落点往内陆推 2 格，不贴在水线上', async () => {
   bot.lookAt = async () => {};
   const shore = { name: 'grass_block', boundingBox: 'block', position: new Vec3(6, 63, 0) };
   bot.findBlocks = () => [shore.position];
-  // 岸块 y=63 与地面 y<=62 都是实心，y>=64 是空气
+  // y<=63 为实心，y>=64 为空气
   bot.blockAt = (spot) => (spot.y <= 63
     ? { name: 'stone', boundingBox: 'block', position: spot }
     : { name: 'air', boundingBox: 'empty', position: spot });
@@ -328,7 +328,7 @@ test('上岸落点往内陆推 2 格，不贴在水线上', async () => {
   } finally {
     reactions.stop();
   }
-  // bot 在 x=0，岸在 x=6，内陆方向是 +x，落点应为 6+2=8
+  // bot 在 x=0，岸在 x=6，内陆为 +x，落点 6+2=8
   assert.equal(bot.pathfinder.goal.x, 8);
   assert.equal(bot.pathfinder.goal.z, 0);
 });
@@ -341,7 +341,7 @@ test('内陆方向站不住时退回岸边那一格', async () => {
   bot.lookAt = async () => {};
   const shore = { name: 'grass_block', boundingBox: 'block', position: new Vec3(6, 63, 0) };
   bot.findBlocks = () => [shore.position];
-  // x>=8 下方悬空，落点应退回 7
+  // x>=8 下方悬空
   bot.blockAt = (spot) => {
     if (spot.y <= 63 && spot.x <= 7) return { name: 'stone', boundingBox: 'block', position: spot };
     return { name: 'air', boundingBox: 'empty', position: spot };

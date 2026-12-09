@@ -1,12 +1,13 @@
 'use strict';
 
-/** 环境快照：把 bot 的实时读数整理成 自身、世界、实体、方块、背包、交互、导航、风险 八块。 */
+/** 环境快照：自身、世界、实体、方块、背包、交互、导航、风险八块。 */
 
+const { Vec3 } = require('vec3');
 const { isEdible, LOW_OXYGEN } = require('./util');
 const perception = require('./perception');
 const { villageOf } = require('./village');
 
-// 会主动打人的生物；与 reactions 的判定保持同一张名单
+// 会主动攻击玩家的生物；须与 perception 的名单一致
 const HOSTILE_NAMES = new Set((
   'zombie husk drowned skeleton stray bogged creeper spider cave_spider witch '
   + 'pillager vindicator evoker illusioner ravager phantom slime magma_cube blaze '
@@ -14,7 +15,7 @@ const HOSTILE_NAMES = new Set((
   + 'zoglin wither_skeleton guardian elder_guardian shulker vex warden breeze creaking'
 ).split(' '));
 
-// 威胁分级：爆炸与远程先算高，近战算中，其余无
+// 威胁分级：高为爆炸与远程，中为近战
 const THREAT_HIGH = new Set(['creeper', 'skeleton', 'stray', 'bogged', 'witch', 'pillager',
   'blaze', 'ghast', 'warden', 'wither_skeleton']);
 const THREAT_MEDIUM = new Set(['zombie', 'husk', 'drowned', 'spider', 'cave_spider',
@@ -22,7 +23,6 @@ const THREAT_MEDIUM = new Set(['zombie', 'husk', 'drowned', 'spider', 'cave_spid
   'shulker', 'guardian', 'elder_guardian', 'slime', 'magma_cube', 'phantom', 'silverfish',
   'endermite', 'ravager', 'vindicator']);
 
-// 交互类方块：出现时值得单独列出
 const INTERACT_BLOCKS = new Set((
   'chest trapped_chest barrel ender_chest crafting_table furnace blast_furnace smoker '
   + 'anvil enchanting_table brewing_stand beacon bed respawn_anchor bell campfire '
@@ -34,7 +34,7 @@ const TORCH_BLOCKS = /torch$/;
 const BUILDING_BLOCKS = /^(dirt|cobblestone|stone|oak_planks|spruce_planks|birch_planks|sand|gravel|netherrack)$/;
 const WEAPON_BLOCKS = /_(sword|axe)$/;
 
-// 周边方块扫描：同一位置与模式 3 秒内复用
+// 周边方块扫描缓存，毫秒
 const BLOCKS_CACHE_MS = 3000;
 let blocksCache = { bot: null, key: '', at: 0, value: null };
 let counter = 0;
@@ -67,7 +67,6 @@ function relative(bot, position) {
     z: round(position.z - here.z) };
 }
 
-/** 自身状态：位置、朝向、生存数值与派生移动状态。 */
 function agentState(bot) {
   const entity = bot.entity || {};
   const velocity = entity.velocity || {};
@@ -93,7 +92,7 @@ function agentState(bot) {
     health: typeof bot.health === 'number' ? round(bot.health) : null,
     food: typeof bot.food === 'number' ? round(bot.food) : null,
     saturation: typeof bot.foodSaturation === 'number' ? round(bot.foodSaturation) : null,
-    // 陆地上没有氧气条，这个字段省掉
+    // 陆地上没有氧气条，省略该字段
     ...(typeof bot.oxygenLevel === 'number' ? { oxygenLevel: bot.oxygenLevel } : {}),
     experience: bot.experience
       ? { level: bot.experience.level || 0, points: bot.experience.points || 0 } : null,
@@ -118,7 +117,6 @@ function groundDistance(bot) {
   return 8;
 }
 
-/** 世界状态：维度、时间、天气、模式与难度。 */
 function worldState(bot) {
   const time = bot.time || {};
   return {
@@ -205,7 +203,6 @@ function localGrid(bot, radius = 2) {
 
 /** 从参考高度向下找第一个实体方块，最多 4 格。 */
 function groundBelow(bot, x, y, z) {
-  const Vec3 = require('vec3');
   for (let drop = 0; drop <= 4; drop += 1) {
     const block = bot.blockAt(new Vec3(x, y - drop, z));
     if (block === null) return null;
@@ -215,7 +212,6 @@ function groundBelow(bot, x, y, z) {
 }
 
 function headClearanceAt(bot, x, y, z) {
-  const Vec3 = require('vec3');
   let clearance = 0;
   for (let lift = 0; lift < 3; lift += 1) {
     const block = bot.blockAt(new Vec3(x, y + lift, z));
@@ -226,7 +222,6 @@ function headClearanceAt(bot, x, y, z) {
 }
 
 function hazardAt(bot, x, y, z) {
-  const Vec3 = require('vec3');
   for (let lift = 0; lift <= 1; lift += 1) {
     const block = bot.blockAt(new Vec3(x, y + lift, z));
     if (!block) continue;
@@ -237,11 +232,11 @@ function hazardAt(bot, x, y, z) {
   return null;
 }
 
-// 周边方块按 8 格粗粒度缓存 5 秒
+// 周边资源方块按 8 格网格缓存 5 秒
 const BLOCK_CACHE_MS = 5000;
 let blockCache = { bot: null, key: '', at: 0, value: null };
 
-/** 周边资源与交互方块：只列对当前行动有用的那几类。 */
+/** 周边资源与交互方块：只列当前行动相关的几类。 */
 function nearbyBlocks(bot, radius = 16) {
   const here = bot.entity && bot.entity.position;
   if (!here) return null;
@@ -293,14 +288,13 @@ function safeCanDig(bot, block) {
   }
 }
 
-/** 主背包空位按窗口范围数；slots 含合成格、护甲与副手。 */
+/** 主背包空位数；slots 含合成格、护甲与副手。 */
 function emptySlotCount(bot) {
   const inventory = bot && bot.inventory;
   if (!inventory || typeof inventory.emptySlotCount !== 'function') return null;
   return inventory.emptySlotCount();
 }
 
-/** 背包：手持、护甲、物品与常用前置条件。 */
 function inventoryState(bot) {
   const items = (bot.inventory && bot.inventory.items()) || [];
   const held = bot.heldItem || null;
@@ -331,7 +325,6 @@ function inventoryState(bot) {
   };
 }
 
-/** 交互状态：准星指向、可挖掘与当前窗口。 */
 function interactionState(bot) {
   const lookingBlock = typeof bot.blockAtCursor === 'function'
     ? safeCall(() => bot.blockAtCursor(5)) : null;
@@ -361,7 +354,6 @@ function safeCall(fn) {
   }
 }
 
-/** 导航状态：当前动作、寻路目标与可通行判断。 */
 function navigationState(bot) {
   const pathfinder = bot.pathfinder || null;
   const path = pathfinder && Array.isArray(pathfinder.path) ? pathfinder.path : null;
@@ -428,7 +420,7 @@ function hazards(bot, agent, entities) {
   };
 }
 
-/** 周边方块：同一位置与模式 3 秒内复用。 */
+/** 局部网格与周边资源，按位置与模式缓存。 */
 function blocksState(bot, level) {
   const here = bot.entity.position.floored();
   const key = here ? `${here.x},${here.y},${here.z},${level}` : '';

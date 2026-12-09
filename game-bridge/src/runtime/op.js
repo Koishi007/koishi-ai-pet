@@ -1,8 +1,6 @@
 'use strict';
 
-/** 一次 op 执行的生命周期：状态、超时、取消与结果；子类只写 execute()。 */
-
-// 硬超时比本步预算多 1 秒，到点收尾的 op 先上报已做的数量
+// 硬超时比本步预算多 1 秒，留出收尾上报的时间
 const SETTLE_MARGIN_MS = 1000;
 
 const STATUS = Object.freeze({
@@ -42,9 +40,9 @@ class Op {
     this.error = '';
     this.code = '';
     this.reason = '';
-    // 过程说明：技能里发现的事实，收尾时并进正文
+    // 过程说明：过程中发现的事实，收尾时并进正文
     this.notes = [];
-    // 0 表示不设上限；异步动作的时长取决于世界，默认不拦
+    // 0 表示不设上限
     this.timeoutMs = opts.timeoutMs || 0;
     this.needsBot = opts.needsBot !== false;
     this.toolCallId = opts.toolCallId || '';
@@ -53,7 +51,7 @@ class Op {
     this._controller = new AbortController();
     this._timer = null;
     this._guardReject = null;
-    // 结算时 resolve，供需要等结果的查询 op 挂着等
+    // 结算时 resolve，供需要等结果的查询 op 等待
     this.done = new Promise((resolve) => { this._finishDone = resolve; });
   }
 
@@ -66,7 +64,7 @@ class Op {
     return Math.max(0, (this.finishedAt || Date.now()) - this.startedAt);
   }
 
-  /** 模板方法：迁移状态、守超时、收口异常；子类不覆盖它。 */
+  /** 模板方法：迁移状态、守超时、收口异常；子类不覆盖。 */
   async run() {
     if (this.status !== STATUS.QUEUED) return this;
     this.status = STATUS.RUNNING;
@@ -92,12 +90,12 @@ class Op {
     return this;
   }
 
-  /** 子类实现；返回 {headline, body, data} 或 {ok:false, code, reason}。 */
+  /** 子类实现，返回 {headline, body, data} 或 {ok:false, code, reason}。 */
   async execute() {
     throw new Error(`op 未实现：${this.name}`);
   }
 
-  /** 外部取消：打断等待并让 run() 尽快收口；排队中的 op 不会跑，这里直接结算。 */
+  /** 外部取消：打断等待并让 run() 尽快收口；排队中的 op 直接结算。 */
   cancel(reason) {
     if (this.cancelled) return;
     this.reason = reason || '取消';
@@ -128,7 +126,7 @@ class Op {
     return { ok: true, data, body };
   }
 
-  /** 一步的一行：哪一步、什么结果、花了多久。 */
+  /** 一步一行：步骤、结果与耗时。 */
   describe() {
     const seconds = this.elapsedMs ? ` ${Math.round(this.elapsedMs / 100) / 10}s` : '';
     const text = this.status === STATUS.DONE
@@ -142,7 +140,7 @@ class Op {
       this.headline = result === undefined ? '' : String(result);
       return;
     }
-    // 动作 op 用 {ok:false, code} 表示拒绝，保留稳定错误码
+    // 动作 op 用 {ok:false, code} 表示拒绝，需保留稳定错误码
     if (result.ok === false) {
       this.code = result.code || 'failed';
       this.error = result.reason || result.code || '失败';
@@ -157,13 +155,13 @@ class Op {
     this.data = rest;
   }
 
-  /** 本步剩余预算；没设上限返回 Infinity。 */
+  /** 本步剩余预算，没设上限时返回 Infinity。 */
   remainingMs() {
     if (!this.timeoutMs) return Infinity;
     return Math.max(0, this.timeoutMs - (Date.now() - this.startedAt));
   }
 
-  /** 子步骤的超时：取子步骤默认值与剩余预算的较小者。 */
+  /** 子步骤超时：取默认值与剩余预算的较小者。 */
   within(defaultMs) {
     const left = this.remainingMs();
     return Number.isFinite(left) ? Math.min(defaultMs, left) : defaultMs;

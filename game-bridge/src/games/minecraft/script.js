@@ -1,42 +1,34 @@
 'use strict';
 
-/** 脚本执行：模型写一段 JS，在沙箱里按序调用 op，拿返回值继续算。 */
+/** 在沙箱子进程里执行脚本，按序调用 op。 */
 
 const { fork } = require('node:child_process');
 const path = require('node:path');
 
 const perception = require('./perception');
 
-// 整段脚本的执行上限；由 Op 基类按 script 的 timeout 参数执行
+// 脚本执行超时的默认值与上限，毫秒
 const DEFAULT_TIMEOUT_MS = 120000;
 const MAX_TIMEOUT_MS = 300000;
-// 沙箱把代码包进 async 函数，栈里的行号减去这一层才是脚本里的行
+// 沙箱把脚本包进 async 函数，栈行号减 1 才是脚本行号
 const WRAPPER_LINE = 1;
-// 沙箱文件名，栈里靠它认出脚本所在行
 const SANDBOX_FILE = 'user-script.js';
-// 脚本跑在独立进程里：宿主对象不进沙箱，进程按 Node 权限模型禁止读写文件
+// 脚本在独立子进程里运行，宿主对象不进沙箱
 const SANDBOX_RUNNER = path.join(__dirname, 'script_sandbox.js');
-// 取消检查的间隔
+// 取消检查间隔，毫秒
 const CANCEL_POLL_MS = 50;
-// 血量低于这个比例且身边有怪时收手，交给模型处理威胁
+// 血量低于此比例且有敌对生物时停脚本
 const RETREAT_HEALTH_RATIO = 0.6;
-// 低血时还放行的 op：逃、打、吃，自救用得上的这三类
+// 低血时仍放行的 op
 const SAFE_WHEN_LOW = new Set([
-  // 寻路：先跑开、跟人、找东西
   'goto', 'goto_block', 'explore', 'follow', 'stop_follow', 'pillar',
-  // 战斗：还手、装备、护身
   'attack', 'equip', 'sneak', 'jump',
-  // 进食与恢复
   'eat',
-  // 纯查询与喊话，不改变身体状态，判断处境与求救要用
   'state', 'players', 'find_blocks', 'scan_area', 'scoreboard', 'read_sign', 'wait',
   'look', 'look_at', 'chat',
 ]);
 
-/**
- * 血量掉到线下、身边还有敌对生物时，值得为它停掉脚本。
- * `opName` 是即将下发的那一步：自救用得上的 op 照常放行。
- */
+/** 低血且有敌对生物时返回原因，否则返回空串。 */
 function lowHealthInDanger(ctx, opName) {
   if (SAFE_WHEN_LOW.has(String(opName || ''))) return '';
   const bot = ctx && ctx.bot;
@@ -47,7 +39,7 @@ function lowHealthInDanger(ctx, opName) {
   return `${threat.name} 在 ${threat.distance} 格，血量 ${Math.round(bot.health)}/20`;
 }
 
-/** 脚本异常：分类、出错行、出错那行原文与失败前的日志。 */
+/** 脚本异常：分类、出错行原文与失败前的日志。 */
 class ScriptError extends Error {
   constructor(message, kind, extra) {
     super(message);
@@ -60,7 +52,7 @@ class ScriptError extends Error {
   }
 }
 
-/** 从栈里取脚本行号与那一行原文；栈里没有沙箱帧时返回空对象。 */
+/** 从栈里取脚本行号与原文；无沙箱帧时返回空对象。 */
 function locate(error, code) {
   const stack = String((error && error.stack) || '');
   const match = stack.match(new RegExp(`${SANDBOX_FILE.replace('.', '\\.')}:(\\d+)`));
@@ -72,7 +64,7 @@ function locate(error, code) {
   return { line, sourceText };
 }
 
-/** 把任意异常收成 ScriptError：取消优先；子进程带回的 kind 与日志直接用。 */
+/** 把任意异常收成 ScriptError；取消优先。 */
 function diagnose(error, code, logs, current) {
   if (current && current.cancelled) {
     return new ScriptError('已取消', 'script_cancelled', { logs });
@@ -84,7 +76,7 @@ function diagnose(error, code, logs, current) {
   return new ScriptError(message, kind, { ...locate(error, code), logs: tail });
 }
 
-/** 把脚本返回值压成一行可读文本：对象走 JSON，循环引用退化成字符串。 */
+/** 把脚本返回值压成一行文本：对象走 JSON，循环引用退化为字符串。 */
 function summarize(value) {
   if (value === undefined) return '没有返回值';
   if (value === null) return 'null';
@@ -98,7 +90,7 @@ function summarize(value) {
   }
 }
 
-/** 子进程的启动参数：Node 支持权限模型时禁止读写文件，只放行脚本本体。 */
+/** 子进程启动参数：支持权限模型时禁止文件读写，仅放行脚本本体。 */
 function sandboxExecArgv() {
   if (!process.allowedNodeEnvironmentFlags.has('--permission')) return [];
   return ['--permission', `--allow-fs-read=${SANDBOX_RUNNER}`];
@@ -112,17 +104,13 @@ function scriptOps() {
     .map((name) => ({ name, keys: Object.keys(OPS[name].args || {}) }));
 }
 
-/** 存在但脚本里调不到的 op：沙箱据此把它们保持为 undefined，而不是补空实现。 */
+/** 存在但脚本不可调的 op；沙箱把它们保持为 undefined。 */
 function blockedOps() {
   const { OPS } = require('./ops');
   return Object.keys(OPS).filter((name) => OPS[name].scriptable === false);
 }
 
-/**
- * 跑一段脚本。
- * `callOp(name, args, task)` 由调用方提供，负责把 op 名字映射到实际执行。
- * 超时与取消由 Op 基类负责，这里负责把取消转成子进程的取消消息。
- */
+/** 跑一段脚本；callOp 由调用方提供，把 op 名映射到实际执行。 */
 async function run(ctx, args, current, callOp) {
   const code = String((args && args.code) || '').trim();
   if (!code) throw new ScriptError('code 为空', 'script_invalid');
@@ -175,7 +163,6 @@ async function run(ctx, args, current, callOp) {
         child.send({ t: 'opResult', id: message.id, cancelled: true });
         return;
       }
-      // 每步开头检查血量：低血且有怪时只放行逃、打、吃的 op
       const danger = lowHealthInDanger(ctx, message.name);
       if (danger) {
         if (!settled) child.send({ t: 'cancel' });

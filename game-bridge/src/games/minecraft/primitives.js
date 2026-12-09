@@ -1,20 +1,20 @@
 'use strict';
 
-/** 原子动作的公共件：放置、等位、找方块、手势停顿与合成台准备。 */
+/** 原子动作的公共件：放置、等待状态、合成台准备与寻路目标。 */
 
-const Vec3 = require('vec3');
+const { Vec3 } = require('vec3');
 const { itemByName, haltPath } = require('./util');
 
-// 六个方向：MC 里 north 是 -z、east 是 +x，方向名与方块坐标的对应不能弄反
+// 方向名与坐标：MC 里 north 是 -z，east 是 +x
 const _DIRECTIONS = [
   ['up', 0, 1, 0], ['down', 0, -1, 0], ['north', 0, 0, -1],
   ['south', 0, 0, 1], ['east', 1, 0, 0], ['west', -1, 0, 0],
 ];
 
-// 放方块时朝六个方向的邻块试，参照块必须贴着目标位置
+// 参照块须与目标格六面相邻
 const _NEIGHBOURS = _DIRECTIONS.map(([, dx, dy, dz]) => [dx, dy, dz]);
 
-// 右键会开界面或开合的方块：拿它们当参照面，服务器会把右键当成交互，方块落不下来
+// 右键会触发交互的方块，不能当放置参照面
 const INTERACTIVE_BLOCK = new Set([
   'crafting_table', 'furnace', 'blast_furnace', 'smoker', 'anvil', 'chipped_anvil',
   'damaged_anvil', 'enchanting_table', 'brewing_stand', 'chest', 'trapped_chest',
@@ -25,32 +25,30 @@ const INTERACTIVE_BLOCK = new Set([
 ]);
 const INTERACTIVE_SUFFIX = /(_door|_trapdoor|_button|_bed|_sign|_fence_gate|_shulker_box|_repeater|_comparator)$|^lever$/;
 
-/** 右键它会触发交互而不是放方块。 */
 function isInteractive(name) {
   const id = String(name || '');
   return INTERACTIVE_BLOCK.has(id) || INTERACTIVE_SUFFIX.test(id);
 }
 
-// 放上去会顶掉、不算占位的方块：只有空气与两种液体
 const REPLACEABLE_BLOCK = /^(air|cave_air|void_air|water|lava)$/;
 
-/** 这一格是不是空位；没有碰撞体积不等于空位，庄稼、火把、红石线都算占位。 */
+/** 该格是否为空位；没有碰撞体积的方块仍占位，庄稼、火把、红石线都算。 */
 function isEmptySpot(block) {
   return !block || REPLACEABLE_BLOCK.test(String(block.name || ''));
 }
 
-// 手能够到的距离：与挖方块同一套眼高基准
+// 放置距离 4.5 格，与挖方块同一眼高基准
 const PLACE_REACH = 4.5;
 
-// 合成台放在脚边同层的四格里
+// 合成台放在脚边同层的四格
 const _NEIGHBOURS_H = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-// 农作物的成熟 age：到顶或差一级就算能收
+// 作物成熟 age 上限
 const MATURE_AGE = { wheat: 7, carrots: 7, potatoes: 7, beetroots: 3 };
 const CROP_NAMES = Object.keys(MATURE_AGE);
 const HOE = /_hoe$/;
 
-// 作物方块名 → 收获时掉落的物品：种子名与方块名不同源，不能按名字拼
+// 作物方块名对应的掉落物；种子名与方块名不同源
 const CROP_DROPS = {
   wheat: ['wheat', 'wheat_seeds'],
   carrots: ['carrot'],
@@ -58,39 +56,39 @@ const CROP_DROPS = {
   beetroots: ['beetroot', 'beetroot_seeds'],
 };
 
-// 动物与它们的繁殖食物
+// 动物及其繁殖食物
 const ANIMAL_FOOD = {
   cow: 'wheat', sheep: 'wheat', pig: 'carrot', chicken: 'wheat_seeds',
   rabbit: 'carrot', horse: 'golden_apple', donkey: 'golden_apple', llama: 'wheat',
 };
 
-// 一次最多填多少格：长方体填错方向会毁一片地，先卡上限
+// 一次填充的格数上限
 const MAX_FILL = 32;
-// 一片区域一次清空的上限，和 fill 对齐
+// 一次清空区域的格数上限，与 MAX_FILL 一致
 const MAX_DIG_AREA = 32;
-// 坐标列表一次放置的上限
+// 一次按坐标列表放置的格数上限
 const MAX_PLACE_MANY = 24;
 const MAX_BONEMEAL = 16;
 
-// 垫脚时优先用的方块顺序
+// 垫脚方块的使用优先级
 const BUILD_PREFERENCE = ['cobblestone', 'dirt', 'sand', 'stone', 'oak_planks'];
 
-// 蹲起与跳跃的节奏：按住这么久，间隔这么久
+// 蹲起与跳跃节奏：按住 250 毫秒，间隔 250 毫秒
 const GESTURE_HOLD_MS = 250;
 const GESTURE_GAP_MS = 250;
 const MAX_GESTURE_COUNT = 10;
 
-// 捡掉落物：默认半径与单个物品的等待上限
+// 捡掉落物的半径与单次等待上限
 const PICKUP_RADIUS = 16;
 const PICKUP_TIMEOUT_MS = 10000;
 
 // 收割后捡取掉落物的半径
 const HARVEST_PICKUP_RADIUS = 8;
 
-// 丢出的物品有约 2 秒拾取延迟，过了这段才可能被自己捡回去
+// 丢出物品有约 2 秒拾取延迟，毫秒；过了这段才可能被自己捡回
 const TOSS_SETTLE_MS = 2500;
 
-/** 收集一段时间内的服务器回话：安静 300 毫秒或到点就返回。 */
+/** 收集服务器回话，静默 300 毫秒或超时即返回。 */
 function waitReplies(bot, timeoutMs) {
   return new Promise((resolve) => {
     let settled = false;
@@ -118,7 +116,7 @@ function waitReplies(bot, timeoutMs) {
   });
 }
 
-/** rel 为真时把坐标当成相对自己的偏移。 */
+/** 把 point 当成相对自身脚下坐标的偏移。 */
 function relativeTo(bot, point) {
   const here = bot.entity.position.floored();
   return new Vec3(here.x + point.x, here.y + point.y, here.z + point.z);
@@ -134,7 +132,7 @@ async function placeAt(bot, item, dest) {
     throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 压在自己身上，先让开再放`);
   }
   await bot.equip(item, 'hand');
-  // 拿着别的方块的技能：equip 会静默失败，placeBlock 只会回一句 must be holding an item
+  // 手持物品与目标不符时 placeBlock 只会报 must be holding an item
   const held = bot.heldItem;
   if (!held || held.name !== item.name) {
     throw new Error(`拿不上 ${item.name}：手上现在是 ${held ? held.name : '空手'}，`
@@ -153,7 +151,7 @@ async function placeAt(bot, item, dest) {
   if (!anchors.length) {
     throw new Error(`(${dest.x}, ${dest.y}, ${dest.z}) 四周没有可放置的参照块，先填旁边`);
   }
-  // 先去试普通方块的面：对着工作台、门点右键，服务器当成交互，方块不会出现在目标格
+  // 优先用非交互方块的面；对交互方块右键会被服务器当成交互，方块不出现在目标格
   anchors.sort((left, right) => Number(left.interactive) - Number(right.interactive));
   let lastError = null;
   for (const anchor of anchors) {
@@ -169,7 +167,7 @@ async function placeAt(bot, item, dest) {
   throw new Error(hint ? `${reason}；${hint}` : reason);
 }
 
-/** 眼高到目标格中心的距离；读不到位置时返回 null。 */
+/** 眼高到目标格中心的距离，读不到位置返回 null。 */
 function reachOf(bot, dest) {
   const here = bot.entity && bot.entity.position;
   if (!here) return null;
@@ -177,10 +175,7 @@ function reachOf(bot, dest) {
   return eye.distanceTo(dest.offset(0.5, 0.5, 0.5));
 }
 
-/**
- * 一格的结构读数：目标格名字、六面方块、能当参照面的方向、挡住放置的原因与一句结论。
- * 只读，不改世界；inspect op 与 place 失败回执共用。
- */
+/** 一格的结构读数：目标格名字、六面方块、可用参照面、阻挡原因与结论；只读不改世界，inspect 与 place 失败回执共用。 */
 function placeReport(bot, dest) {
   const target = bot.blockAt(dest);
   const name = target && target.name ? target.name : '';
@@ -204,11 +199,11 @@ function placeReport(bot, dest) {
   if (blocksSelf(bot, dest)) blockers.push({ code: 'self_position' });
   if (target && !replaceable) blockers.push({ code: 'occupied', block: name });
   if (!support.length) blockers.push({ code: 'no_support' });
-  // 只有交互方块能靠时，放置会被服务器当成点方块，按放不上算
+  // 只有交互方块可依靠时，右键会被当成点方块，按放不上算
   if (support.length && !usable.length) {
     for (const one of interactive) blockers.push({ code: 'interactive_support', ...one });
   }
-  // 够不着只说明要先走近，不改变这格能不能放
+  // 够不着不改变这格能否放置
   const reach = reachOf(bot, dest);
   if (reach !== null && reach > PLACE_REACH) {
     blockers.push({ code: 'out_of_reach', distance: Math.round(reach * 10) / 10 });
@@ -249,7 +244,7 @@ function placeReport(bot, dest) {
   };
 }
 
-/** 把方块拿到主手：先 equip，没生效就按槽位重选一次快捷栏；都失败返回错误。 */
+/** 把方块拿到主手：先 equip，未生效则按槽位切换快捷栏。 */
 async function ensureInHand(bot, name) {
   const item = itemByName(bot, name);
   if (!item) return { ok: false, code: 'item_missing', reason: `背包里没有 ${name}` };
@@ -260,7 +255,7 @@ async function ensureInHand(bot, name) {
       reason: `拿不上 ${name}：${error && error.message ? error.message : '装备失败'}` };
   }
   if (bot.heldItem && bot.heldItem.name === name) return { ok: true, item };
-  // 选中格与服务端不同步时 equip 会早退，按物品槽位直接切一次快捷栏
+  // 选中格与服务端不同步时 equip 会提前返回，按物品槽位切换快捷栏
   const slot = Number(item.slot);
   if (Number.isInteger(slot) && slot >= 36 && slot <= 44
       && typeof bot.setQuickBarSlot === 'function') {
@@ -271,7 +266,7 @@ async function ensureInHand(bot, name) {
     reason: `拿不上 ${name}：手上现在是 ${bot.heldItem ? bot.heldItem.name : '空手'}` };
 }
 
-/** 放置类 op 的前置：背包里要有这种方块，并先装到主手；装不上就当场返回，不必一格一格白试。 */
+/** 放置类 op 的前置：背包里要有这种方块并装到主手。 */
 async function holdBlockForPlace(bot, name) {
   return ensureInHand(bot, name);
 }
@@ -289,7 +284,7 @@ function bestBlock(bot) {
   return blocks[0];
 }
 
-/** 等身体离开目标格：脚抬过格子大半格。 */
+/** 等身体离开目标格：脚部高出目标格 0.75 格。 */
 function waitForClear(bot, destY, timeoutMs) {
   return new Promise((resolve) => {
     let done = false;
@@ -309,7 +304,7 @@ function waitForClear(bot, destY, timeoutMs) {
   });
 }
 
-/** 等落地：下一步起跳要站在实地上。 */
+/** 等落地，返回是否在超时内落地。 */
 function waitForGround(bot, timeoutMs) {
   return new Promise((resolve) => {
     if (bot.entity && bot.entity.onGround) {
@@ -333,7 +328,7 @@ function waitForGround(bot, timeoutMs) {
   });
 }
 
-/** 等离地：垫脚要在空中才放得下下一格。 */
+/** 等离地；垫脚要在离地状态下放下一格。 */
 function waitForAirborne(bot, timeoutMs) {
   return new Promise((resolve) => {
     if (bot.entity && bot.entity.onGround === false) {
@@ -364,7 +359,7 @@ function pause(ms) {
   });
 }
 
-/** 背包满时 mineflayer-collectblock 会先找箱子倒空，没配箱子就抛 NoChests。 */
+/** mineflayer-collectblock 在背包满时抛 NoChests，转成可操作的提示。 */
 function pickupFailure(error) {
   if (error && error.code === 'NoChests') {
     return new Error('背包已满，捡起来的东西没地方放：先存进箱子或丢掉多余物品，再来捡');
@@ -372,7 +367,7 @@ function pickupFailure(error) {
   return error;
 }
 
-/** 让采集插件在时限内干活，到点取消插件任务并抛 collect_timeout。 */
+/** 让采集插件在时限内完成，超时取消任务并抛 collect_timeout。 */
 function collectWithin(bot, targets, timeoutMs) {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -405,7 +400,7 @@ function collectWithin(bot, targets, timeoutMs) {
   });
 }
 
-/** 带超时的等待；超时后原 promise 的结果丢弃，不留下未处理的 rejection。 */
+/** 带超时的等待，超时后原 promise 的 rejection 已被吞掉。 */
 function withDeadline(promise, timeoutMs, text) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(text)), Math.max(1, timeoutMs));
@@ -420,7 +415,7 @@ function withDeadline(promise, timeoutMs, text) {
   });
 }
 
-/** 收尾捡一次附近的掉落物，names 限定种类；返回捡到的件数与仍在地上的件数。 */
+/** 捡一次附近掉落物，names 限定种类；返回捡到件数与剩余件数。 */
 async function pickupDrops(bot, radius, timeoutMs, names) {
   if (!bot.collectBlock) return { picked: 0, left: 0, error: '采集插件未加载' };
   const wanted = names && names.length ? new Set(names) : null;
@@ -438,13 +433,13 @@ async function pickupDrops(bot, radius, timeoutMs, names) {
     return out;
   };
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    // 刚挖掉的方块要等服务器把掉落物实体同步过来
+    // 刚挖掉的方块要等服务器同步掉落物实体
     const drops = nearby();
     if (drops.length) {
       try {
         await collectWithin(bot, drops, timeoutMs);
       } catch (error) { /* 捡不到留在原地，按重数的结果报数 */ }
-      // 插件带 ignoreNoPath，resolve 不代表走到了，只能按剩几个判成败
+      // 插件带 ignoreNoPath，resolve 不代表已走到，按剩余数量判成败
       const left = nearby().length;
       return { picked: Math.max(0, drops.length - left), left, error: '' };
     }
@@ -453,7 +448,7 @@ async function pickupDrops(bot, radius, timeoutMs, names) {
   return { picked: 0, left: 0, error: '' };
 }
 
-/** 发一次下马交互并等 dismount 事件；返回是否已经离开载具。 */
+/** 发一次下马交互并等 dismount 事件，返回是否已离开载具。 */
 function waitDismount(bot, timeoutMs) {
   return new Promise((resolve) => {
     let settled = false;
@@ -471,12 +466,12 @@ function waitDismount(bot, timeoutMs) {
   });
 }
 
-/** 从当前载具下来，等服务器确认；没骑乘返回空串。 */
+/** 从当前载具下来并等服务器确认，未骑乘返回空串。 */
 async function dismountVehicle(bot) {
   if (!bot.vehicle) return '';
   const name = bot.vehicle.name || '';
   if (await waitDismount(bot, 800)) return name;
-  // 新版下船按潜行，dismount 的 jump 包不一定生效
+  // 新版下船按潜行，dismount 发的 jump 包不一定生效
   try {
     bot.setControlState('sneak', true);
     await pause(800);
@@ -486,7 +481,7 @@ async function dismountVehicle(bot) {
   throw new Error(`没能从 ${name || '载具'} 上下来`);
 }
 
-/** 目标格是否压着身体：同列且占着脚下或头顶那两格。 */
+/** 目标格是否压着身体：同列且占着脚下或头顶两格。 */
 function blocksSelf(bot, dest) {
   const position = bot && bot.entity && bot.entity.position;
   if (!position) return false;
@@ -496,7 +491,7 @@ function blocksSelf(bot, dest) {
     && (dest.y === feetY || dest.y === feetY + 1);
 }
 
-/** 目标格六面是否有实心块：悬空的位置放下去会掉，先确认有支撑。 */
+/** 目标格六面是否有实心块。 */
 function hasSupport(bot, dest) {
   return _NEIGHBOURS.some(([dx, dy, dz]) => {
     const block = bot.blockAt(dest.offset(dx, dy, dz));
@@ -504,14 +499,14 @@ function hasSupport(bot, dest) {
   });
 }
 
-/** 读作物年龄；读不到返回 NaN。 */
+/** 读作物 age，读不到返回 NaN。 */
 function cropAge(block) {
   if (!block || typeof block.getProperties !== 'function') return NaN;
   const age = Number((block.getProperties() || {}).age);
   return Number.isFinite(age) ? age : NaN;
 }
 
-/** 手上没有合成台时，用木板合一个再放到脚边；放不成要说明卡在哪一步。 */
+/** 手上没有合成台时用木板合一个并放到脚边；失败时抛出卡住的步骤。 */
 async function placeCraftingTable(bot) {
   let table = itemByName(bot, 'crafting_table');
   if (!table) {
@@ -555,41 +550,36 @@ async function placeCraftingTable(bot) {
   throw lastError || new Error('脚边四格都放不下工作台');
 }
 
-/** 目标点：寻路用；pathfinder 延迟到调用时取。 */
+/** 到某点的寻路目标；pathfinder 延迟到调用时取。 */
 function goalsNear(x, y, z, range) {
   const { goals } = require('mineflayer-pathfinder');
   return new goals.GoalNear(x, y, z, range);
 }
 
-// 踏不上去的液体方块：水面、岩浆面都不能当落脚点
+// 水面与岩浆面都不能当落脚点
 const LIQUID_BLOCK = /^(water|lava)/;
 
-/** 这一格能不能站人：脚下实心非液体，本身与头顶都不挡路。 */
+/** 该格能否站人：脚下实心且非液体，本身与头顶都不挡路。 */
 function standableAt(bot, point) {
   const below = bot.blockAt(point.offset(0, -1, 0));
   if (!below || below.boundingBox === 'empty' || LIQUID_BLOCK.test(below.name)) return false;
   for (const dy of [0, 1]) {
     const cell = bot.blockAt(point.offset(0, dy, 0));
-    // 未加载的区块按站不住处理，交给水平寻路兜住
+    // 未加载的区块按站不住处理
     if (!cell) return false;
     if (cell.boundingBox !== 'empty' || LIQUID_BLOCK.test(cell.name)) return false;
   }
   return true;
 }
 
-/** 该格是挡路的实心方块：非空气、非液体。 */
+/** 该格是否为挡路的实心方块：非空气、非液体。 */
 function isSolidAt(bot, point) {
   const cell = bot.blockAt(point);
   if (!cell) return false;
   return cell.boundingBox !== 'empty' && !LIQUID_BLOCK.test(cell.name);
 }
 
-/**
- * 到某点的寻路目标：能站人时按三维距离走，水面、悬空这类站不住的点只按水平距离。
- *
- * 目标格本身是实心方块（矿石、树干这类要挖要碰的对象）时站不上去，但纵向距离必须算进去，
- * 否则站在地表会被判成「已经到了地下的目标」。液体与空气格仍按水平距离。
- */
+/** 到某点的寻路目标：能站人或本身是实心方块时按三维距离，液体与空气格只按水平距离。 */
 function goalsFor(bot, x, y, z, range) {
   const { goals } = require('mineflayer-pathfinder');
   const point = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
