@@ -7,6 +7,8 @@
 import json
 import logging
 import os
+from typing import Any
+
 from pet.settings import load_user_settings, save_user_setting, delete_user_settings, settings_path
 
 logger = logging.getLogger(__name__)
@@ -198,6 +200,10 @@ class Config:
         self._load_user_settings()
         self._sync_pet_size()
         self._generate_schema()
+
+    def __getattr__(self, name: str) -> Any:
+        """配置项在实例上动态生成，静态检查按此出口把未知键视作 Any。"""
+        raise AttributeError(f"{type(self).__name__} 没有配置项 {name}")
 
     def _load_defaults(self):
         """从 _KEY_META 加载所有默认值到实例属性。"""
