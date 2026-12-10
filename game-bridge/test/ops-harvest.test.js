@@ -42,6 +42,7 @@ test('harvest 收完顺手捡起掉落的作物', async () => {
   const result = await call({ bot, state: {}, emit: () => {} }, 'harvest', { crop: 'wheat' });
   assert.equal(result.ok, true);
   assert.equal(result.data.count, 1);
+  assert.deepEqual(result.data.cells, [{ x: 1, y: 63, z: 0, crop: 'wheat' }]);
   assert.equal(collected.length, 1);
   assert.deepEqual(collected[0], [drop]);
   // 插件 resolve 不代表掉落物已进背包，按实体是否消失报数

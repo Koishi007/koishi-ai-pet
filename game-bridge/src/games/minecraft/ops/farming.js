@@ -37,6 +37,10 @@ const AREA_UP = 4;
 // 单次调用的格数上限，超出的坐标进 rest
 const MAX_FARM_CELLS = 64;
 
+// 播种后等作物方块出现的上限与轮询间隔
+const CROP_WAIT_MS = 3000;
+const CROP_POLL_MS = 100;
+
 /** 把作物方块名换成种子物品名。 */
 function seedName(bot, asked) {
   if (itemByName(bot, asked)) return asked;
@@ -239,6 +243,18 @@ async function prepareCell(op, bot, position, hoe) {
   return { ok: true, tilled: true };
 }
 
+/** 轮询等作物方块出现在耕地上方；服务器的方块更新到达前 blockAt 读到的是旧状态。 */
+async function waitCropAbove(op, bot, position) {
+  const above = position.offset(0, 1, 0);
+  const deadline = Date.now() + CROP_WAIT_MS;
+  for (;;) {
+    const grown = bot.blockAt(above);
+    if (grown && grown.name !== 'air') return true;
+    if (Date.now() >= deadline || op.remainingMs() <= CROP_POLL_MS) return false;
+    await pause(CROP_POLL_MS);
+  }
+}
+
 /** 处理一格：清草、在已有耕地上播种。 */
 async function plantCell(op, bot, position, seedItem) {
   let soil = bot.blockAt(position);
@@ -256,9 +272,9 @@ async function plantCell(op, bot, position, seedItem) {
   await bot.equip(seeds, 'hand');
   await bot.lookAt(position.offset(0.5, 1, 0.5), true);
   await bot.activateBlock(soil);
-  await pause(300);
-  const grown = bot.blockAt(position.offset(0, 1, 0));
-  if (!grown || grown.name === 'air') return { ok: false, reason: '种下后上方还是空的' };
+  if (!await waitCropAbove(op, bot, position)) {
+    return { ok: false, reason: '种下后上方还是空的' };
+  }
   return { ok: true };
 }
 
@@ -273,9 +289,7 @@ async function sowCell(op, bot, position, kit) {
   await bot.equip(seeds, 'hand');
   await bot.lookAt(position.offset(0.5, 1, 0.5), true);
   await bot.activateBlock(soil);
-  await pause(400);
-  const grown = bot.blockAt(position.offset(0, 1, 0));
-  if (!grown || grown.name === 'air') {
+  if (!await waitCropAbove(op, bot, position)) {
     return { ok: false, tilled: prepared.tilled, reason: '种下后上方还是空的' };
   }
   return { ok: true, tilled: prepared.tilled };
@@ -423,6 +437,7 @@ class HarvestOp extends Op {
     let attempted = 0;
     let lastError = null;
     const harvested = new Map();
+    const cells = [];
     for (const target of mature) {
       if (this.cancelled) throw new Error('已取消');
       if (this.remainingMs() <= 0) { expired = true; break; }
@@ -437,6 +452,8 @@ class HarvestOp extends Op {
         await bot.dig(live, true);
         done += 1;
         harvested.set(live.name, (harvested.get(live.name) || 0) + 1);
+        // cells 记耕地格坐标，与 plant 的 cells 同一约定，可直接用于补种
+        cells.push({ ...vecOf({ position: live.position.offset(0, -1, 0) }), crop: live.name });
       } catch (error) {
         lastError = error;
       }
@@ -465,6 +482,7 @@ class HarvestOp extends Op {
       left: pickup.left,
       item: crop || (items[0] ? items[0].name : ''),
       items,
+      cells,
       timedOut: expired,
     } };
   }

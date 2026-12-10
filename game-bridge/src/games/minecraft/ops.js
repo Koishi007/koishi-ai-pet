@@ -348,7 +348,7 @@ const OPS = {
     op: HarvestOp, timeout: 30,
     args: { crop: 'string?', maxDistance: 'number?' },
     brief: '收成熟作物，掉落物一起捡',
-    returns: "{item, count, picked, left}",
+    returns: "{item, count, picked, left, cells:[{x,y,z,crop}]}",
   },
   bonemeal: {
     op: BonemealOp, timeout: 15,
