@@ -40,7 +40,7 @@ test('scan_area 把缺口与别的方块分开报，未加载的格不算缺口'
 
   assert.equal(result.ok, true);
   assert.equal(result.data.present, 1);
-  // 坐标一律给 {x,y,z}，模型可展开成 bot.place({...missing[0], block})
+  // 坐标一律给 {x,y,z}
   assert.deepEqual(result.data.missing, [{ x: 3, y: 0, z: 0 }]);
   assert.deepEqual(result.data.extra,
     [{ position: { x: 1, y: 0, z: 0 }, name: 'acacia_stairs' }]);
@@ -70,7 +70,7 @@ test('scan_area 体积超上限时三种模式都给出可照抄的切法', asyn
     assert.equal(result.code, 'volume_exceeded');
     assert.match(result.reason, /41×41×41 = 68921/);
 
-    // 提示里的调用必须能直接跑，模型照抄即可续扫
+    // 提示里的调用必须能直接运行
     const suggested = result.reason.match(
       /scan_area\(\{x1:(-?\d+),y1:(-?\d+),z1:(-?\d+),x2:(-?\d+),y2:(-?\d+),z2:(-?\d+)\}\)/);
     assert.ok(suggested, `${mode} 的提示里没有可照抄的调用`);

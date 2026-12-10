@@ -1,6 +1,6 @@
 'use strict';
 
-// 硬超时比本步预算多 1 秒，留出收尾上报的时间
+// 硬超时比本步预算多 1 秒
 const SETTLE_MARGIN_MS = 1000;
 
 const STATUS = Object.freeze({

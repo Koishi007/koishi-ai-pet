@@ -226,7 +226,7 @@ class FindBlocksOp extends Op {
           position: vecOf(block),
           distance: Math.round(bot.entity.position.distanceTo(block.position) * 10) / 10,
         };
-        // 液体的源头与流水同名，靠 level 区分；只有源头能装满桶
+        // 液体行按 level 区分源头与流水
         if (liquidOf(block)) {
           row.source = isSource(block);
           row.level = liquidLevel(block);

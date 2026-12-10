@@ -529,7 +529,7 @@ class DigAreaOp extends Op {
       if (this.cancelled) throw new Error('已取消');
       if (this.remainingMs() <= 0) { expired = true; break; }
       try {
-        // 从上往下拆，减少塌方
+        // 从上往下拆
         await walkNear(this.ctx, block.position, 4, this.within(8000));
         if (bot.tool && typeof bot.tool.equipForBlock === 'function') {
           await bot.tool.equipForBlock(block, { requireHarvest: true }).catch(() => {});
@@ -1170,7 +1170,7 @@ class UseOp extends Op {
     const effect = bucketEffect(bot.heldItem);
     if (effect) {
       const dest = pourTarget(bot, this.args);
-      // 喝奶与落点无关，其余要走到右键范围内视线才够得着
+      // 喝奶不看待落点，其余先走到右键范围内
       if (!effect.drink) await this.approach(bot, dest, bot.heldItem.name);
       const poured = await pourBucket(bot, bot.heldItem, dest);
       if (poured) return poured;

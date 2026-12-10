@@ -288,7 +288,6 @@ class EatOp extends Op {
     const bot = this.ctx.bot;
     const food = bot.inventory.items().find(isEdible);
     if (!food) throw new Error('背包里没有吃的');
-    // 饥饿值已满时不算失败
     const mode = bot.game && bot.game.gameMode;
     if (mode !== 'creative' && typeof bot.food === 'number' && bot.food >= 20) {
       return { ok: true, data: {

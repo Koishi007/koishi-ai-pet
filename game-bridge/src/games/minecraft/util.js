@@ -227,7 +227,6 @@ function argsOf(args, keys) {
   return bindArgs([args], keys);
 }
 
-// mineflayer 的英文错误换成中文说明
 const KNOWN_ERRORS = [
   [/Food is full/i, '不饿，吃不下'],
   [/Consuming cancelled/i, '进食被打断'],

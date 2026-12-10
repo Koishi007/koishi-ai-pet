@@ -198,7 +198,7 @@ function nearbyEntities(bot) {
     if (!entity || entity === bot.entity) continue;
     const distance = entity.position && bot.entity
       ? bot.entity.position.distanceTo(entity.position) : null;
-    // 实体表遍历成本远低于扫方块，半径可到 24 格
+    // 实体表遍历成本低，半径取 24 格
     if (distance === null || distance > 24) continue;
     out.push({
       // 玩家实体的 name 恒为 'player'，真实名字在 username 里

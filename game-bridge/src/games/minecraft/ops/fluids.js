@@ -6,7 +6,7 @@ const { vecOf } = require('../util');
 const { point } = require('../structures');
 const { pause, isEmptySpot } = require('../primitives');
 
-// 液体方块名 → 装满后的容器物品；流动与源头共用一个方块名
+// 液体方块名 → 装满后的容器物品
 const LIQUID_ITEMS = {
   water: 'water_bucket',
   lava: 'lava_bucket',
@@ -79,10 +79,9 @@ function countOf(bot, name) {
 /** 倒方块落点：给了坐标用坐标，否则取朝前那一格。 */
 function pourTarget(bot, args) {
   if (args.position != null || args.x != null) return point(args);
-  // 站位常在脚下方块顶部下方一点，加半格再取整才落在站立那一格
+  // 加半格再取整，落在站立的那一格
   const here = bot.entity.position.offset(0, 0.5, 0).floored();
   const yaw = bot.entity.yaw || 0;
-  // 朝向向量取主轴方向，避免斜对着时四舍五入成原地
   const forwardX = -Math.sin(yaw);
   const forwardZ = -Math.cos(yaw);
   const dx = Math.abs(forwardX) >= Math.abs(forwardZ) ? Math.sign(forwardX) : 0;

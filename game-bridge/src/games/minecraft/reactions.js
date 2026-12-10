@@ -374,7 +374,7 @@ function createReactions(ctx) {
       return;
     }
 
-    // 自己被打不回击，还手由模型决定；这里只处理主人挨打
+    // 自己被打不回击，这里只处理主人挨打
     defendOwner();
   }
 
