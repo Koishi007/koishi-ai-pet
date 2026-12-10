@@ -37,9 +37,9 @@ const AREA_UP = 4;
 // 单次调用的格数上限，超出的坐标进 rest
 const MAX_FARM_CELLS = 64;
 
-// 播种后等作物方块出现的上限与轮询间隔
-const CROP_WAIT_MS = 3000;
-const CROP_POLL_MS = 100;
+// 等方块更新到达的上限与轮询间隔
+const BLOCK_WAIT_MS = 3000;
+const BLOCK_POLL_MS = 100;
 
 /** 把作物方块名换成种子物品名。 */
 function seedName(bot, asked) {
@@ -235,24 +235,28 @@ async function prepareCell(op, bot, position, hoe) {
   await bot.equip(hoe, 'hand');
   await bot.lookAt(position.offset(0.5, 1, 0.5), true);
   await bot.activateBlock(soil);
-  await pause(400);
-  const after = bot.blockAt(position);
-  if (!after || after.name !== 'farmland') {
+  if (!await waitBlock(op, bot, position, (name) => name === 'farmland')) {
+    const after = bot.blockAt(position);
     return { ok: false, reason: `锄开没变成耕地，现在是 ${after ? after.name : '未知'}` };
   }
   return { ok: true, tilled: true };
 }
 
-/** 轮询等作物方块出现在耕地上方；服务器的方块更新到达前 blockAt 读到的是旧状态。 */
+/** 轮询等目标格变成期望方块；服务器的方块更新到达前 blockAt 读到的是旧状态。 */
+async function waitBlock(op, bot, position, matches) {
+  const deadline = Date.now() + BLOCK_WAIT_MS;
+  for (;;) {
+    const block = bot.blockAt(position);
+    if (block && matches(block.name)) return block;
+    if (Date.now() >= deadline || op.remainingMs() <= BLOCK_POLL_MS) return null;
+    await pause(BLOCK_POLL_MS);
+  }
+}
+
+/** 轮询等作物方块出现在耕地上方。 */
 async function waitCropAbove(op, bot, position) {
   const above = position.offset(0, 1, 0);
-  const deadline = Date.now() + CROP_WAIT_MS;
-  for (;;) {
-    const grown = bot.blockAt(above);
-    if (grown && grown.name !== 'air') return true;
-    if (Date.now() >= deadline || op.remainingMs() <= CROP_POLL_MS) return false;
-    await pause(CROP_POLL_MS);
-  }
+  return (await waitBlock(op, bot, above, (name) => name !== 'air')) !== null;
 }
 
 /** 处理一格：清草、在已有耕地上播种。 */
