@@ -203,8 +203,8 @@ const OPS = {
   craft: {
     op: CraftOp, timeout: 20,
     args: { item: 'string', count: 'number?' },
-    brief: '合成物品，需要工作台会自己解决',
-    returns: "{item, count}",
+    brief: '合成物品，需要工作台会自己解决；count 是背包实际增加的数量',
+    returns: "{item, count, timedOut}",
   },
   smelt: {
     op: SmeltOp, timeout: 30,
@@ -567,7 +567,6 @@ function validateArgs(name, args) {
     if (!(key in declaredArgs)) declaredArgs[key] = 'number?';
   }
   const declared = Object.keys(declaredArgs);
-  // 超出声明的参数直接拒绝
   const extra = Array.isArray(args && args.__extra) ? args.__extra : [];
   if (extra.length) {
     return { ok: false, code: 'bad_args',
@@ -658,7 +657,7 @@ async function call(ctx, op, args, options) {
   if (bad) return bad;
   await instance.run();
   const result = instance.toResult();
-  // 底层英文错误换成可读提示；参数错误已在上方拦掉
+  // 底层英文错误换成可读提示
   if (result.ok === false) result.reason = explainError(result.reason);
   return result;
 }

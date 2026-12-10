@@ -85,6 +85,34 @@ function missingRatio(rows) {
   return need ? have / need : 0;
 }
 
+// 窗口内容与服务端脱节时的报错
+const WINDOW_DESYNC = /updateSlot|transaction for clicking|did not fire/i;
+
+async function closeStrayWindow(bot) {
+  const window = bot.currentWindow;
+  if (!window) return;
+  try {
+    await bot.closeWindow(window);
+  } catch (error) { /* 已经关了 */ }
+}
+
+function countOfType(bot, type) {
+  return ((bot.inventory && bot.inventory.items()) || [])
+    .filter((item) => item.type === type)
+    .reduce((sum, item) => sum + item.count, 0);
+}
+
+/** 合成一次；窗口脱节时关窗重开，服务端会重发整包内容。 */
+async function craftWithResync(bot, recipe, making, tableBlock) {
+  try {
+    return await bot.craft(recipe, making, tableBlock);
+  } catch (error) {
+    if (!WINDOW_DESYNC.test(String(error && error.message))) throw error;
+    await closeStrayWindow(bot);
+    return bot.craft(recipe, making, tableBlock);
+  }
+}
+
 class CraftOp extends Op {
   async execute() {
   
@@ -119,6 +147,7 @@ class CraftOp extends Op {
     let lastAttempt = null;
     let table = null;
     let expired = false;
+    await closeStrayWindow(bot);
     for (const { recipe } of usable) {
       if (this.cancelled) throw new Error('已取消');
       if (this.remainingMs() <= 0) { expired = true; break; }
@@ -139,8 +168,13 @@ class CraftOp extends Op {
             }
           }
         }
-        await bot.craft(recipe, making, needTable ? bot.blockAt(table.position) : undefined);
-        done += making * (recipe.result.count || 1);
+        const before = countOfType(bot, def.id);
+        await craftWithResync(bot, recipe, making,
+          needTable ? bot.blockAt(table.position) : undefined);
+        // 按背包实际增量记账：服务端没接受时客户端会以为自己合成了
+        const gained = countOfType(bot, def.id) - before;
+        if (gained <= 0) throw new Error('合成后背包数量没有增加，客户端与服务端不同步');
+        done += gained;
         if (done >= count) break;
       } catch (error) {
         lastError = error;
@@ -152,6 +186,13 @@ class CraftOp extends Op {
       if (lack.length) {
         const rows = lack.map((row) => `${row.name}×${row.need}（有 ${row.have}）`).join('、');
         throw new Error(`合成 ${name} 缺少材料：${rows}`);
+      }
+      if (lastError && WINDOW_DESYNC.test(String(lastError.message || ''))) {
+        // 文案里不能出现英文 timeout：explainError 会把整句替换成「超时」
+        const why = String(lastError.message).replace(/did not fire within timeout of \d+ms/i,
+          '窗口同步超时');
+        throw new Error(`合成 ${name} 失败：背包与服务端可能不同步（${why}）；`
+          + '先开一次箱子让背包重新同步，再试合成');
       }
       throw lastError || new Error(`合成 ${name} 失败`);
     }
