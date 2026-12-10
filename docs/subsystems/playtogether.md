@@ -198,14 +198,14 @@ op 表共 56 条，能在脚本里调的有 52 条，写法是 `await bot.<op名
 `playtogether` 属于「桌面不列出的分组」（`GROUP_NOT_TO_LIST`）：桌面的分组清单与工具搜索直接跳过它，
 桌面拿不到 `memorize`，也不会因为搜索关键词把它激活。
 
-桌面的记忆写 `Memory:` 行；一起玩的写入走 `memorize__write`。两条路径写进同一张表。
+桌面的记忆写 `Memory:` 行；一起玩的写入走 `memorize__write`，落库类别固定 `game_memory`，不接受类别入参。两条路径写进同一张表，但注入分开了：一起玩只注入 `game_memory` 与 `L1+importance5` 的核心记忆，桌面仍按 `retrieve_context` 召回。会话结束时另记一条摘要记忆（`event`、`L2`、`importance=3`）。
 
 | 入口 | 类型 | 用途 |
 |---|---|---|
 | `script` | 同步 | 一段 JS，内部可调 52 个 op，整段跑完才回执；上一段没结束再提交会被拒 |
 | `cancel` | 同步 | 取消当前动作，包括正在跑的脚本 |
 | `guidance` | 同步 | 按主题取一份操作指引，不带 topic 返回主题清单；正文来自 `guidance_docs/` 下的 markdown，不进系统提示 |
-| `memorize__write` | 同步 | 写一条长期记忆：`content` 必填，另有 `category`、`keywords`、`importance`、`level` |
+| `memorize__write` | 同步 | 写一条长期记忆，类别固定 `game_memory`：`content` 必填，另有 `keywords`、`importance`、`level` |
 | `plan__set` | 同步 | 写下或更新当前计划：`items=[{id, text, status}]` 整体覆盖，最多 5 步 |
 | `view` | 同步 | 把当前视角渲染成第一人称图，正文带颜色与方块名的对照表；图随附图消息交给模型，通道不声明视觉能力时只留正文 |
 

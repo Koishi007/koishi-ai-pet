@@ -975,7 +975,7 @@ Minecraft 的 op 表共 56 个，按用途分组。参数与返回结构以 `cat
 | 4 | 调一次模型，`max_tokens=512`，提示词要求三到五句、第三人称、只写记录里的事实 |
 | 5 | 写成功才清 `playtogether_round_start`；失败保留，下一局一并压 |
 
-摘要只写 `EventStore`，不写 `MemoryStore`。跨会话的长期记忆由模型在会话内用 `memorize` 主动写。
+摘要正文写 `EventStore`，同时另存一条 `event`、`L2`、`importance=3` 的长期记忆；会话内记下的长期记忆由模型用 `memorize` 主动写，落库类别固定 `game_memory`。
 
 ## §10 配置
 

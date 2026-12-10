@@ -46,7 +46,7 @@
 | 术语 | 含义 | 在哪 |
 |---|---|---|
 | **Memory 行** | LLM 输出里以 `Memory:` 开头的行，是记忆的写入来源 | `pet/brain/memory.py` 的 `save_from_line` |
-| **记忆类别（category）** | 记忆的类型，如 `event`（发生的事）、`user_fact`（用户事实）等 | 同上 |
+| **记忆类别（category）** | 记忆的类型，如 `event`（发生的事）、`user_fact`（用户事实）、`game_memory`（一起玩记下的）等 | 同上 |
 | **重要度（importance）** | 记忆的权重，影响检索排序与淘汰 | 同上 |
 | **层级（level）** | `L1`/`L2`/`L3` 三档，越高衰减越慢、淘汰越靠后 | 同上 |
 | **召回（recall）** | 每轮对话注入的记忆片段：核心记忆 + 近期记忆 + 相关性检索（MMR） | `memory.py` 的 `retrieve_context` |

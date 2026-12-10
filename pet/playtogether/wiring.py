@@ -127,7 +127,8 @@ class PlaytogetherWiring:
             return
         self._finisher = SessionFinisher(
             store=self._agent.behavior.events, gateway=self._gateway(),
-            run_in_background=self._run_in_background)
+            run_in_background=self._run_in_background,
+            memory_store=self._memory_store())
         self._finisher.set_label(self._label())
         self._finisher.mark_started(self._playtogether_session_id)
 
@@ -189,12 +190,12 @@ class PlaytogetherWiring:
             host.session.narrate(output)
 
     def _memory_text(self) -> str:
-        """召回与当前场面相关的长期记忆；记忆不可用时返回空串。"""
+        """注入核心记忆与本模式记下的游戏记忆；记忆不可用时返回空串。"""
         store = self._memory_store()
         if store is None:
             return ""
         try:
-            return store.retrieve_context(self._observe_scene()) or ""
+            return store.retrieve_game_context() or ""
         except Exception as e:
             logger.warning(f"[playtogether] memory recall failed: {e}")
             return ""

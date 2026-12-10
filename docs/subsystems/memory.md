@@ -13,7 +13,7 @@
 | 字段 | 含义 |
 |---|---|
 | `id` | 主键 |
-| `category` | 类别：`user_fact` / `user_preference` / `conversation` / `event`（取值来自提示词 `_MEMORY_GUIDE`，**代码不校验白名单**） |
+| `category` | 类别：`user_fact` / `user_preference` / `conversation` / `event` / `game_memory`（前四项对应提示词 `_MEMORY_GUIDE`，**代码不校验白名单**；`game_memory` 由一起玩的写入工具固定使用） |
 | `content` | 记忆正文 |
 | `keywords` | 逗号分隔的关键词串（不是 JSON） |
 | `importance` | 1~5，默认 3；5 = 核心身份 |
@@ -63,9 +63,23 @@
 
 > 两个 0.6 量纲不同：`dedup_threshold` 是**文本相似度**，`EMBEDDING_DEDUP_THRESHOLD` 是**向量距离**，两者不可混用。
 
-## 3. 召回：`retrieve_context`
+### 一起玩的两条写入
 
-配额按 `MEMORY_RECALL_COUNT`（默认 15）切成三份：核心 30%、近期 20%、相关性 50%（MMR）。
+| 来源 | 类别 | 层级与重要度 |
+|---|---|---|
+| 会话内 `memorize__write` | 固定 `game_memory`，不接受类别入参 | 由模型给，没有一致性兜底 |
+| 会话结束的摘要 | `event` | 固定 `L2`、`importance=3`，关键词按摘要正文提 |
+
+摘要那条与会话摘要同源：`session_window.write_summary` 写回桌面会话后调用 `save_summary_memory`；
+摘要调用失败或正文为空时不写。
+
+## 3. 召回：`retrieve_context` 与 `retrieve_game_context`
+
+桌面模式用 `retrieve_context`：配额按 `MEMORY_RECALL_COUNT`（默认 15）切成三份，核心 30%、近期 20%、相关性 50%（MMR）。
+
+一起玩用 `retrieve_game_context`：只注入 `category='game_memory'` 与 `level='L1' AND importance=5` 两类，
+按类别分组、importance 与时间排序，上限同为 `MEMORY_RECALL_COUNT`。它只读，不 `mark_recalled`，
+避免游戏里的注入抬高记忆在桌面的排序。
 
 | 槽 | 取什么 | 关键细节 |
 |---|---|---|
@@ -107,12 +121,12 @@ slow tick 触发（默认每 10 分钟）。定期维护只打分，不删除记
 |---|---|
 | 每 6 次（≈1 小时） | `_demote_l2_to_l3()`：有效分 < 2.2 的 L1→L2、L2→L3（`importance=5` 的 L1 除外），并把 importance 压到 ≤4 维持「L3 最高 4」 |
 | 每 6 次 | `_promote_by_tool_hits()`：先全表 `tool_hits × 0.9` 衰减；`≥40` 提到 importance 4、`≥120` 提到 5（命中即清零，不跳级，只对 L1/L2） |
-| 每 6 次 | `enforce_capacity()`：总数超 `MEMORY_MAX_CAPACITY` 才清理；保存路径每次落库后也调用，同一判据 |
+| 每 6 次 | `enforce_capacity()`：非 `game_memory` 的记忆总数超 `MEMORY_MAX_CAPACITY` 才清理；保存路径每次落库后也调用，同一判据 |
 
-容量淘汰（`MEMORY_MAX_CAPACITY`，默认 200，仅超出上限时执行）：候选为除 `L1 + importance=5`
-外的全部记忆，按有效分从低到高淘汰；L3 半衰期 1~3 天，旧 L3 有效分趋近 0，自然排在候选前列。
-**L1 + importance=5 永不淘汰**，候选删完仍超限时只能调大上限。淘汰量为超额量的 2 倍
-（留少量缓冲），单次不超过 10 条。
+容量淘汰（`MEMORY_MAX_CAPACITY`，默认 200，仅超出上限时执行）：只统计与淘汰 `category <> 'game_memory'`
+的行，候选为除 `L1 + importance=5` 外的全部非游戏记忆，按有效分从低到高淘汰；L3 半衰期 1~3 天，
+旧 L3 有效分趋近 0，自然排在候选前列。**L1 + importance=5 与全部 `game_memory` 永不淘汰**，
+候选删完仍超限时只能调大上限。淘汰量为超额量的 2 倍（留少量缓冲），单次不超过 10 条。
 
 两条边界：
 

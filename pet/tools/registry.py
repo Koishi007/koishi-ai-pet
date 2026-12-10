@@ -677,13 +677,6 @@ class ToolRegistry:
                     "desc": "记忆内容，一句完整的话，例如「用户怕黑，天黑前先造床」"
                             "或「河东岸自己搭过一间木屋，箱子里有石头」",
                 },
-                "category": {
-                    "type": "str",
-                    "required": False,
-                    "default": "event",
-                    "enum": ["user_fact", "user_preference", "conversation", "event"],
-                    "desc": "类别：user_fact 个人信息、user_preference 偏好、conversation 对话、event 事件与自己记下的地点",
-                },
                 "keywords": {
                     "type": "str",
                     "required": False,
@@ -708,7 +701,7 @@ class ToolRegistry:
             output=ToolOutputDefinition(schema=MEMORIZE_OUTPUT),
         )
 
-    def _memorize_write(self, content: str, category: str = "event", keywords: str = "",
+    def _memorize_write(self, content: str, keywords: str = "",
                         importance: int = 3, level: str = "L2", **_) -> dict:
         """memorize__write 工具实现：按结构化参数写一条记忆。
 
@@ -717,9 +710,6 @@ class ToolRegistry:
         text = (content or "").strip()
         if not text:
             return {"error": "记忆内容为空，写一句完整的话"}
-        categories = TOOL_CTX.provider("memory_categories") or ()
-        if category not in categories:
-            return {"error": f"类别只能是 {', '.join(categories)}"}
         if level not in ("L1", "L2", "L3"):
             return {"error": "层级只能是 L1、L2、L3"}
         try:
@@ -734,13 +724,14 @@ class ToolRegistry:
             words = [word.strip() for word in str(keywords or "").split(",") if word.strip()]
         TOOL_CTX.play_action_frame("write", 0)
         store = TOOL_CTX.provider("memory")
-        if store is None:
+        category = TOOL_CTX.provider("game_memory_category")
+        if store is None or not category:
             return {"error": "记忆库不可用"}
         store.save(category=category, content=text, keywords=words,
                    importance=score, level=level)
         return {
             "headline": f"记住了：{text}",
-            "body": f"类别 {category}，重要度 {score}，层级 {level}"
+            "body": f"重要度 {score}，层级 {level}"
                     + (f"，关键词 {'、'.join(words)}" if words else ""),
         }
 

@@ -88,6 +88,10 @@ def recover_on_startup(store) -> str | None:
 # 摘要：会话短于该时长不写
 SKIP_UNDER_S = 120
 
+# 会话摘要另存一条记忆：类别 event，L2，importance 3
+SUMMARY_MEMORY_IMPORTANCE = 3
+SUMMARY_MEMORY_LEVEL = "L2"
+
 _SUMMARY_PROMPT = """你在把一段一起玩游戏的记录压缩成一条摘要，供之后聊天时回忆。
 
 要求：
@@ -108,7 +112,8 @@ def session_transcript(events: list) -> str:
 
 
 def write_summary(store, playtogether_session_id: str, desktop_session_id: str,
-                  gateway, build_messages, start_seq: int = 0) -> bool:
+                  gateway, build_messages, start_seq: int = 0,
+                  memory_store=None) -> bool:
     """摊平本局事件，交一次模型调用，把摘要写回桌面会话；失败返回 False。"""
     events = [event for event in store.load(session_id=playtogether_session_id)
               if event.seq > start_seq]
@@ -125,7 +130,21 @@ def write_summary(store, playtogether_session_id: str, desktop_session_id: str,
         return False
     append_summary(store, desktop_session_id, text)
     logger.info(f"[playtogether] summary written to {desktop_session_id}")
+    save_summary_memory(memory_store, text)
     return True
+
+
+def save_summary_memory(memory_store, text: str) -> None:
+    """会话摘要另记一条 event 记忆；写失败只记日志。"""
+    if memory_store is None:
+        return
+    try:
+        memory_store.save(category="event", content=text,
+                          keywords=memory_store.extract_keywords(text),
+                          importance=SUMMARY_MEMORY_IMPORTANCE,
+                          level=SUMMARY_MEMORY_LEVEL)
+    except Exception as e:
+        logger.warning(f"[playtogether] summary memory failed: {e}")
 
 
 def summary_messages(transcript: str) -> list:
@@ -187,12 +206,13 @@ class SessionFinisher:
     """结束会话的编排：主线程释放，摘要派到后台。"""
 
     def __init__(self, store, gateway, run_in_background,
-                 clock=None, skip_under_s: float = SKIP_UNDER_S):
+                 clock=None, skip_under_s: float = SKIP_UNDER_S, memory_store=None):
         self._store = store
         self._gateway = gateway
         self._run_in_background = run_in_background
         self._clock = clock or time.monotonic
         self._skip_under_s = skip_under_s
+        self._memory_store = memory_store
         self._started_at = 0.0
         self._started = False
         self._playtogether_id = ""
@@ -242,7 +262,8 @@ class SessionFinisher:
         """摊平事件、调模型、写回桌面会话；写成功才清这一局的起点。"""
         try:
             written = write_summary(self._store, playtogether_id, desktop_id, self._gateway,
-                                    summary_messages, start_seq=self._start_seq)
+                                    summary_messages, start_seq=self._start_seq,
+                                    memory_store=self._memory_store)
         except Exception as e:
             logger.warning(f"[playtogether] summary failed ({reason}): {e}")
             return

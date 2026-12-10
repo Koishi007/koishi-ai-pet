@@ -409,16 +409,13 @@ class TestMemorize:
 
     def test_writes_through_the_store(self, monkeypatch):
         out, saved = self._write(monkeypatch, content="用户在 895,-1227 附近有个据点",
-                                 category="event", keywords="家,据点",
-                                 importance=4, level="L1")
+                                 keywords="家,据点", importance=4, level="L1")
         assert out["headline"]
-        assert saved == [{"category": "event", "content": "用户在 895,-1227 附近有个据点",
+        assert saved == [{"category": "game_memory", "content": "用户在 895,-1227 附近有个据点",
                           "keywords": ["家", "据点"], "importance": 4, "level": "L1"}]
 
     def test_rejects_bad_arguments(self, monkeypatch):
-        out, saved = self._write(monkeypatch, content=" ", category="event")
-        assert out.get("error")
-        out, saved = self._write(monkeypatch, content="随便", category="nope")
+        out, saved = self._write(monkeypatch, content=" ")
         assert out.get("error")
         out, saved = self._write(monkeypatch, content="随便", importance=9)
         assert out.get("error")

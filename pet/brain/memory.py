@@ -47,8 +47,11 @@ STOP_WORDS = {
 
 
 
-# 记忆类别，与 prompts._MEMORY_GUIDE 的类别定义保持一致
-MEMORY_CATEGORIES = ("user_fact", "user_preference", "conversation", "event")
+# 一起玩记下的记忆单独成类：不计入容量上限，一起玩只注入这一类与 L1+importance5 的核心记忆
+GAME_MEMORY_CATEGORY = "game_memory"
+
+# 记忆类别；前四项对应 prompts._MEMORY_GUIDE 的桌面记忆类别，最后一项由一起玩的写入工具固定使用
+MEMORY_CATEGORIES = ("user_fact", "user_preference", "conversation", "event", GAME_MEMORY_CATEGORY)
 
 # 汇总候选类别：conversation 只与 event 同组时参与，产物固定写回 event
 MEMORY_MERGE_CATEGORIES = ("event", "conversation")
@@ -529,12 +532,7 @@ class _MemoryRetriever(ABC):
         # 记录被召回的记忆 ID 和时间，用于冷却期去重（加锁保护防止与 save() 竞争）
         self.mark_recalled([m["id"] for m in results])
 
-        lines = []
-        for m in results:
-            tag = "（重要）" if self._effective_importance(m) >= 3.5 else ""
-            time_str = self._format_memory_time(m.get("created_at", ""))
-            time_suffix = f"（{time_str}）" if time_str else ""
-            lines.append(f"- {m['content']}{time_suffix}{tag}")
+        lines = self._render_lines(results)
 
         # 附加最近被拦截的记忆，提示 LLM 不要重复输出
         blocked = self.get_recently_blocked()
@@ -545,6 +543,30 @@ class _MemoryRetriever(ABC):
                 lines.append(f"- {b}")
 
         return "\n".join(lines)
+
+    def _render_lines(self, rows: list[dict]) -> list[str]:
+        """把记忆行渲染成注入文本：内容 + 时间 + 重要性标记。"""
+        lines = []
+        for m in rows:
+            tag = "（重要）" if self._effective_importance(m) >= 3.5 else ""
+            time_str = self._format_memory_time(m.get("created_at", ""))
+            time_suffix = f"（{time_str}）" if time_str else ""
+            lines.append(f"- {m['content']}{time_suffix}{tag}")
+        return lines
+
+    def retrieve_game_context(self, limit: int = 0) -> str:
+        """一起玩注入的记忆：L1+i5 的核心记忆 + 本模式记下的游戏记忆。"""
+        size = limit or max(3, config.MEMORY_RECALL_COUNT)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM memories WHERE category = ? OR (level = 'L1' AND importance = 5) "
+                "ORDER BY CASE WHEN category = ? THEN 1 ELSE 0 END, "
+                "importance DESC, created_at DESC LIMIT ?",
+                (GAME_MEMORY_CATEGORY, GAME_MEMORY_CATEGORY, size),
+            ).fetchall()
+        if not rows:
+            return ""
+        return "\n".join(self._render_lines([dict(r) for r in rows]))
 
     def _mmr_select(self, candidates: list[dict], selected: list[dict],
                     n: int, lam: float) -> list[dict]:
@@ -612,6 +634,10 @@ class _MemoryRetriever(ABC):
                 return ref.strftime("%m-%d")
         except Exception:
             return ""
+
+    def extract_keywords(self, text: str) -> list[str]:
+        """按检索用的分词规则取关键词。"""
+        return self._extract_keywords(text)
 
     def _extract_keywords(self, text: str) -> list[str]:
         if JIEBA_AVAILABLE:
@@ -840,8 +866,10 @@ class _MemoryRetriever(ABC):
             )
 
     def enforce_capacity(self):
-        """容量控制：超上限时按有效分淘汰"""
-        count = self._conn.execute("SELECT COUNT(*) FROM memories").fetchall()[0][0]
+        """容量控制：只统计并淘汰非游戏记忆，游戏记忆单独累计"""
+        count = self._conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE category <> ?", (GAME_MEMORY_CATEGORY,)
+        ).fetchall()[0][0]
         if count <= self.MAX_MEMORIES:
             return
 
@@ -851,7 +879,8 @@ class _MemoryRetriever(ABC):
         # L1+importance=5 永不淘汰，其余按 effective_importance 升序入候选
         rows = self._conn.execute(
             "SELECT id, importance, access_count, level, created_at, last_accessed_at "
-            "FROM memories WHERE NOT (level='L1' AND importance = 5)"
+            "FROM memories WHERE NOT (level='L1' AND importance = 5) AND category <> ?",
+            (GAME_MEMORY_CATEGORY,)
         ).fetchall()
         rows.sort(key=lambda r: self._effective_importance(dict(r)))
         ids_to_delete = [r["id"] for r in rows[:target_clear]]
@@ -1211,7 +1240,7 @@ class MemoryStore:
         self._conn = get_conn(db_path)
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
-        
+
         self._maintenance_skip = 0
 
         self._create_table()
@@ -1299,6 +1328,14 @@ class MemoryStore:
 
     def retrieve_context(self, user_message: str) -> str:
         return self._retriever.retrieve_context(user_message)
+
+    def retrieve_game_context(self, limit: int = 0) -> str:
+        """一起玩注入的记忆：核心记忆与游戏记忆，见 retriever 的同名方法。"""
+        return self._retriever.retrieve_game_context(limit)
+
+    def extract_keywords(self, text: str) -> list[str]:
+        """按检索用的分词规则取关键词。"""
+        return self._retriever.extract_keywords(text)
 
     def search_memories(self, query: str, limit: int = 5) -> list[dict]:
         """语义/关键词检索记忆并计入召回冷却（recall 工具入口）。
@@ -1673,4 +1710,4 @@ def get_memory_store() -> "MemoryStore":
 
 
 TOOL_CTX.register_provider("memory", lambda: get_memory_store())
-TOOL_CTX.register_provider("memory_categories", lambda: MEMORY_CATEGORIES)
+TOOL_CTX.register_provider("game_memory_category", lambda: GAME_MEMORY_CATEGORY)
