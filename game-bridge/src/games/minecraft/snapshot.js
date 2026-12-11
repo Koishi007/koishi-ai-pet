@@ -7,13 +7,7 @@ const { isEdible, LOW_OXYGEN } = require('./util');
 const perception = require('./perception');
 const { villageOf } = require('./village');
 
-// 会主动攻击玩家的生物；须与 perception 的名单一致
-const HOSTILE_NAMES = new Set((
-  'zombie husk drowned skeleton stray bogged creeper spider cave_spider witch '
-  + 'pillager vindicator evoker illusioner ravager phantom slime magma_cube blaze '
-  + 'ghast enderman endermite silverfish piglin piglin_brute zombified_piglin hoglin '
-  + 'zoglin wither_skeleton guardian elder_guardian shulker vex warden breeze creaking'
-).split(' '));
+// 敌对名单只在 perception 维护，这里引用不复制
 
 // 威胁分级：高为爆炸与远程，中为近战
 const THREAT_HIGH = new Set(['creeper', 'skeleton', 'stray', 'bogged', 'witch', 'pillager',
@@ -142,7 +136,7 @@ function threatOf(name) {
   return 'none';
 }
 
-/** 附近实体：玩家、敌对生物与掉落物，带相对坐标与威胁分级。 */
+/** 附近实体：盯着她的、敌对的与叫得出名字的在前，其余按距离。 */
 function nearbyEntities(bot, radius = 24) {
   const out = [];
   const here = bot.entity && bot.entity.position;
@@ -156,6 +150,7 @@ function nearbyEntities(bot, radius = 24) {
       id: entity.id,
       type: entity.type || null,
       name,
+      display_name: entity.username || entity.displayName || null,
       position: posOf(entity),
       relative_position: relative(bot, entity.position),
       distance: Math.round(distance * 100) / 100,
@@ -163,73 +158,140 @@ function nearbyEntities(bot, radius = 24) {
         x: round(entity.velocity.x), y: round(entity.velocity.y), z: round(entity.velocity.z),
       } : null,
       health: typeof entity.health === 'number' ? entity.health : null,
-      isHostile: HOSTILE_NAMES.has(String(entity.name || '').toLowerCase()),
+      isHostile: perception.isHostile(entity.name),
+      targeting_me: Boolean(entity.target && entity.target === bot.entity),
       threat_level: threatOf(entity.name),
       isAlive: entity.isValid === undefined ? null : Boolean(entity.isValid),
       visible: typeof bot.canSeeEntity === 'function' ? Boolean(bot.canSeeEntity(entity)) : null,
     });
   }
-  out.sort((left, right) => left.distance - right.distance);
+  const rank = (row) => {
+    if (row.targeting_me) return 0;
+    if (row.isHostile) return 1;
+    return row.display_name ? 2 : 3;
+  };
+  out.sort((left, right) => rank(left) - rank(right) || left.distance - right.distance);
   return out.slice(0, 12);
 }
 
-/** 局部网格：以自身为中心的方格，记录地面、净空与可通行性。 */
-function localGrid(bot, radius = 2) {
+// 一格的移动可达性符号
+const GLYPH = {
+  YOU: '@', FLAT: '.', STEP_UP: '^', STEP_DOWN: ',', DROP: 'v',
+  WALL: '#', WATER: '~', HAZARD: '!', CAUTION: 'x', TREE: 'T', UNLOADED: '?',
+};
+const WALKABLE_GLYPHS = new Set([GLYPH.FLAT, GLYPH.STEP_UP, GLYPH.STEP_DOWN]);
+const GLYPH_LEGEND = '@ 你 | . 平地 | ^ 上一级 | , 下 1-2 格 | v 掉落 3 格以上 | # 挡住 '
+  + '| ~ 水 | ! 岩浆或伤害方块 | x 危险邻格 | T 树 | ? 未加载';
+// 脚下方 1 格内没有可站面时，向下最多看这么深
+const DROP_DEPTH = 3;
+
+/** 从 fromY+1 向下到 fromY-DROP_DEPTH 找第一处脚、头都放得下的站立面。 */
+function standingYAt(bot, x, fromY, z) {
+  for (let y = fromY + 1; y >= fromY - DROP_DEPTH; y -= 1) {
+    const floor = bot.blockAt(new Vec3(x, y - 1, z));
+    const legs = bot.blockAt(new Vec3(x, y, z));
+    const head = bot.blockAt(new Vec3(x, y + 1, z));
+    if (!floor || !legs || !head) return { unloaded: true };
+    if (solid(floor) && !solid(legs) && !solid(head)) {
+      return { unloaded: false, y, floor: floor.name };
+    }
+  }
+  return { unloaded: false, y: null, floor: null };
+}
+
+/** 一格的符号与数值：在脚高竖直带里找站面，按高差分档。 */
+function columnAt(bot, x, feetY, z) {
+  const legs = bot.blockAt(new Vec3(x, feetY, z));
+  const head = bot.blockAt(new Vec3(x, feetY + 1, z));
+  if (!legs || !head) {
+    return { glyph: GLYPH.UNLOADED, surface: null, ground_y: null, hazard: 'unloaded' };
+  }
+  const legSem = perception.blockSemantics(legs.name);
+  const headSem = perception.blockSemantics(head.name);
+  const hazard = legSem.hazard || headSem.hazard;
+  if (hazard) return { glyph: GLYPH.HAZARD, surface: null, ground_y: null, hazard };
+  if (legSem.water || headSem.water) {
+    return { glyph: GLYPH.WATER, surface: null, ground_y: null, hazard: null };
+  }
+  const spot = standingYAt(bot, x, feetY, z);
+  if (spot.unloaded) {
+    return { glyph: GLYPH.UNLOADED, surface: null, ground_y: null, hazard: 'unloaded' };
+  }
+  if (spot.y === null) {
+    const free = !solid(legs) && !solid(head);
+    const tree = legSem.tree || headSem.tree;
+    // 身位放得下却没有站面是坑；放不下是墙或树
+    return { glyph: free ? GLYPH.DROP : (tree ? GLYPH.TREE : GLYPH.WALL),
+      surface: null, ground_y: null, hazard: null };
+  }
+  const delta = spot.y - feetY;
+  const glyph = delta >= 2 ? GLYPH.WALL
+    : delta === 1 ? GLYPH.STEP_UP
+      : delta === 0 ? GLYPH.FLAT
+        : delta >= -2 ? GLYPH.STEP_DOWN : GLYPH.DROP;
+  return { glyph, surface: spot.floor, ground_y: spot.y, hazard: null };
+}
+
+/** 岩浆与伤害方块的邻格标成缓冲，让模型绕开边缘。 */
+function inflateHazards(grid) {
+  const size = grid.length;
+  const near = [];
+  for (let r = 0; r < size; r += 1) {
+    for (let c = 0; c < size; c += 1) {
+      if (grid[r][c].glyph !== GLYPH.HAZARD) continue;
+      for (let dr = -1; dr <= 1; dr += 1) {
+        for (let dc = -1; dc <= 1; dc += 1) {
+          const nr = r + dr;
+          const nc = c + dc;
+          if (nr >= 0 && nr < size && nc >= 0 && nc < size) near.push([nr, nc]);
+        }
+      }
+    }
+  }
+  for (const [r, c] of near) {
+    if (WALKABLE_GLYPHS.has(grid[r][c].glyph)) grid[r][c].glyph = GLYPH.CAUTION;
+  }
+}
+
+/** 局部网格：以自身为中心、北在上的方格字符图，cells 是同序的逐格数值。 */
+function localGrid(bot, radius = 8) {
   const here = bot.entity && bot.entity.position ? bot.entity.position.floored() : null;
   if (!here) return null;
+  const reach = Math.min(12, Math.max(1, Number(radius) || 8));
+  const size = reach * 2 + 1;
+  const grid = [];
+  for (let dz = -reach; dz <= reach; dz += 1) {
+    const row = [];
+    for (let dx = -reach; dx <= reach; dx += 1) {
+      // 中心格仍取一次脚下读数，供「脚下是什么」用
+      row.push(dx === 0 && dz === 0
+        ? { ...columnAt(bot, here.x, here.y, here.z), glyph: GLYPH.YOU }
+        : columnAt(bot, here.x + dx, here.y, here.z + dz));
+    }
+    grid.push(row);
+  }
+  inflateHazards(grid);
   const cells = [];
-  for (let dx = -radius; dx <= radius; dx += 1) {
-    for (let dz = -radius; dz <= radius; dz += 1) {
-      const column = groundBelow(bot, here.x + dx, here.y, here.z + dz);
-      if (!column) {
-        cells.push({ offset: [dx, dz], ground_y: null, surface: null,
-          head_clearance: null, walkable: null, hazard: 'unloaded' });
-        continue;
-      }
-      const headClearance = headClearanceAt(bot, here.x + dx, column.y + 1, here.z + dz);
-      const hazard = hazardAt(bot, here.x + dx, column.y + 1, here.z + dz);
+  for (let r = 0; r < size; r += 1) {
+    for (let c = 0; c < size; c += 1) {
+      const cell = grid[r][c];
       cells.push({
-        offset: [dx, dz],
-        ground_y: column.y,
-        surface: column.name,
-        head_clearance: headClearance,
-        walkable: hazard === null && headClearance >= 2,
-        hazard,
+        offset: [c - reach, r - reach],
+        glyph: cell.glyph,
+        walkable: WALKABLE_GLYPHS.has(cell.glyph),
+        surface: cell.surface,
+        ground_y: cell.ground_y,
+        hazard: cell.hazard,
       });
     }
   }
-  return { radius, cells };
-}
-
-/** 从参考高度向下找第一个实体方块，最多 4 格。 */
-function groundBelow(bot, x, y, z) {
-  for (let drop = 0; drop <= 4; drop += 1) {
-    const block = bot.blockAt(new Vec3(x, y - drop, z));
-    if (block === null) return null;
-    if (solid(block)) return { y: block.position.y, name: block.name };
-  }
-  return null;
-}
-
-function headClearanceAt(bot, x, y, z) {
-  let clearance = 0;
-  for (let lift = 0; lift < 3; lift += 1) {
-    const block = bot.blockAt(new Vec3(x, y + lift, z));
-    if (block === null || solid(block)) break;
-    clearance += 1;
-  }
-  return clearance;
-}
-
-function hazardAt(bot, x, y, z) {
-  for (let lift = 0; lift <= 1; lift += 1) {
-    const block = bot.blockAt(new Vec3(x, y + lift, z));
-    if (!block) continue;
-    if (block.name.includes('lava')) return 'lava';
-    if (block.name === 'fire' || block.name === 'soul_fire') return 'fire';
-    if (block.name.includes('cactus') || block.name.includes('magma')) return 'damage';
-  }
-  return null;
+  return {
+    radius: reach,
+    feet_y: here.y,
+    rows: grid.map((row) => row.map((cell) => cell.glyph).join(' ')),
+    legend: GLYPH_LEGEND,
+    cells,
+  };
 }
 
 // 周边资源方块按 8 格网格缓存 5 秒
@@ -250,8 +312,8 @@ function nearbyBlocks(bot, radius = 16) {
       const found = bot.findBlocks({ matching, maxDistance, count }) || [];
       return found.map((position) => {
         const block = bot.blockAt(position);
-        const liquid = Boolean(block && (block.name.includes('water')
-          || block.name.includes('lava')));
+        const sem = perception.blockSemantics(block && block.name);
+        const liquid = sem.water || sem.lava;
         return {
           name: block ? block.name : null,
           position: posOf(block),
@@ -358,10 +420,10 @@ function navigationState(bot) {
   const pathfinder = bot.pathfinder || null;
   const path = pathfinder && Array.isArray(pathfinder.path) ? pathfinder.path : null;
   const here = bot.entity && bot.entity.position;
-  const facing = here && typeof bot.entity.yaw === 'number'
-    ? here.offset(-Math.sin(bot.entity.yaw), 0, -Math.cos(bot.entity.yaw)) : null;
-  const ahead = facing ? bot.blockAt(facing) : null;
-  const aheadUp = facing ? bot.blockAt(facing.offset(0, 1, 0)) : null;
+  const ahead = here && typeof bot.entity.yaw === 'number'
+    ? columnAt(bot, Math.floor(here.x - Math.sin(bot.entity.yaw)), Math.floor(here.y),
+      Math.floor(here.z - Math.cos(bot.entity.yaw)))
+    : null;
   return {
     status: bot.pathfinder && pathfinder.goal ? 'moving' : 'idle',
     goal: pathfinder && pathfinder.goal && pathfinder.goal.constructor
@@ -372,9 +434,12 @@ function navigationState(bot) {
       remaining_nodes: path ? path.length : null,
       next_position: path && path.length ? posOf({ position: path[0] }) : null,
     },
-    can_move_forward: ahead ? !solid(ahead) && !solid(aheadUp) : null,
-    can_jump: ahead && aheadUp ? solid(ahead) && !solid(aheadUp) : null,
-    can_swim: ahead ? ahead.name.includes('water') : null,
+    // 前方一格与她脚下同高处的符号，与地形网格同源
+    ahead_affordance: ahead ? ahead.glyph : null,
+    can_move_forward: ahead
+      ? ahead.glyph === GLYPH.FLAT || ahead.glyph === GLYPH.STEP_DOWN : null,
+    can_jump: ahead ? ahead.glyph === GLYPH.STEP_UP : null,
+    can_swim: ahead ? ahead.glyph === GLYPH.WATER : null,
   };
 }
 
@@ -384,10 +449,10 @@ function hazards(bot, agent, entities) {
     const block = bot.blockAt(bot.entity.position.offset(dx, dy, dz));
     return block ? block.name : null;
   };
-  const feet = blockNameAt(0, 0, 0);
+  const feetName = blockNameAt(0, 0, 0);
+  const feet = perception.blockSemantics(feetName);
   const list = [];
-  if ((feet || '').includes('lava')) list.push({ type: 'lava', severity: 'high', source: feet });
-  if ((feet || '').includes('fire')) list.push({ type: 'fire', severity: 'high', source: feet });
+  if (feet.hazard) list.push({ type: feet.hazard, severity: 'high', source: feetName });
   if (typeof agent.oxygenLevel === 'number' && agent.oxygenLevel <= LOW_OXYGEN
       && agent.isInWater) {
     list.push({ type: 'drowning', severity: 'high', source: 'oxygen' });
@@ -429,7 +494,7 @@ function blocksState(bot, level) {
     return blocksCache.value;
   }
   const value = {
-    local: localGrid(bot, level === 'full' ? 3 : 2),
+    local: localGrid(bot, level === 'full' ? 12 : 8),
     nearby: nearbyBlocks(bot, level === 'full' ? 24 : 16),
   };
   blocksCache = { bot, key, at: Date.now(), value };

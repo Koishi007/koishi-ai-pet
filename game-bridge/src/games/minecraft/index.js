@@ -7,6 +7,7 @@ const perception = require('./perception');
 const ops = require('./ops');
 const { createReactions } = require('./reactions');
 const { attachHandlers, EVENT_CLASS } = require('./events');
+const { applyDigTime } = require('./dig_time');
 const { abortRunning } = require('./running');
 const { log } = require('../../log');
 
@@ -196,7 +197,10 @@ function connectBot() {
   context.settings = settings;
   context.attach(bot, perception.freshState());
   // 内置插件在 inject_allowed 之后执行
-  bot.once('inject_allowed', () => injectPlugins(bot));
+  bot.once('inject_allowed', () => {
+    injectPlugins(bot);
+    applyDigTime(bot);
+  });
   attachHandlers(context, hooks);
 }
 

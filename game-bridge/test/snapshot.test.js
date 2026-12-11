@@ -69,8 +69,11 @@ test('标准快照给出八块结构', () => {
   assert.strictEqual(snap.agent.movement_state, 'idle');
   assert.strictEqual(snap.world.time.isDay, true);
   assert.strictEqual(snap.entities.length, 0);
-  assert.strictEqual(snap.blocks.local.cells.length, 25);
-  assert.strictEqual(snap.blocks.local.cells[12].walkable, true);
+  assert.strictEqual(snap.blocks.local.cells.length, 289);
+  assert.strictEqual(snap.blocks.local.rows.length, 17);
+  assert.strictEqual(snap.blocks.local.cells[144].glyph, '@');
+  assert.strictEqual(snap.blocks.local.cells[145].glyph, '.');
+  assert.strictEqual(snap.blocks.local.cells[145].walkable, true);
   assert.strictEqual(snap.inventory.has_pickaxe, true);
   assert.strictEqual(snap.inventory.has_food, true);
   assert.strictEqual(snap.interaction.looking_at.name, 'chest');

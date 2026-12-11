@@ -15,6 +15,26 @@ const HOSTILE_NAMES = new Set((
   + 'zoglin wither_skeleton guardian elder_guardian shulker vex warden breeze creaking'
 ).split(' '));
 
+/** 实体名是否敌对。名单只在这一处维护。 */
+function isHostile(name) {
+  return HOSTILE_NAMES.has(String(name || '').toLowerCase());
+}
+
+const CACTUS_OR_MAGMA = /cactus|magma/;
+const TREE_OR_LEAF = /(_log|_wood)$|_leaves$|_sapling$/;
+
+/** 方块名的语义：流体、危害类型与树木；hazard 取 lava、fire、damage 或 null。 */
+function blockSemantics(name) {
+  const key = String(name || '').toLowerCase();
+  if (!key) return { water: false, lava: false, hazard: null, tree: false };
+  const lava = key.includes('lava');
+  const hazard = lava ? 'lava'
+    : (key === 'fire' || key === 'soul_fire') ? 'fire'
+      : CACTUS_OR_MAGMA.test(key) ? 'damage'
+        : null;
+  return { water: key.includes('water'), lava, hazard, tree: TREE_OR_LEAF.test(key) };
+}
+
 // 装备槽位：0 主手，1 头 2 胸 3 腿 4 脚，5 副手
 const GEAR_SLOTS = [1, 2, 3, 4];
 
@@ -84,7 +104,7 @@ function hostilesNear(bot, maxDistance = 16, origin) {
   const center = (origin && origin.position) || bot.entity.position;
   for (const entity of Object.values(bot.entities || {})) {
     if (!entity || entity === bot.entity || !entity.position) continue;
-    if (!HOSTILE_NAMES.has(String(entity.name || '').toLowerCase())) continue;
+    if (!isHostile(entity.name)) continue;
     const distance = center.distanceTo(entity.position);
     if (distance > maxDistance) continue;
     out.push({ entity, name: entity.name, distance: Math.round(distance * 10) / 10 });
@@ -153,14 +173,14 @@ function dangerOf(bot) {
   if (!bot || !bot.entity || !bot.entity.position) return null;
   const feet = bot.blockAt(bot.entity.position);
   const head = bot.blockAt(bot.entity.position.offset(0, 1, 0));
-  const feetName = (feet && feet.name) || '';
-  const headName = (head && head.name) || '';
+  const feetSem = blockSemantics(feet && feet.name);
+  const headSem = blockSemantics(head && head.name);
   const hostiles = hostilesNear(bot, 16);
   const equipment = bot.entity.equipment || {};
   const gearName = (slot) => (equipment[slot] && equipment[slot].name) || '';
   return {
-    inLava: feetName.includes('lava') || headName.includes('lava'),
-    inWater: Boolean(bot.entity.isInWater || feetName.includes('water')),
+    inLava: feetSem.lava || headSem.lava,
+    inWater: Boolean(bot.entity.isInWater || feetSem.water),
     oxygen: typeof bot.oxygenLevel === 'number' ? bot.oxygenLevel : null,
     onGround: Boolean(bot.entity.onGround),
     hostiles: hostiles.slice(0, 5).map(({ name, distance }) => ({ name, distance })),
@@ -334,5 +354,5 @@ function observe(ctx) {
 module.exports = {
   freshState, pushChat, nearbyEntities, snapshotInventory, inventoryCounts, armorState, selfEffects,
   onlinePlayers, bossBars, hostilesNear, dangerOf, farmOf, surveyOf, observe,
-  itemDurability, ARMOR_WINDOW_SLOTS,
+  itemDurability, ARMOR_WINDOW_SLOTS, isHostile, blockSemantics,
 };

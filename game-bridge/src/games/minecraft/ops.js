@@ -10,7 +10,7 @@ const { requireBot, LOW_OXYGEN, explainError } = require('./util');
 const { compile } = require('./wait');
 const {
   StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp,
-  FindBlocksOp, InspectOp, ScanAreaOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp,
+  FindBlocksOp, NearestBlockOp, VeinOp, InspectOp, ScanAreaOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp,
   GotoOp, GotoBlockOp, ExploreOp, FollowOp, StopFollowOp, MountOp, DismountOp,
   DigOp, PlaceOp, CollectOp, FillOp, DigAreaOp, PlaceManyOp, PillarOp, PickupOp, EquipOp,
   TossOp, ContainerOp, UseOp,
@@ -64,7 +64,7 @@ const OPS = {
     returns: "{position:{x,y,z}}",
   },
   dig: {
-    op: DigOp, timeout: 15,
+    op: DigOp, timeout: 30,
     args: { x: 'number', y: 'number', z: 'number', position: 'object?' },
     brief: '挖掉一格',
     returns: "{item, attempts, position}",
@@ -103,6 +103,20 @@ const OPS = {
       + 'source 为 true 的才是能装桶的源头',
     returns: "{found, item, position, count, positions:[{name,position,distance,source?,level?}], "
       + "skipped}",
+  },
+  nearest_block: {
+    op: NearestBlockOp, timeout: 8,
+    args: { block: 'stringOrArray', maxDistance: 'number?' },
+    brief: '只要最近的一处同名方块，省掉翻整份列表',
+    returns: '{found, item, nearest:{name,position,distance}|null}',
+  },
+  vein: {
+    op: VeinOp, timeout: 8,
+    args: {
+      position: 'object', radius: 'number?', count: 'number?',
+    },
+    brief: '从给定一格沿同种方块跟出整条矿脉，含对角相邻；只读已加载的区块',
+    returns: '{item, count, blocks:[{name,position,distance}], unfinished}',
   },
   inspect: {
     op: InspectOp, timeout: 5,
@@ -453,6 +467,9 @@ const EXAMPLES = {
   attack: `attack({name:'zombie'})`,
   find_blocks: `find_blocks({block:'stone', count:8})；`
     + `find_blocks({block:'water', count:8, maxDistance:32})`,
+  nearest_block: `nearest_block({block:'iron_ore'})；`
+    + `nearest_block({block:['oak_log','birch_log'], maxDistance:48})`,
+  vein: `vein({position:{x,y,z}})`,
   inspect: `inspect({position:{x,y,z}})；inspect({cells:[{x,y,z},{x,y,z}]})`,
   scan_area: `scan_area({area:{x1,y1,z1,x2,y2,z2}, layout:{axis:'y', at:[y]}})；`
     + `scan_area({area:{x1,y1,z1,x2,y2,z2}, mode:'summary', block_names:['stone','dirt']})；`

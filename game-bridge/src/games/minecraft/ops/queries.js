@@ -22,6 +22,12 @@ const CHAT_GAP_MS = 300;
 // 一次最多查几格，与 find_blocks 的 count 上限一致
 const MAX_INSPECT = 32;
 
+// 矿脉最多返回的格数与默认的跟脉范围
+const MAX_VEIN = 200;
+const VEIN_DEFAULT_RADIUS = 16;
+const VEIN_DEFAULT_COUNT = 64;
+const EMPTY_BLOCKS = new Set(['air', 'cave_air', 'void_air']);
+
 /** 按上限切段，优先在句读处断开，切不动就硬切。 */
 function splitChat(text) {
   const value = String(text || '');
@@ -262,6 +268,122 @@ class FindBlocksOp extends Op {
 function cellsOf(value) {
   if (!Array.isArray(value)) return [value];
   return value.every((item) => typeof item === 'number') ? [value] : value;
+}
+
+/** 最近的一处目标方块：与 find_blocks 同一套筛选，只给最近的一个。 */
+class NearestBlockOp extends Op {
+  async execute() {
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    const bot = this.ctx.bot;
+    const names = nameList(this.args.block);
+    if (!names.length) {
+      return { ok: false, code: 'bad_args', reason: 'nearest_block 缺少方块名' };
+    }
+    const known = names.filter((name) => !unknownBlock(bot, name));
+    if (!known.length) {
+      return { ok: false, code: 'unknown_block', reason: `${names.join('、')} 都不是方块名` };
+    }
+    const distance = Number(this.args.maxDistance || 32);
+    const label = known.join('、');
+    const nearest = (bot.findBlocks({
+      matching: (candidate) => candidate && known.includes(candidate.name),
+      maxDistance: distance,
+      count: 8,
+    }) || [])
+      .map((position) => bot.blockAt(position))
+      .filter((block) => block && (!TREE_BLOCK.test(block.name) || treeLike(bot, block)))
+      .map((block) => ({
+        name: block.name,
+        position: vecOf(block),
+        distance: Math.round(bot.entity.position.distanceTo(block.position) * 10) / 10,
+      }))
+      .sort((left, right) => left.distance - right.distance)[0] || null;
+    return { ok: true, data: {
+      headline: nearest
+        ? `最近的 ${nearest.name} 在 ${nearest.distance} 格`
+        : `${distance} 格内没有 ${label}`,
+      item: label,
+      found: Boolean(nearest),
+      nearest,
+    } };
+  }
+}
+
+/** 一条矿脉：从给点起沿同种方块连通，含对角，只读已加载的区块。 */
+class VeinOp extends Op {
+  async execute() {
+    const missing = requireBot(this.ctx);
+    if (missing) return missing;
+    const bot = this.ctx.bot;
+    const args = this.args || {};
+    let start = null;
+    if (args.position !== undefined) {
+      try {
+        start = point(args.position);
+      } catch (error) {
+        return { ok: false, code: 'bad_args', reason: error.message };
+      }
+    }
+    if (!start) {
+      return { ok: false, code: 'bad_args', reason: 'vein 要给 position：从哪一格开始跟' };
+    }
+    const origin = bot.blockAt(new Vec3(start.x, start.y, start.z));
+    if (!origin || !origin.name) {
+      return { ok: false, code: 'not_found',
+        reason: `${start.x} ${start.y} ${start.z} 读不到方块，可能没加载` };
+    }
+    if (EMPTY_BLOCKS.has(origin.name)) {
+      return { ok: false, code: 'bad_args', reason: `${origin.name} 没有可跟的脉` };
+    }
+    const wanted = origin.name;
+    const radius = Math.min(32, Math.max(1, Number(args.radius) || VEIN_DEFAULT_RADIUS));
+    const count = Math.min(MAX_VEIN, Math.max(1, Number(args.count) || VEIN_DEFAULT_COUNT));
+    const seen = new Set();
+    const queue = [new Vec3(start.x, start.y, start.z)];
+    const blocks = [];
+    let unloaded = false;
+    while (queue.length && blocks.length < count) {
+      const current = queue.shift();
+      if (this.cancelled) throw new Error('已取消');
+      for (let dx = -1; dx <= 1; dx += 1) {
+        for (let dy = -1; dy <= 1; dy += 1) {
+          for (let dz = -1; dz <= 1; dz += 1) {
+            if (!dx && !dy && !dz) continue;
+            const next = current.offset(dx, dy, dz);
+            if (Math.abs(next.x - start.x) > radius || Math.abs(next.y - start.y) > radius
+                || Math.abs(next.z - start.z) > radius) continue;
+            const key = `${next.x},${next.y},${next.z}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const block = bot.blockAt(next);
+            if (block === null) {
+              unloaded = true;
+              continue;
+            }
+            if (block.name !== wanted) continue;
+            blocks.push({
+              name: block.name,
+              position: vecOf(block),
+              distance: Math.round(bot.entity.position.distanceTo(block.position) * 10) / 10,
+            });
+            queue.push(next);
+            if (blocks.length >= count) break;
+          }
+          if (blocks.length >= count) break;
+        }
+        if (blocks.length >= count) break;
+      }
+    }
+    const rows = blocks.sort((left, right) => left.distance - right.distance);
+    return { ok: true, data: {
+      headline: `${wanted} 共 ${rows.length} 格${unloaded ? '，一侧未加载' : ''}`,
+      item: wanted,
+      count: rows.length,
+      blocks: rows,
+      unfinished: unloaded || queue.length > 0,
+    } };
+  }
 }
 
 /** 看一格或几格的方块结构：是什么、六面是什么、能不能放。 */
@@ -666,4 +788,6 @@ class EnvSnapshotOp extends Op {
   }
 }
 
-module.exports = { StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp, FindBlocksOp, InspectOp, ScanAreaOp, RecipeOp, ChatOp, CommandOp, CancelOp, EnvSnapshotOp };
+module.exports = { StateOp, PlayersOp, LookOp, LookAtOp, ScoreboardOp, ReadSignOp, FindBlocksOp,
+  NearestBlockOp, VeinOp, InspectOp, ScanAreaOp, RecipeOp, ChatOp, CommandOp, CancelOp,
+  EnvSnapshotOp };

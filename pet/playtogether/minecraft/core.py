@@ -479,22 +479,29 @@ def _snapshot_lines(snapshot: dict) -> list[str]:
     entities = snapshot.get("entities") or []
     if entities:
         listed = []
-        for entity in entities[:5]:
+        for entity in entities[:12]:
+            name = entity.get("display_name") or entity.get("name")
             threat = _THREAT_NAMES.get(entity.get("threat_level"), "")
-            listed.append(f"{entity.get('name')} {entity.get('distance')} 格{threat}")
+            tags = f" {threat}" if threat else ""
+            if entity.get("targeting_me"):
+                tags += "（盯着你）"
+            listed.append(f"{name} {entity.get('distance')} 格{tags}")
         lines.append("附近实体：" + "；".join(listed))
 
     blocks = snapshot.get("blocks") or {}
     local = blocks.get("local") or {}
+    rows = local.get("rows") or []
+    if rows:
+        lines.append(f"地形（@ 是你，北在上，一格一方块，半径 {local.get('radius')}）：")
+        lines.extend(f"  {row}" for row in rows)
+        if local.get("legend"):
+            lines.append(f"  图例：{local['legend']}")
     parts = []
     cells = local.get("cells") or []
-    if cells:
-        walkable = sum(1 for cell in cells if cell.get("walkable"))
-        parts.append(f"可通行 {walkable}/{len(cells)}")
-        ground = next((cell.get("surface") for cell in cells
-                       if cell.get("offset") == [0, 0] and cell.get("surface")), None)
-        if ground:
-            parts.append(f"脚下 {ground}")
+    ground = next((cell.get("surface") for cell in cells
+                   if cell.get("offset") == [0, 0] and cell.get("surface")), None)
+    if ground:
+        parts.append(f"脚下 {ground}")
     nearby = blocks.get("nearby") or {}
     resources = nearby.get("resources") or {}
     names = []

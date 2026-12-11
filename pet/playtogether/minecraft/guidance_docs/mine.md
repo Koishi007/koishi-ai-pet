@@ -2,7 +2,7 @@
 
 ## 找矿
 
-露头和洞内先用 `find_blocks({block:'iron_ore', count:5, maxDistance:40})` 查出前 5 处坐标，再逐个 `goto` 和 `dig`。批量采露头矿脉用 `collect`，会自动走过去挖并捡掉落物。附近没有目标时，`explore({distance:64})` 换片区再找。
+露头和洞内先用 `find_blocks({block:'iron_ore', count:5, maxDistance:40})` 查出前 5 处坐标，再逐个 `goto` 和 `dig`。只要最近的一处用 `nearest_block({block:'iron_ore'})`。已经挖到一格、想一次取走整条时用 `vein({position:{x,y,z}})`，它从那一格沿同种方块跟出全部相连的坐标，含对角相邻，结果可以直接交给 `dig` 逐个挖。批量采露头矿脉用 `collect`，会自动走过去挖并捡掉落物。附近没有目标时，`explore({distance:64})` 换片区再找。
 
 ## 阶梯下挖
 
