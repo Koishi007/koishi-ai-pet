@@ -43,7 +43,7 @@ class TestRegistration:
         assert tool is not None
         assert tool.meta is True
         assert tool.side_effect is True
-        assert tool.group == "default"
+        assert "default" in tool.groups
 
 
 class TestToolContract:
@@ -503,3 +503,4 @@ class TestBacklog:
         received = []
         runner.set_terminal_sink(received.append)
         assert [event.run_id for event in received] == ["r1"]
+

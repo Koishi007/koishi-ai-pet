@@ -61,11 +61,12 @@ def test_core_action_reads_body_in_thread(tmp_path):
     dispatcher = _Dispatcher()
     _start_file_action(dispatcher, "taste", [ref])
     assert dispatcher.ready.done.wait(5), "后台读取未回调"
-    action_id, refs, image, text = dispatcher.ready.calls[0]
+    action_id, refs, image, text, message = dispatcher.ready.calls[0]
     assert action_id == "taste"
     assert list(refs) == [ref]
     assert image is None
     assert body in text
+    assert message == ""
 
 
 def test_tool_action_calls_handler_in_thread(monkeypatch, tmp_path):
@@ -154,6 +155,39 @@ def test_read_branch_sends_meta_as_message(tmp_path):
     assert str(ref.size) in message
     assert "正文" not in message
     assert kwargs["attachment_text"] == "正文"
+
+
+def test_read_branch_appends_user_message(tmp_path):
+    ref, _ = _text_ref(tmp_path)
+    agent = _AgentStub()
+    _FileActionDispatcher(agent)._dispatch("read", [ref], None, "正文", "看这个")
+
+    intent, kwargs = agent.calls[0]
+    assert intent == "analyze"
+    assert kwargs["message"].endswith("看这个")
+
+
+def test_taste_branch_appends_user_message(tmp_path):
+    ref, _ = _text_ref(tmp_path)
+    agent = _AgentStub()
+    _FileActionDispatcher(agent)._dispatch("taste", [ref], None, "正文", "尝一下")
+
+    intent, kwargs = agent.calls[0]
+    assert intent == "interact"
+    assert kwargs["hint"].endswith("尝一下")
+
+
+def test_ready_signal_accepts_message(tmp_path):
+    """信号自带参数表：少声明一个会在线程里抛 TypeError，界面直接崩。"""
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])  # noqa: F841 持有引用
+    ref, _ = _text_ref(tmp_path)
+    agent = _AgentStub()
+    dispatcher = _FileActionDispatcher(agent)
+    dispatcher.ready.emit("read", [ref], None, "正文", "看这个")
+
+    assert agent.calls, "信号没有把参数送到 _dispatch"
 
 
 def test_meta_lines_include_kind_and_size(tmp_path):

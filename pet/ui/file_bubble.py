@@ -8,8 +8,8 @@ import threading
 
 from PySide6.QtCore import (QEasingCurve, QParallelAnimationGroup, QPoint, QPropertyAnimation,
                             Qt, QTimer, Signal, Slot)
-from PySide6.QtWidgets import (QBoxLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QVBoxLayout, QWidget)
 
 from pet.config import config
 from pet.file_intake import KIND_LABELS, FileRef, dir_summary
@@ -17,6 +17,7 @@ from pet import theme
 from pet.ui.debounce import Debounce
 from pet.ui.ink_button import InkButton
 from pet.tools.registry import TOOL_REGISTRY
+from pet.ui.qss import BUBBLE_INPUT_QSS
 from pet.ui.styles import BUTTON_QSS, BUBBLE_ROW_CHAT, bubble_column_y
 
 logger = logging.getLogger(__name__)
@@ -97,7 +98,7 @@ def _busy_note(paths: list[str]) -> str:
 class FileBubble(QWidget):
     """文件气泡：显示拖入项与动作按钮，超时或收起时通知装配层。"""
 
-    action_chosen = Signal(str, object)
+    action_chosen = Signal(str, object, str)
     idle_timeout = Signal()
     dir_scanned = Signal(int, str)
 
@@ -161,6 +162,13 @@ class FileBubble(QWidget):
         self._body.setSpacing(2)
         self._panel_layout.addLayout(self._body)
 
+        # 随文件一起交给模型的那句话；留空只发文件
+        self._message = QLineEdit()
+        self._message.setPlaceholderText("想对恋恋说点什么…")
+        self._message.setMinimumHeight(28)
+        self._message.setStyleSheet(BUBBLE_INPUT_QSS)
+        self._panel_layout.addWidget(self._message)
+
         self._buttons = QHBoxLayout()
         self._buttons.setSpacing(6)
         self._panel_layout.addLayout(self._buttons)
@@ -182,9 +190,16 @@ class FileBubble(QWidget):
         self._busy_hint = busy
         self._refs = tuple(refs)
         self._title.setText("恋恋思考中，收不下啦" if busy else "让恋恋")
+        # 忙态没有动作按钮，输入框一并收起；正常显示时清掉上一次的文字
+        self._message.clear()
+        self._message.setVisible(not busy)
         self._render_body(paths=paths)
         self._render_buttons()
         self._show_bubble()
+        if not busy:
+            self.raise_()
+            self.activateWindow()
+            self._message.setFocus()
         seconds = config.FILE_DROP_BUBBLE_TIMEOUT_S if timeout_s is None else timeout_s
         if seconds > 0:
             self._idle_timer.start(int(seconds * 1000))
@@ -332,9 +347,10 @@ class FileBubble(QWidget):
             return
         self._idle_timer.stop()
         refs = self._refs
+        message = self._message.text().strip()
         self.hide_bubble()
         logger.info(f"[FileBubble] action chosen: {action_id}")
-        self.action_chosen.emit(action_id, refs)
+        self.action_chosen.emit(action_id, refs, message)
 
     def _on_idle(self):
         self.hide_bubble()

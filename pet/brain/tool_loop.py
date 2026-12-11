@@ -4,36 +4,23 @@
 会话能力通过 ToolSession 注入。
 """
 
-import concurrent.futures
 import json
 import logging
 from typing import Optional, Protocol
 
-from pet.config import config
-from pet.brain.events import new_group_id
+from pet.brain.tool_batch import DEFAULT_FAILURE_HINT, FAILURE_HINTS, execute_tool_batch
+from pet.brain.tool_budget import LoopBudget, RepeatGuard
 from pet.brain.output import BehaviorOutput
-from pet.brain.parsing import parse_behavior
-from pet.tools.executor import ToolCall, ToolExecutor
-from pet.tools.output import (RECORD_LIMIT, ImageBlock, render_failure, render_record,
-                              render_text, render_turn, validate)
-from pet.tools.registry import TOOL_REGISTRY
+from pet.brain.parsing import ordered_tool_calls, parse_behavior
+from pet.tools.executor import ToolExecutor
+from pet.tools.output import render_failure, render_text
 
 logger = logging.getLogger(__name__)
 
 # 失败视图的下一步提示：只进当轮视图，不进历史。
 # 这里只放引擎自己产生的错误码；工具私有的码由工具在返回里带 hint。
-_FAILURE_HINTS = {
-    "bad_arguments": "检查参数名与类型后重试。",
-    "bad_param": "按方法描述里的字段名重试；数组参数直接给 JSON 数组，不要序列化成字符串。",
-    "timeout": "稍后重试，或换用其他工具；有副作用的操作不要重复调用。",
-    "handler_error": "稍后重试，或换用其他工具。",
-    "unknown_tool": "检查工具名是否存在于工具列表，并使用完整函数名重新调用；动作名不能当作工具。",
-    "output_violation": "换用其他工具，或调整输入避免触发该输出。",
-}
-_DEFAULT_FAILURE_HINT = "根据错误信息调整后重试。"
-
-# 有跨调用会话依赖的工具前缀：同一轮内退化为串行，按模型给出的顺序执行
-_SERIAL_PREFIXES = ("game__", "pixel_art__")
+_FAILURE_HINTS = FAILURE_HINTS
+_DEFAULT_FAILURE_HINT = DEFAULT_FAILURE_HINT
 
 
 class ToolSession(Protocol):
@@ -97,36 +84,37 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
     display_round = 0  # 仅用于日志展示
     used_recall = False  # 整次工具循环里是否用过回忆类工具
     recall_instruction_added = False
+    budget = LoopBudget(max_rounds=max_rounds, output_reserve=max_tokens)
+    budget.set_schema_tokens(session.tools_param(enable_tools))
+    budget.apply_floor(current_messages)
+    repeat = RepeatGuard()
+    hard_stopped = False
 
     while real_round < max_rounds:
+        stop = budget.stop_reason(current_messages)
+        if stop == "pressure":
+            logger.warning(f"[Behavior] context pressure reached, stop after {real_round} rounds")
+            break
         session.note_progress()  # 每轮工具调用都算进展，长流程不被看门狗误杀
         meta_round += 1
         display_round += 1
         if meta_round > session.meta_tool_max_rounds:
             logger.warning(f"[Behavior] reached META_MAX_ROUNDS={session.meta_tool_max_rounds}, force terminate")
+            hard_stopped = True
             break
 
-        tool_calls = []
-        for idx in sorted(tool_calls_map.keys()):
-            tc = tool_calls_map[idx]
-            # 清洗 arguments：解析后重新序列化，避免流式拼接残留导致 400
-            try:
-                clean_args = json.dumps(json.loads(tc["arguments"] or "{}"), ensure_ascii=False)
-            except json.JSONDecodeError:
-                clean_args = "{}"
-            tc["arguments"] = clean_args
-            tool_calls.append({
-                "id": tc["id"],
-                "name": tc["name"],
-                "arguments": clean_args,
-            })
+        tool_calls = ordered_tool_calls(tool_calls_map)
         assistant_msg = {"role": "assistant", "tool_calls": tool_calls}
         if first_content.strip():
             assistant_msg["content"] = first_content
         current_messages.append(assistant_msg)
 
         sorted_indices = sorted(tool_calls_map.keys())
-        tool_results = _execute_round(tool_calls_map, sorted_indices, executor, session)
+        call_list = [tool_calls_map[idx] for idx in sorted_indices]
+        batches = execute_tool_batch(
+            call_list, executor, session,
+            speak_aside=getattr(session, "speak_aside", None))
+        tool_results = {idx: item for idx, item in zip(sorted_indices, batches)}
 
         # 判断本轮是否全为元工具调用（不消耗实际轮次配额）
         all_meta = all(
@@ -136,14 +124,20 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
 
         # 按 index 排序后依次 append（保持顺序一致性）
         round_images = []
+        repeat_notes = []
         for idx in sorted_indices:
-            _, tc, result, _, result_text, _ = tool_results[idx]
+            item = tool_results[idx]
+            tc = item.call
+            result = item.result
             current_messages.append({
                 "role": "tool",
                 "tool_call_id": tc["id"],
-                "content": result_text,
+                "content": budget.prune_tool_text(item.text),
             })
             logger.info(f"[Behavior] tool_round_{display_round} {tc['name']} -> {'OK' if result.ok else 'FAIL'}")
+            note = repeat.observe(tc["name"], tc.get("arguments"))
+            if note:
+                repeat_notes.append(note)
             images = result.meta.get("images") or []
             if images and session.has_vision:
                 # 图片只在当轮上下文里，工具记录留一条可再次读取的引用
@@ -164,7 +158,9 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
             if tc["name"] in session.recall_tool_names:
                 used_recall = True
 
-        _record_tool_events(session, tool_calls_map, sorted_indices, tool_results)
+        # 重复调用提醒：只建议不阻止，放在本轮结果之后
+        for note in repeat_notes:
+            current_messages.append({"role": "user", "content": note})
 
         # tool 角色只承载文本，图片另起一条 user 消息附在紧接的一次请求里
         image_msg = None
@@ -180,6 +176,7 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
         # 非元工具轮次才计数
         if not all_meta:
             real_round += 1
+            budget.note_round()
 
         # 回忆结果衔接：想起的内容已在库里，避免模型再写一遍 Memory 行
         if used_recall and not recall_instruction_added:
@@ -189,20 +186,21 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
                 "content": "这些是你想起来的记忆，本来就在库里，自然说出来即可，不必再输出 Memory 行"
             })
 
-        # 最终轮精简指令：仅在至少执行过一个非元工具后追加
-        if not all_meta and not final_instruction_added:
-            remaining = max_rounds - real_round
-            low_threshold = -(-max_rounds // 10)  # 10% 向上取整
-            low = "，轮次不多了请尽快输出" if remaining <= low_threshold else ""
-            current_messages.append({
-                "role": "user",
-                "content": f"工具已执行，可直接输出最终行为（Summary+Speech(可多个)+Action），无需重复分析；有值得记忆的信息才输出 Memory（剩余工具轮次：{remaining}/{max_rounds}{low}）"
-            })
-            final_instruction_added = True
+        # 额度提示：只在第一次追加，之后改同一条消息的正文，避免每轮多一条
+        if not all_meta:
+            hint = budget.hint_text(current_messages, real_round)
+            if hint:
+                if not final_instruction_added:
+                    current_messages.append({"role": "user", "content": hint})
+                    final_instruction_added = True
+                    budget.hint_index = len(current_messages) - 1
+                elif 0 <= budget.hint_index < len(current_messages):
+                    current_messages[budget.hint_index]["content"] = hint
 
         # 再次调用 LLM（每轮重建 tools_param，包含新激活的分组）
         _chunk_invoked[0] = False
         round_tools = session.tools_param(enable_tools)
+        budget.set_schema_tokens(round_tools)
         logger.info(f"[Behavior] tool_round_{display_round} tools={len(round_tools or [])}")
         content, new_tool_calls = session.stream(
             current_messages, tools=round_tools,
@@ -233,122 +231,11 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
         first_content = content
         tool_calls_map = new_tool_calls
 
-    logger.warning(f"[Behavior] reached MAX_ROUNDS={max_rounds} (real_rounds={real_round}, meta_rounds={meta_round}), force terminate tool loop")
+    stop = "meta" if hard_stopped else (budget.stop_reason(current_messages) or "rounds")
+    logger.warning(
+        f"[Behavior] tool loop stopped by {stop} after {real_round} rounds "
+        f"(pruned={budget.pruned}, max_rounds={max_rounds})")
     result = parse_behavior(first_content, action_fallback=False)
     result.speech_streamed = speech_streamed
     result.used_tools = real_round > 0
     return result
-
-
-def _tool_brief(result, result_text: str = "") -> str:
-    """历史短句：失败取错误消息，成功取结果首行；截 120 字符。"""
-    text = ""
-    if not result.ok:
-        text = str(result.error_message or "").strip()
-    if not text and result_text:
-        head = result_text.strip().splitlines()[0].strip() if result_text.strip() else ""
-        if head and not head.startswith(("{", "[")):
-            text = head
-    return (text or ("操作已完成" if result.ok else "操作失败"))[:RECORD_LIMIT]
-
-
-def _record_tool_events(session, tool_calls_map: dict, sorted_indices: list,
-                        tool_results: dict) -> None:
-    """把本轮工具调用写成同组事件；会话不支持事件时跳过。"""
-    recorder = getattr(session, "record_tool_events", None)
-    if recorder is None:
-        return
-    group_id = new_group_id()
-    calls, results = [], []
-    for idx in sorted_indices:
-        _, tc, result, tool_brief, result_text, tool_aside = tool_results[idx]
-        try:
-            args = json.loads(tc["arguments"] or "{}")
-        except json.JSONDecodeError:
-            args = {}
-        calls.append({"id": tc["id"], "name": tc["name"], "args": args,
-                      "side_effect": TOOL_REGISTRY.is_side_effect(tc["name"])})
-        brief = result.meta.get("record") or _tool_brief(result, result_text)
-        results.append({"tool_call_id": tc["id"], "ok": bool(result.ok),
-                        "brief": brief, "raw": result_text})
-    try:
-        recorder(group_id, calls, results)
-    except Exception:
-        logger.exception("[Behavior] record tool events failed")
-
-
-def _execute_round(tool_calls_map: dict, sorted_indices: list, executor: ToolExecutor,
-                   session: ToolSession) -> dict:
-    """执行一轮工具调用：并行或串行，返回 {index: 结果元组}。"""
-    # 有跨调用会话依赖的工具同名一轮并行会打乱顺序：
-    # 游戏要 start 先于 play，像素画要 create/open 先于落笔
-    has_stateful_tool = any(
-        tool_calls_map[idx]["name"].startswith(_SERIAL_PREFIXES)
-        for idx in sorted_indices
-    )
-    use_parallel = config.LLM_TOOL_PARALLEL and len(sorted_indices) > 1 and not has_stateful_tool
-
-    tool_results = {}
-    if use_parallel:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(sorted_indices)) as pool:
-            futures = {
-                pool.submit(_exec_tool, tool_calls_map, idx, executor, session): idx
-                for idx in sorted_indices
-            }
-            for future in concurrent.futures.as_completed(futures):
-                res = future.result()
-                tool_results[res[0]] = res
-    else:
-        for idx in sorted_indices:
-            res = _exec_tool(tool_calls_map, idx, executor, session)
-            tool_results[res[0]] = res
-    return tool_results
-
-
-def _failure_hint(result) -> str:
-    """失败视图的下一步提示；优先用工具自带的那条。"""
-    return (getattr(result, "hint", "")
-            or _FAILURE_HINTS.get(result.error_code, _DEFAULT_FAILURE_HINT))
-
-
-def _exec_tool(tool_calls_map: dict, idx: int, executor: ToolExecutor, session: ToolSession):
-    """执行单个工具调用，返回 (idx, tc, result, tool_brief, result_text, tool_aside)。"""
-    tc = tool_calls_map[idx]
-    try:
-        args = json.loads(tc["arguments"] or "{}")
-    except json.JSONDecodeError:
-        args = {}
-    # 通用 aside 参数：模型调用工具时可带自言自语，播出后不传给 handler
-    tool_aside = args.pop("aside", None)
-    if tool_aside:
-        logger.info(f"[Behavior] tool_call aside: {tool_aside}")
-        session.speak_aside(str(tool_aside))
-    try:
-        call = ToolCall(name=tc["name"], args=args)
-        result = executor.execute_one(call)
-    finally:
-        if tool_aside:
-            session.end_aside()
-    if not result.ok:
-        blocks = render_failure(tc["name"], result.error_code, result.error_message,
-                                _failure_hint(result))
-        return idx, tc, result, "", render_text(blocks), tool_aside
-
-    definition = result.output_schema
-    problems = validate(definition, result.output)
-    if problems:
-        logger.warning(f"[Behavior] {tc['name']} 输出不符合 schema: {problems[:3]}")
-        result.error_code = "output_violation"
-        result.error_message = problems[0]
-        blocks = render_failure(tc["name"], result.error_code, result.error_message,
-                                _failure_hint(result))
-        return idx, tc, result, "", render_text(blocks), tool_aside
-    blocks = render_turn(definition, result.output)
-    text = render_text(blocks)
-    images = [b for b in blocks if isinstance(b, ImageBlock)]
-    if images:
-        result.meta["images"] = [
-            {"base64": b.base64, "mime": b.mime, "caption": b.caption} for b in images
-        ]
-    result.meta["record"] = render_record(definition, result.output)
-    return idx, tc, result, "", text or "操作已完成", tool_aside

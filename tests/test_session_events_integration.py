@@ -5,6 +5,7 @@ import sqlite3
 
 from pet.brain.base import BrainMixin
 from pet.brain.events import ASSISTANT_TEXT_LIMIT, HISTORY_SUMMARY_PREFIX
+from pet.brain.projection import summary_candidates
 from pet.brain.tool_channel import default_state
 
 
@@ -53,23 +54,35 @@ class TestLegacyTables:
 class TestSummaryCovers:
     def test_drained_covers_attach_to_summary_event(self, tmp_path):
         brain = _brain(tmp_path)
-        brain._pending_summary_queue.extend(
-            [(1, 1, "[user] 甲"), (2, 2, "[assistant] 乙")])
+        for i in range(30):
+            brain.add_context("user", f"第{i}句")
         texts, covers = brain.drain_pending_summaries()
-        assert texts == ["[user] 甲", "[assistant] 乙"]
-        assert covers == (1, 2)
+        assert texts == [f"[user] 第{i}句" for i in range(15)]
+        assert covers == (1, 15)
 
         brain.add_context("system", "[历史摘要] 甲乙", is_summary=True, covers=covers)
         summary = [e for e in brain.dump_events() if e["type"] == "summary"][0]
-        assert summary["refs"]["covers"] == [1, 2]
+        assert summary["refs"]["covers"] == [1, 15]
 
-    def test_each_drain_returns_its_own_covers(self, tmp_path):
+    def test_drained_text_disappears_until_threshold_again(self, tmp_path):
         brain = _brain(tmp_path)
-        brain._pending_summary_queue.append((1, 3, "[user] 甲"))
-        _, first = brain.drain_pending_summaries()
-        brain._pending_summary_queue.append((5, 6, "[user] 乙"))
-        _, second = brain.drain_pending_summaries()
-        assert (first, second) == ((1, 3), (5, 6))
+        for i in range(30):
+            brain.add_context("user", f"第{i}句")
+        brain.drain_pending_summaries()
+        brain.add_context("system", "[历史摘要] 甲乙", is_summary=True, covers=(1, 15))
+
+        assert brain.drain_pending_summaries() == ([], None)
+
+    def test_candidates_exclude_summaries_and_tools(self, tmp_path):
+        brain = _brain(tmp_path)
+        brain.add_context("user", "甲")
+        brain.add_context("system", "[历史摘要] 旧", is_summary=True, covers=(1, 1))
+        brain.record_tool_events(
+            "g1",
+            [{"id": "c1", "name": "x__y", "args": {}}],
+            [{"tool_call_id": "c1", "ok": True, "brief": "完成"}],
+        )
+        assert summary_candidates(brain._events.load()) == []
 
 
 class TestCompaction:

@@ -7,6 +7,8 @@
 import json
 import logging
 import os
+from typing import Any
+
 from pet.settings import load_user_settings, save_user_setting, delete_user_settings, settings_path
 
 logger = logging.getLogger(__name__)
@@ -63,6 +65,7 @@ _KEY_META = {
     "LLM_TOOL_PARALLEL":          {"type": "bool",     "default": True,          "category": "connection", "needs_restart": False, "hidden": True,  "description": "LLM 工具并行调用"},
     "LLM_TOOLS_ENABLED":          {"type": "bool",     "default": True,          "category": "connection", "needs_restart": False, "hidden": False, "description": "是否可使用工具"},
     "LLM_TOOL_MAX_ROUNDS":        {"type": "int",      "default": 99,            "category": "connection", "needs_restart": False, "hidden": False, "description": "工具调用最大轮次（二十问等长流程游戏需要 ≥22 轮）", "minimum": 10, "maximum": 99},
+    "LLM_TOOL_PRESSURE_TOKENS":   {"type": "int",      "default": 65536,         "category": "connection", "needs_restart": False, "hidden": False, "description": "工具循环的上下文压力上限（估算 token，含系统提示、历史、工具声明与输出预留）", "minimum": 16384, "maximum": 262144},
     "LLM_TOOL_ROLE_MODE":         {"type": "str",      "default": "auto",        "category": "connection", "needs_restart": False, "hidden": True,  "description": "历史工具记录通道：auto 默认 native，端点明确拒绝时逐档降级", "enum": ["auto", "native", "user-note", "system-note", "minimal"]},
     "NATIVE_REPLAY_ARGS":         {"type": "str",      "default": "minimal",     "category": "connection", "needs_restart": False, "hidden": True,  "description": "native 通道回放工具参数的还原方式", "enum": ["minimal", "empty"]},
     "LLM_TOOL_ROLE_OVERRIDE":     {"type": "str",      "default": "",            "category": "connection", "needs_restart": False, "hidden": True,  "description": "按模型前缀强制指定工具通道，形如 qwen2.5=system-note,glm=user-note"},
@@ -145,7 +148,9 @@ _KEY_META = {
     "MEMORY_RERANK_WEIGHT_RECENCY": {"type": "float", "default": 0.1,           "category": "memory",   "needs_restart": False, "hidden": True,  "description": "重排序-时效性权重"},
     "CONTEXT_HISTORY_ENTRIES":   {"type": "int",      "default": 15,              "category": "behavior", "needs_restart": False, "hidden": False, "description": "每轮注入上下文数量上限(同时也是候选池容量)"},
     "CONTEXT_HALF_LIFE_S":       {"type": "int",      "default": 1800,           "category": "behavior", "needs_restart": False, "hidden": True,  "description": "上下文评分半衰期(秒)"},
-    "CONTEXT_TOKEN_BUDGET":      {"type": "int",      "default": 8192,           "category": "behavior", "needs_restart": False, "hidden": True,  "description": "上下文token预算上限"},
+    "CONTEXT_TOKEN_BUDGET":      {"type": "int",      "default": 16384,          "category": "behavior", "needs_restart": False, "hidden": True,  "description": "上下文token预算上限；桌面单次请求的固定成本约 13.5K（系统提示 4.3K、工具声明 9K），本值为历史留出同量级空间"},
+    "CONTEXT_SYSTEM_NOTE_MODE":  {"type": "str",      "default": "reminder",     "category": "behavior", "needs_restart": False, "hidden": False, "description": "环境记录与历史摘要进历史的方式：reminder 原位保留为 <system-reminder> 的 user 消息，保住时序；merge 抽出并进主 system 的上下文备注，兼容要求 system 唯一的后端", "enum": ["reminder", "merge"]},
+    "SESSION_PURGE_ON_SWITCH":   {"type": "bool",     "default": True,          "category": "appearance", "needs_restart": False, "hidden": False, "description": "切到新会话时清空其他会话的事件日志"},
 
     "TERMINAL_ENABLED":             {"type": "bool",     "default": True,           "category": "behavior", "needs_restart": True,  "hidden": False, "description": "允许模型执行命令"},
     "TERMINAL_MODE":                {"type": "str",      "default": "ask",          "category": "behavior", "needs_restart": False, "hidden": False, "description": "终端命令放行策略", "enum": ["deny", "ask", "auto"]},
@@ -191,6 +196,10 @@ class Config:
         self._load_user_settings()
         self._sync_pet_size()
         self._generate_schema()
+
+    def __getattr__(self, name: str) -> Any:
+        """配置项在实例上动态生成，静态检查按此出口把未知键视作 Any。"""
+        raise AttributeError(f"{type(self).__name__} 没有配置项 {name}")
 
     def _load_defaults(self):
         """从 _KEY_META 加载所有默认值到实例属性。"""

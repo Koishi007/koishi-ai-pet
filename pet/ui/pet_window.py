@@ -1,13 +1,16 @@
 import ctypes
 import logging
+import os
 import sys
+import tempfile
 import time
 
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QMenu, QApplication
 from PySide6.QtCore import (Qt, QPoint, QPointF, QDateTime, QTimer, QSize, Property,
                             QPropertyAnimation, QEasingCurve, Signal)
 from PySide6.QtGui import (QMouseEvent, QAction, QPainter, QPainterPath, QColor, QPen,
-                           QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent, QRegion)
+                           QDragEnterEvent, QDragMoveEvent, QDragLeaveEvent, QDropEvent, QRegion,
+                           QKeySequence, QShortcut)
 from pet.agent.state import PetState
 from pet.ui.base_window import TransparentWindow
 from pet.ui.pet_animations import PetAnimator
@@ -241,6 +244,11 @@ class PetWindow(TransparentWindow):
             on_show_busy=self._show_busy_bubble,
         )
         self.setAcceptDrops(True)
+        # 截图通常在剪贴板里，按 Ctrl+V 与拖入等价
+        self._paste_path = ""
+        self._paste_shortcut = QShortcut(QKeySequence.StandardKey.Paste, self)
+        self._paste_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._paste_shortcut.activated.connect(self._paste_files)
 
     def set_chat_bubble(self, chat_bubble):
         """注入 ChatBubble 引用。"""
@@ -651,6 +659,41 @@ class PetWindow(TransparentWindow):
         """（功能开关, 鼠标穿透）：两项任一为真都走忽略分支。"""
         return bool(config.FILE_DROP_ENABLED), bool(self._mouse_penetration)
 
+    def _paste_files(self) -> None:
+        """剪贴板按拖入处理：有本地文件就用路径，只有位图就落成临时 PNG。"""
+        enabled, penetration = self._file_drop_state()
+        if not enabled or penetration:
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            return
+        paths = paths_from_mime(clipboard.mimeData())
+        if not paths:
+            image = clipboard.image()
+            if image is None or image.isNull():
+                return
+            path = self._save_pasted_image(image)
+            if not path:
+                return
+            paths = [path]
+        self._file_drop.handle_drop(paths)
+
+    def _save_pasted_image(self, image) -> str:
+        """剪贴板位图落到临时文件；上一次那张没人用了，先删掉。"""
+        previous, self._paste_path = self._paste_path, ""
+        if previous:
+            try:
+                os.remove(previous)
+            except OSError:
+                logger.debug(f"[PetWindow] 清理粘贴临时文件失败：{previous}")
+        path = os.path.join(tempfile.gettempdir(),
+                            f"koishi-paste-{int(time.time() * 1000)}.png")
+        if not image.save(path, "PNG"):
+            logger.info("[PetWindow] 剪贴板图片保存失败")
+            return ""
+        self._paste_path = path
+        return path
+
     def _file_drop_busy(self) -> bool:
         """忙态：脑线程占用中，即 INTERACTING（请求已发出未返回）或 AUTONOMOUS（自主决策进行中）。"""
         agent = self._agent
@@ -781,6 +824,11 @@ class PetWindow(TransparentWindow):
                 dock_action = QAction("贴到屏幕边缘")
                 dock_action.triggered.connect(lambda: self._dock_nearest())
                 menu.addAction(dock_action)
+
+            # 与 Ctrl+V、拖入共用 _paste_files
+            paste_action = QAction("粘贴剪切板")
+            paste_action.triggered.connect(self._paste_files)
+            menu.addAction(paste_action)
 
             menu.addSeparator()
 

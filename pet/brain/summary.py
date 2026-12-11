@@ -1,4 +1,4 @@
-"""摘要流水线的执行端：把上下文淘汰产生的待摘要条目压成一句写回上下文。
+"""摘要流水线的执行端：从事件日志取未压过的旧对话，压成一句写回上下文。
 
 有 LLM 就用 LLM 总结，不可用或调用失败时退化为拼接。
 """
@@ -9,8 +9,49 @@ from typing import Callable, List, Optional
 
 from pet.brain.budget import output_budget
 from pet.brain.events import HISTORY_SUMMARY_PREFIX
+from pet.brain.projection import summary_candidates
 
 logger = logging.getLogger(__name__)
+
+
+def next_batch(store, session_id: str, *, trigger: int, keep: int,
+               include_tools: bool = False) -> Optional[tuple[list[str], tuple]]:
+    """取下一段要压缩的对话；候选不足 `trigger` 行返回 None。
+
+    候选取自事件日志里没被 `covers` 盖住的部分，最新 `keep` 行留原文不压。
+    """
+    if store is None or not getattr(store, "available", False) or not session_id:
+        return None
+    events = store.load(session_id=session_id)
+    candidates = summary_candidates(events, include_tools=include_tools)
+    if len(candidates) < trigger:
+        return None
+    head = candidates[:max(0, len(candidates) - keep)]
+    if include_tools:
+        # 含工具事件时按未闭合组裁剪，避免摘要切断一次调用的记录
+        head = _clip_open_group(events, head)
+    if not head:
+        return None
+    return [f"[{role}] {text}" for role, text, _ in head], (head[0][2], head[-1][2])
+
+
+def _clip_open_group(events: list, head: list) -> list:
+    """丢掉末尾未闭合工具组里的行，避免摘要切断一次调用的记录。"""
+    pending: dict[str, int] = {}
+    for event in events:
+        if not event.group_id:
+            continue
+        if event.type == "tool_call":
+            pending[event.group_id] = pending.get(event.group_id, 0) + 1
+        elif event.type == "tool_result":
+            pending[event.group_id] = pending.get(event.group_id, 0) - 1
+    open_groups = {gid for gid, count in pending.items() if count > 0}
+    if not open_groups:
+        return head
+    cut = min((event.seq for event in events if event.group_id in open_groups), default=None)
+    if cut is None:
+        return head
+    return [item for item in head if item[2] < cut]
 
 
 @dataclass

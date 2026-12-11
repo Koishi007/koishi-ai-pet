@@ -64,6 +64,7 @@ class PetAgent(QObject):
     speak_stream_start = Signal(object)
     speak_stream_chunk = Signal(object, str)
     speak_stream_end   = Signal(object, int)
+    reasoning_logged   = Signal(str, str, bool)  # (tag, 思考增量, 是否本轮结束)，只给调试面板
     speak_stream_discard = Signal()  # 修复轮前作废已流出的半截台词
     speech_finish_requested = Signal()  # 抢占时收尾：已收到的台词继续播完
     llm_loading        = Signal(bool)  # True=开始等待, False=结束
@@ -89,7 +90,7 @@ class PetAgent(QObject):
         self.mood = Mood(parent=self)
         self._dock_side = ""
         self._food_tool_was_enabled = False
-        self.behavior = Behavior(memory_store=self.memory_store, screen_reader=self.screen_reader, vitals=self.vitals, mood=self.mood, recent_events_fn=self.recent_events, once_events_fn=self.take_once_events, progress_fn=self.note_brain_progress, dock_side_fn=lambda: self._dock_side, repair_fn=self._discard_stream_for_repair)
+        self.behavior = Behavior(memory_store=self.memory_store, screen_reader=self.screen_reader, vitals=self.vitals, mood=self.mood, recent_events_fn=self.recent_events, once_events_fn=self.take_once_events, progress_fn=self.note_brain_progress, dock_side_fn=lambda: self._dock_side, repair_fn=self._discard_stream_for_repair, reasoning_fn=self._emit_reasoning)
         self.scheduler = Scheduler(self)
         self.state_machine = StateMachine(parent=self)
         self.state_machine.state_changed.connect(self.state_changed)
@@ -566,6 +567,10 @@ class PetAgent(QObject):
         if self._brain_busy_since is not None:
             self._brain_progress_ts = time.monotonic()
 
+    def _emit_reasoning(self, text: str, tag: str, final: bool = False) -> None:
+        """思考增量转给调试面板；跨线程由 Qt 排队。"""
+        self.reasoning_logged.emit(tag, text, final)
+
     def brain_idle_seconds(self) -> float | None:
         """脑线程占用状态下「无进展」的秒数；空闲/休眠返回 None"""
         if self._brain_busy_since is None:
@@ -840,6 +845,24 @@ class PetAgent(QObject):
         return any(thread is not None and thread.isRunning()
                    for thread, _worker in self._retired)
 
+    def apply_speech_and_emotion(self, speech, speech_parts=None,
+                                 speech_streamed: bool = False, emotion: str = "") -> None:
+        """播放台词并发射表情，同时记一笔对话历史。
+
+        只接受输出内容本身：不读状态机、不读线程状态，因此桌面路径与游戏会话可以共用。
+        """
+        if speech:
+            if not speech_streamed:
+                parts = speech_parts if speech_parts else [speech]
+                for part in parts:
+                    self.speak_requested.emit(part, 5000)
+            try:
+                self.conversation_store.add("pet", speech)
+            except Exception:
+                pass
+        if emotion:
+            self.emotion_requested.emit(emotion, 3000)
+
     def _on_brain_result(self, result):
         self._stop_loading()
         ts = datetime.now().strftime("%H:%M:%S")
@@ -853,28 +876,15 @@ class PetAgent(QObject):
             # 只有模型响应进历史：结构化字段供投影，原文留审计
             if result.raw:
                 self.behavior.add_assistant_turn(result.assistant_fields(), result.raw)
-            if result.speech:
-                if not result.speech_streamed:
-                    parts = result.speech_parts if result.speech_parts else [result.speech]
-                    for part in parts:
-                        self.speak_requested.emit(part, 5000)
-                try:
-                    self.conversation_store.add("pet", result.speech)
-                except Exception:
-                    pass
+            self.apply_speech_and_emotion(
+                result.speech, result.speech_parts, result.speech_streamed, result.emotion or "")
             if result.actions:
                 self.action_batch_started.emit()
             for step in result.actions:
                 self._emit_action(step.name, step.args, step.kwargs)
-            if result.emotion:
-                self.emotion_requested.emit(result.emotion, 3000)
         elif isinstance(result, str):
             logger.info(f"[{ts}] [PetAgent] ← \"{result[:60]}\"")
-            self.speak_requested.emit(result, 5000)
-            try:
-                self.conversation_store.add("pet", result)
-            except Exception:
-                pass
+            self.apply_speech_and_emotion(result)
 
         if hasattr(result, 'memory_line') and result.memory_line:
             # 保存含 embedding 网络调用，放后台线程避免阻塞主线程 UI

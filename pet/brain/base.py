@@ -13,7 +13,9 @@ from pet.db import get_conn
 from pet.brain.events import (ARTIFACT_INLINE_LIMIT, ASSISTANT_TEXT_LIMIT,
                               ASSISTANT_TURN_VERSION, EventStore, truncate_bytes)
 from pet.brain.output import sanitize_assistant_fields
-from pet.brain.projection import Budget, project
+from pet.brain.history import build_history, context_budget
+from pet.brain.projection import Budget, elastic_cap, project
+from pet.brain.summary import next_batch
 from pet.brain.tool_channel import default_state
 
 logger = logging.getLogger(__name__)
@@ -34,18 +36,18 @@ class BrainMixin:
 
     @property
     def _MAX_ENTRIES(self) -> int:
-        # 候选池容量与每轮注入上限是同一个值：池内条目一定有机会入选本轮，
-        # 被淘汰的条目一定进摘要队列，不存在"留在池里却永远选不进"的死区。
+        # 候选池容量与每轮注入上限是同一个值：池内条目一定有机会入选本轮。
+        # 被淘汰的条目留在事件日志里，由摘要候选按 covers 取。
         return config.CONTEXT_HISTORY_ENTRIES
 
     @property
     def _MAX_POOL_ENTRIES(self) -> int:
-        """注入时该取多少条：池子在常态下的上界，即 `_evict_context` 的批量淘汰软上限。
+        """注入时该取多少条，也是摘要触发的条数门槛。
 
-        池子在 `_MAX_ENTRIES` 与 `_MAX_ENTRIES + _EVICT_BATCH_SIZE` 之间震荡，注入上限取
-        池子的常态上界，池内条目才不会被一个更小的数字每轮排除。
+        池子在 `_MAX_ENTRIES` 与按 `ELASTIC_RATIO` 放大的上界之间震荡，注入上限取
+        池子的常态上界，池内条目才不会被一个更小的数字每轮排除；摘要候选多于这个数才压。
         """
-        return self._MAX_ENTRIES + self._EVICT_BATCH_SIZE
+        return elastic_cap(self._MAX_ENTRIES)
 
     @property
     def _MAX_HISTORY_SUMMARIES(self) -> int:
@@ -54,16 +56,13 @@ class BrainMixin:
     _ROLE_WEIGHTS = {"user": 3, "system": 2, "assistant": 1}
     _DEDUP_NGRAM_SIZE = 3
     _DEDUP_THRESHOLD = 0.35
-    _MAX_PENDING_QUEUE = 50  # 防止摘要队列无限增长
     _MAX_DEDUP_COMPARE = 3   # 摘要去重时比较最近的条目数
-    _EVICT_BATCH_SIZE = 6    # 每次淘汰时触发摘要的软上限
 
     def __init__(self, db_path: Optional[str] = None):
         self._context: List[ContextEntry] = []
         self._ctx_lock = threading.RLock()  # 使用可重入锁
         self._db_path = db_path
         self._events: Optional[EventStore] = None
-        self._pending_summary_queue: List[tuple] = []  # (start_seq, end_seq, 文本)
         self._reported_groups: set = set()
 
         if db_path:
@@ -202,7 +201,7 @@ class BrainMixin:
         """写一条非 assistant 事件，并维护供调试面板查看的内存快照。
 
         assistant 内容只来自模型响应，用 `add_assistant_turn` 写入。
-        covers 是摘要覆盖的事件区间，由排空待摘要队列的一方传入。
+        covers 是摘要覆盖的事件区间，由压缩方传入。
         """
         if role == "assistant":
             raise ValueError("assistant 内容用 add_assistant_turn 写入")
@@ -314,6 +313,8 @@ class BrainMixin:
             call_id = call.get("id", "")
             payload = {"name": call.get("name", ""),
                        "side_effect": bool(call.get("side_effect", False))}
+            if call.get("thought_signature"):
+                payload["thought_signature"] = call["thought_signature"]
             refs = {"tool_call_id": call_id}
             self._store_call_args(call.get("args"), payload, refs)
             try:
@@ -335,20 +336,6 @@ class BrainMixin:
                     group_id=group_id, refs={"tool_call_id": call_id})
             except Exception as e:
                 logger.warning(f"[BrainMixin] append tool_result failed: {e}")
-
-    def _hydrate_call_args(self, events: list) -> None:
-        """投影前把落在 artifacts 的完整参数读回 payload，回放才有内容。"""
-        if self._events is None:
-            return
-        for event in events:
-            if event.type != "tool_call" or "args" in event.payload:
-                continue
-            artifact_id = event.refs.get("args_artifact")
-            if not artifact_id:
-                continue
-            body = self._events.get_artifact(artifact_id)
-            if body:
-                event.payload["args"] = body
 
     def _store_call_args(self, args, payload: dict, refs: dict) -> None:
         """完整参数内联进事件；超过内联阈值时落 artifacts 并记 id。
@@ -377,15 +364,15 @@ class BrainMixin:
             return None
 
     def clear_context(self):
-        """切到新会话：结束当前会话，并删除历史会话的事件与 artifact。"""
+        """切到新会话：结束当前会话，并按配置清理历史会话的事件与 artifact。"""
         with self._ctx_lock:
             self._context.clear()
-            self._pending_summary_queue.clear()
 
         if self._events is not None and self._events.available:
             # 先切到新会话再删：在途请求的 append 落到新会话，不会复活已删的旧会话
             session_id = self._events.new_session()
-            self._events.purge_sessions(session_id)
+            if config.SESSION_PURGE_ON_SWITCH:
+                self._events.purge_sessions(session_id)
 
     def context_count(self) -> int:
         with self._ctx_lock:
@@ -413,22 +400,10 @@ class BrainMixin:
         now = time.time()
         stats: dict = {}
         started = time.perf_counter()
-        try:
-            budget = Budget(
-                max_entries=max_entries,
-                max_tokens=token_budget,
-                max_summaries=self._MAX_HISTORY_SUMMARIES,
-                evict_before_ts=now - config.CONTEXT_HALF_LIFE_S,
-                now=now,
-                skip_last=skip_last,
-            )
-            profile = self._tool_channel().profile()
-            events = self._events.load()
-            self._hydrate_call_args(events)
-            messages = project(events, profile, budget, stats)
-        except Exception as e:
-            logger.warning(f"[BrainMixin] projection failed: {e}")
-            return []
+        profile = self._tool_channel().profile()
+        budget = context_budget(max_entries, token_budget, now,
+                                config.CONTEXT_HALF_LIFE_S, skip_last)
+        messages = build_history(self._events, "", budget, profile, stats=stats)
         logger.debug(
             f"[BrainMixin] project session={self._events.current_session_id()[:8]} "
             f"profile={profile.name} messages={len(messages)} "
@@ -476,40 +451,32 @@ class BrainMixin:
         return len(sa & sb) / len(sa | sb)
 
     def _evict_context(self):
-        """超过上限时按分数保留摘要、按时间保留对话，被淘汰的进摘要队列。"""
+        """超过上限时按分数保留摘要、按时间保留对话。"""
         summaries = [e for e in self._context if e.is_summary]
         chats = [e for e in self._context if not e.is_summary]
 
         summaries.sort(key=self._score_entry, reverse=True)
         summaries = summaries[:self._MAX_HISTORY_SUMMARIES]
 
-        # clamp 到 0：预留席位超限时普通对话要全部进摘要队列，
+        # clamp 到 0：预留席位超限时普通对话要全部淘汰，
         # 否则负数切片会按"从倒数第 N 个开始"的语义误保留一批
         base_limit = max(0, self._MAX_ENTRIES - len(summaries))
-        soft_limit = base_limit + self._EVICT_BATCH_SIZE
+        soft_limit = elastic_cap(base_limit)
         if len(chats) > soft_limit:
             chats.sort(key=lambda e: e.timestamp, reverse=True)
-            evicted = chats[base_limit:]
-            if evicted:
-                self._pending_summary_queue.extend(
-                    (e.seq, e.seq, f"[{e.role}] {e.content}") for e in evicted)
-                if len(self._pending_summary_queue) > self._MAX_PENDING_QUEUE:
-                    self._pending_summary_queue = self._pending_summary_queue[-self._MAX_PENDING_QUEUE:]
-                logger.info(f"[BrainMixin] evicted {len(evicted)}, queued for summarization")
-
+            logger.info(f"[BrainMixin] evicted {len(chats) - base_limit}")
             chats = chats[:base_limit]
 
         self._context = sorted(summaries + chats, key=lambda e: e.timestamp)
 
     def drain_pending_summaries(self) -> tuple[list[str], Optional[tuple]]:
-        """取出待摘要文本与覆盖区间；区间由调用方随摘要一起写回。"""
-        with self._ctx_lock:
-            items = self._pending_summary_queue[:]
-            self._pending_summary_queue.clear()
-        starts = [a for a, _, _ in items if a]
-        ends = [b for _, b, _ in items if b]
-        covers = (min(starts), max(ends)) if starts and ends else None
-        return [text for _, _, text in items], covers
+        """取下一批要压缩的旧对话：只留最新 `_MAX_ENTRIES` 条原文，更早的交出去压。"""
+        if self._events is None:
+            return [], None
+        session_id = self._events.current_session_id()
+        batch = next_batch(self._events, session_id, trigger=self._MAX_POOL_ENTRIES,
+                           keep=self._MAX_ENTRIES)
+        return batch if batch else ([], None)
 
     @staticmethod
     def _build_fallback_summary(items: List[str]) -> str:

@@ -7,6 +7,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any
 
+from pet.tools.context import TOOL_CTX
 from pet.tools.registry import TOOL_REGISTRY
 
 logger = logging.getLogger(__name__)
@@ -126,6 +127,7 @@ def _coerce_arg(value: Any, type_name: str) -> tuple[Any, bool]:
 class ToolCall:
     name: str
     args: dict
+    id: str = ""                          # 模型响应的调用 id
 
 
 @dataclass
@@ -172,10 +174,13 @@ class ToolExecutor:
 
             def _runner() -> None:
                 # 捕获 BaseException 以匹配原 ThreadPoolExecutor future 的语义
+                TOOL_CTX.set_call_id(call.id)
                 try:
                     box["data"] = method.handler(**validated_args)
                 except BaseException as exc:
                     box["error"] = exc
+                finally:
+                    TOOL_CTX.set_call_id("")
 
             worker = threading.Thread(target=_runner, daemon=True)
             worker.start()

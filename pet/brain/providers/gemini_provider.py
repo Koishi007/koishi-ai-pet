@@ -3,6 +3,7 @@
 google-genai 属于必装依赖，仍只在构造时导入，避免模块级加载 SDK。
 """
 
+import base64
 import json
 import logging
 from typing import Iterator, Optional
@@ -105,10 +106,14 @@ def encode_contents(messages: list) -> tuple:
             parts.append({"text": content})
 
         for call in message.get("tool_calls") or ():
-            parts.append({"function_call": {
+            part = {"function_call": {
                 "name": call.get("name", ""),
                 "args": _loads(call.get("arguments")),
-            }})
+            }}
+            signature = _signature_bytes(call.get("thought_signature"))
+            if signature:
+                part["thought_signature"] = signature
+            parts.append(part)
 
         if not parts:
             continue
@@ -149,6 +154,27 @@ def _loads(raw) -> dict:
     except (TypeError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _signature_text(value) -> str:
+    """签名按 base64 存进中性消息；没有签名返回空串。"""
+    if not value:
+        return ""
+    if isinstance(value, bytes):
+        return base64.b64encode(value).decode("ascii")
+    return str(value)
+
+
+def _signature_bytes(value) -> bytes:
+    """把历史里的 base64 签名还原成字节；损坏或为空时返回空。"""
+    if not value:
+        return b""
+    if isinstance(value, bytes):
+        return value
+    try:
+        return base64.b64decode(str(value))
+    except (ValueError, TypeError):
+        return b""
 
 
 def encode_tools(tools: Optional[list]):
@@ -269,10 +295,21 @@ class GeminiProvider:
     def _to_completion(self, response) -> Completion:
         """非流式结果；id 序号从 0 起，与流式路径的起点区分。"""
         text = _response_text(response)
+        pairs = []
+        for candidate in getattr(response, "candidates", None) or ():
+            content = getattr(candidate, "content", None)
+            for part in getattr(content, "parts", None) or ():
+                call = getattr(part, "function_call", None)
+                if call is not None:
+                    pairs.append((call, _signature_text(
+                        getattr(part, "thought_signature", None))))
+        if not pairs:
+            pairs = [(call, "") for call in (getattr(response, "function_calls", None) or ())]
         calls = tuple(
             ToolCall(id=f"call_{i}", name=call.name,
-                     arguments=_dumps(getattr(call, "args", None)))
-            for i, call in enumerate(getattr(response, "function_calls", None) or ())
+                     arguments=_dumps(getattr(call, "args", None)),
+                     thought_signature=signature)
+            for i, (call, signature) in enumerate(pairs)
         )
         return Completion(content=text, tool_calls=calls,
                           finish_reason=_response_finish(response),
@@ -428,6 +465,8 @@ class _GeminiStream:
                         id=f"call_{self._index}",
                         name=getattr(call, "name", "") or "",
                         arguments=_dumps(getattr(call, "args", None)),
+                        thought_signature=_signature_text(
+                            getattr(part, "thought_signature", None)),
                         complete=True,
                     )))
                     self._index += 1

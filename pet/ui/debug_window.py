@@ -10,7 +10,7 @@ from datetime import datetime
 import time
 
 from PySide6.QtCore import Qt, QPoint, QTimer, QSize
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtGui import QFont, QIcon, QTextCursor
 from pet import theme
 from pet.ui.frame import paint_ink_frame
 from pet.ui.qss import TITLE_LABEL_QSS, app_stylesheet
@@ -30,11 +30,14 @@ from pet.config import config
 
 class DebugWindow(QWidget):
 
+    _REASONING_LIMIT = 200000
+
     def __init__(self, pet_window, agent=None, parent=None):
         super().__init__(parent)
         self.pet = pet_window
         self.agent = agent
         self.force_close = False
+        self._reasoning_open = False
         self.bubble = SpeechBubble(self.pet)
         self.emotion_bubble = EmotionBubble(self.pet)
         if agent is not None:
@@ -46,6 +49,7 @@ class DebugWindow(QWidget):
             self.agent.action_requested.connect(self._on_agent_action)
             self.agent.speak_requested.connect(self._on_agent_speech)
             self.agent.emotion_requested.connect(self._on_agent_emotion)
+            self.agent.reasoning_logged.connect(self._on_agent_reasoning)
 
         self.setWindowTitle("调试面板")
         self.setObjectName("FlatWindow")
@@ -432,6 +436,17 @@ class DebugWindow(QWidget):
 
         right.addWidget(ctx_group)
 
+        reason_group = QGroupBox("思考过程 (reasoning)")
+        reason_layout = QVBoxLayout(reason_group)
+        self.reasoning_output = QTextEdit()
+        self.reasoning_output.setReadOnly(True)
+        self.reasoning_output.setMinimumHeight(320)
+        self.reasoning_output.setFont(QFont("Consolas", 9))
+        self.reasoning_output.setStyleSheet(
+            f"QTextEdit {{ background: {theme.SURFACE_WARM}; }}" + SCROLLBAR_QSS)
+        reason_layout.addWidget(self.reasoning_output)
+        right.addWidget(reason_group)
+
         stats_layout = QHBoxLayout()
         self.label_llm_calls = QLabel("累计调用: —")
         self.label_llm_calls.setFont(QFont("Consolas", 9))
@@ -571,6 +586,40 @@ class DebugWindow(QWidget):
 
     def _on_agent_emotion(self, emotion: str, duration: int):
         self._log(f"Agent → emotion: {emotion} ({duration}ms)")
+
+    def _on_agent_reasoning(self, tag: str, text: str, final: bool = False) -> None:
+        """思考增量直接追加到文本框；final 表示这一轮结束。"""
+        if text:
+            if not self._reasoning_open:
+                stamp = datetime.now().strftime("%H:%M:%S")
+                self._append_reasoning(f"[{stamp}] {tag or 'reasoning'}\n")
+                self._reasoning_open = True
+            self._append_reasoning(text)
+        if final and self._reasoning_open:
+            self._append_reasoning("\n\n")
+            self._reasoning_open = False
+            self._trim_reasoning()
+
+    def _append_reasoning(self, text: str) -> None:
+        """末尾追加；原本在底部才跟随滚动，用户上翻时不抢视图。"""
+        bar = self.reasoning_output.verticalScrollBar()
+        follow = bar.value() >= bar.maximum() - 4
+        saved = bar.value()
+        cursor = QTextCursor(self.reasoning_output.document())
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.insertText(text)
+        bar.setValue(bar.maximum() if follow else saved)
+
+    def _trim_reasoning(self) -> None:
+        """只保留最近 200000 字符，防长会话把文档撑大。"""
+        if self.reasoning_output.document().characterCount() <= self._REASONING_LIMIT:
+            return
+        bar = self.reasoning_output.verticalScrollBar()
+        follow = bar.value() >= bar.maximum() - 4
+        saved = bar.value()
+        text = self.reasoning_output.toPlainText()
+        self.reasoning_output.setPlainText(text[-self._REASONING_LIMIT:])
+        bar.setValue(bar.maximum() if follow else saved)
 
     def _test_emotion(self, emotion: str):
         pet_center = self.pet.geometry().center()

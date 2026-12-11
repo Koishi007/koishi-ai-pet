@@ -1,4 +1,4 @@
-﻿"""工具加载器 — 自动发现 + 自动安装依赖 + 配置选择性加载。
+"""工具加载器 — 自动发现 + 自动安装依赖 + 配置选择性加载。
 
 工具组织方式：每个工具是一个独立目录，位于 tools/ 下。
   tools/<tool_name>/__init__.py          — 必须定义 TOOL_NAME、TOOL_DESCRIPTION、register()
@@ -148,7 +148,7 @@ def _load_tools_sync(enabled: list[str]):
             if tool_group:
                 tdef = TOOL_REGISTRY.get_tool(tool_name)
                 if tdef:
-                    tdef.group = tool_group
+                    tdef.groups = frozenset({tool_group})
                     logger.debug(f"[ToolLoader] {tool_name} → group: {tool_group}")
             loaded.append(tool_name)
             logger.info(f"[ToolLoader] Loaded tool: {tool_name}")
@@ -174,3 +174,4 @@ def load_tools(enabled: list[str]):
         daemon=True,
         name="tool-loader",
     ).start()
+

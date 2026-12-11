@@ -14,6 +14,21 @@ _NOTE_PREFIX = "（环境记录）"
 
 # 工具组配额占对话条数的比例
 _GROUP_RATIO = 0.4
+# 摘要席位占对话条数的比例
+_SUMMARY_RATIO = 0.2
+# 弹性上限在基础上多留的比例
+ELASTIC_RATIO = 0.4
+
+
+def elastic_cap(base: int) -> int:
+    """基础条数之上的弹性上界；注入上限与摘要触发线都用它。"""
+    return base + max(1, round(base * ELASTIC_RATIO))
+
+
+# system_note 的两种投影形态
+SYSTEM_NOTE_REMINDER = "reminder"   # 原位保留，包成 <system-reminder> 的 user 消息
+SYSTEM_NOTE_MERGE = "merge"         # 抽出来并进主 system 的 [上下文备注]
+SYSTEM_NOTE_MODES = (SYSTEM_NOTE_REMINDER, SYSTEM_NOTE_MERGE)
 
 
 @dataclass(frozen=True)
@@ -32,12 +47,13 @@ class Profile:
 class Budget:
     """条数与 token 预算；`now` 由调用方传入以保持纯函数。"""
     max_entries: int = 15
-    max_groups: int = -1   # -1 表示按 max_entries 比例派生
+    max_groups: int = -1      # -1 表示按 max_entries 比例派生
     max_tokens: int = 8192
-    max_summaries: int = 3
+    max_summaries: int = -1   # -1 表示按 max_entries 比例派生
     evict_before_ts: float = 0.0
     now: float = 0.0
     skip_last: int = 0
+    system_notes: str = SYSTEM_NOTE_REMINDER
 
 
 @dataclass
@@ -57,6 +73,20 @@ class _Group:
             if aside:
                 parts.extend(_speech_lines(aside))
         return "\n".join(parts)
+
+    @property
+    def cost_text(self) -> str:
+        """记账文本：调用参数与结果正文，与渲染出的消息同量级。
+
+        aside 由 `replay_args` 一并带出，不单独重复计入。
+        """
+        parts = []
+        for call in self.calls:
+            parts.append(replay_args(call))
+            result = self.result_for(call)
+            if result is not None:
+                parts.append(str(result.payload.get("brief") or ""))
+        return "\n".join(part for part in parts if part)
 
     def result_for(self, call: Event) -> Optional[Event]:
         return self.results.get(call.refs.get("tool_call_id", ""))
@@ -79,7 +109,7 @@ class _Item:
         if self.rendered:
             return self.rendered
         if self.kind == "group":
-            return self.group.aside_text
+            return self.group.cost_text
         return (self.event.payload.get("text") or "") if self.event else ""
 
 
@@ -193,6 +223,20 @@ def replay_args(call: Event, mode: str = "minimal") -> str:
     return "{}"
 
 
+def superseded_results(events: list) -> set:
+    """同一 `tool_call_id` 只认最后一条 `tool_result`；返回更早那些的 seq。"""
+    latest: dict = {}
+    for event in events:
+        if event.type != "tool_result":
+            continue
+        call_id = event.refs.get("tool_call_id")
+        if call_id:
+            latest[call_id] = max(latest.get(call_id, 0), event.seq)
+    return {event.seq for event in events
+            if event.type == "tool_result" and event.refs.get("tool_call_id")
+            and event.seq != latest[event.refs["tool_call_id"]]}
+
+
 def format_event_time(ts: float, now: float = 0.0) -> str:
     """事件时间前缀；now 为 0 时只输出时钟。"""
     ref = datetime.fromtimestamp(ts)
@@ -288,16 +332,70 @@ def _hidden(seq: int, ranges: list[tuple[int, int]]) -> bool:
     return any(start <= seq <= end for start, end in ranges)
 
 
+def uncovered_events(events: list) -> list:
+    """未被摘要覆盖的事件；滚动摘要按它挑出还要压缩的一段。"""
+    ranges = _covered_ranges(events)
+    return [event for event in events if not _hidden(event.seq, ranges)]
+
+
+_SUMMARY_ROLES = {"user_msg": "user", "assistant_turn": "assistant", "system_note": "system"}
+_TOOL_LINE_LIMIT = 2000
+
+
+def _call_id(event) -> str:
+    return event.refs.get("tool_call_id") or event.payload.get("tool_call_id") or ""
+
+
+def summary_candidates(events: list, include_tools: bool = False) -> list[tuple[str, str, int]]:
+    """未被摘要覆盖的对话文本，按 seq 升序返回 (角色, 正文, seq)。
+
+    summary 事件不算候选，避免压出摘要的摘要。`include_tools` 时把工具回执按调用名折成
+    一行，同一 call 后写的回执覆盖先写的，与投影取最后一条结果一致。
+    """
+    names: dict[str, str] = {}
+    if include_tools:
+        for event in events:
+            if event.type == "tool_call":
+                call_id = _call_id(event)
+                if call_id:
+                    names[call_id] = event.payload.get("name") or "tool"
+
+    picked: list[tuple[str, str, int]] = []
+    tools: dict[str, tuple[str, str, int]] = {}
+    for event in uncovered_events(events):
+        role = _SUMMARY_ROLES.get(event.type)
+        text = (event.payload.get("text") or event.payload.get("summary") or "").strip()
+        if role and text:
+            picked.append((role, text, event.seq))
+            continue
+        if not include_tools or event.type != "tool_result":
+            continue
+        call_id = _call_id(event)
+        brief = (event.payload.get("brief") or "").strip()
+        if call_id and brief:
+            tools[call_id] = (
+                "tool",
+                f"{names.get(call_id, 'tool')} → {brief[:_TOOL_LINE_LIMIT]}",
+                event.seq,
+            )
+    picked.extend(tools.values())
+    picked.sort(key=lambda item: item[2])
+    return picked
+
+
 def _build_items(events: list, snapshot: Optional[Event],
                  ranges: list[tuple[int, int]], stats: dict) -> list[_Item]:
     # 第一遍先建组，第二遍按事件顺序插入组 item
     groups: dict[str, _Group] = {}
+    by_call: dict[str, str] = {}
     for event in events:
         if event.type not in ("tool_call", "tool_result"):
             continue
         if _hidden(event.seq, ranges):
             continue
-        gid = event.group_id or f"orphan-{event.seq}"
+        call_id = event.refs.get("tool_call_id") or event.payload.get("tool_call_id") or ""
+        # 完成回执不带 group_id，按调用 id 归回原组；同 id 后写的结果覆盖先写的
+        gid = event.group_id or by_call.get(call_id) or f"orphan-{event.seq}"
         group = groups.get(gid)
         if group is None:
             group = _Group(gid, event.seq, event.ts)
@@ -306,8 +404,9 @@ def _build_items(events: list, snapshot: Optional[Event],
             group.seq = min(group.seq, event.seq)
         if event.type == "tool_call":
             group.calls.append(event)
+            if call_id:
+                by_call[call_id] = gid
         else:
-            call_id = event.refs.get("tool_call_id") or event.payload.get("tool_call_id") or ""
             group.results[call_id] = event
 
     items: list[_Item] = []
@@ -389,8 +488,11 @@ def _trim(items: list[_Item], budget: Budget, stats: dict) -> list[_Item]:
     groups = [it for it in items if it.kind == "group"]
     dialogue = [it for it in items if it.kind not in ("summary", "group")]
 
-    if 0 <= budget.max_summaries < len(summaries):
-        summaries = summaries[-budget.max_summaries:] if budget.max_summaries else []
+    summary_limit = budget.max_summaries
+    if summary_limit < 0:
+        summary_limit = max(2, int(budget.max_entries * _SUMMARY_RATIO))
+    if 0 <= summary_limit < len(summaries):
+        summaries = summaries[-summary_limit:] if summary_limit else []
 
     group_limit = budget.max_groups
     if group_limit < 0:
@@ -419,6 +521,12 @@ def _trim(items: list[_Item], budget: Budget, stats: dict) -> list[_Item]:
     return sorted(summaries + groups + dialogue, key=lambda it: it.seq)
 
 
+def _reminder_text(text: str) -> str:
+    """把一条 system_note 包成环境提醒；正文里的结束标签转义，避免提前闭合。"""
+    safe = text.replace("</system-reminder>", "<\\/system-reminder>")
+    return f"<system-reminder>\n{safe}\n</system-reminder>"
+
+
 def _render(items: list[_Item], profile: Profile, budget: Budget) -> list[dict]:
     out: list[dict] = []
     for item in items:
@@ -436,8 +544,24 @@ def _render(items: list[_Item], profile: Profile, budget: Budget) -> list[dict]:
         if item.kind == "user":
             out.append({"role": "user", "content": content})
         elif item.kind in ("system", "summary"):
-            out.append({"role": "system", "content": content})
+            if budget.system_notes == SYSTEM_NOTE_REMINDER:
+                # 原位保留：user 消息在协议里可以出现在任意位置，时序不丢。
+                # 相邻的提醒并进同一条，避免连续多条 user 拉长请求。
+                _append_reminder(out, _reminder_text(content))
+            else:
+                out.append({"role": "system", "content": content})
     return out
+
+
+def _append_reminder(out: list, block: str) -> None:
+    """把一条提醒接到末尾；上一条也是提醒时合并，只留一个 user 消息。"""
+    previous = out[-1] if out else None
+    if previous is not None and previous.get("role") == "user" \
+            and isinstance(previous.get("content"), str) \
+            and previous["content"].lstrip().startswith("<system-reminder>"):
+        previous["content"] = f"{previous['content']}\n{block}"
+        return
+    out.append({"role": "user", "content": block})
 
 
 def _render_assistant_fields(payload: dict) -> str:
@@ -502,12 +626,15 @@ def _render_group(group: _Group, profile: Profile) -> list[dict]:
         content = (None if profile.replay_args_mode != "empty"
                    else (group.aside_text or None))
         message = {"role": "assistant", "content": content}
-        message["tool_calls"] = [
-            {"id": c.refs.get("tool_call_id", f"call_{c.seq}"),
-             "name": c.payload.get("name", ""),
-             "arguments": replay_args(c, profile.replay_args_mode)}
-            for c in group.calls
-        ]
+        message["tool_calls"] = []
+        for call in group.calls:
+            row = {"id": call.refs.get("tool_call_id", f"call_{call.seq}"),
+                   "name": call.payload.get("name", ""),
+                   "arguments": replay_args(call, profile.replay_args_mode)}
+            signature = call.payload.get("thought_signature")
+            if signature:
+                row["thought_signature"] = signature
+            message["tool_calls"].append(row)
         out = [message]
         # 结果必须按 calls 的顺序输出：Gemini 的 function_response 按顺序与
         # function_call 配对，同名并行调用只能靠此顺序区分
@@ -524,7 +651,8 @@ def _render_group(group: _Group, profile: Profile) -> list[dict]:
     if channel == "none":
         return [{"role": "assistant", "content": aside_text}] if aside_text else []
 
-    note = f"{_NOTE_PREFIX}\n" + join_briefs(group.calls, group)
+    # 只有结果没有调用的组：正文按环境记录留下，不丢
+    note = f"{_NOTE_PREFIX}\n" + join_briefs(group.calls or list(group.results.values()), group)
     if channel == "system-note":
         out = []
         if aside_text:

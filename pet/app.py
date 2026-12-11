@@ -51,26 +51,27 @@ _FILE_META_MAX_NAMES = 5
 class _FileActionDispatcher(QObject):
     """把后台读到的正文送回 GUI 线程再触发管线（trigger 会读窗口坐标，属 GUI 线程）。"""
 
-    ready = Signal(str, object, object, str)
+    ready = Signal(str, object, object, str, str)
 
     def __init__(self, agent):
         super().__init__()
         self._agent = agent
         self.ready.connect(self._dispatch)
 
-    @Slot(str, object, object, str)
-    def _dispatch(self, action_id: str, refs, image, body: str) -> None:
+    @Slot(str, object, object, str, str)
+    def _dispatch(self, action_id: str, refs, image, body: str, message: str = "") -> None:
         meta = _file_meta_text(refs)
+        line = f"\n\n用户说：{message}" if message else ""
         if action_id == "taste":
             names = "、".join(_file_meta_lines(refs))
             # 文件动作不做冷却：同一个文件重复拖入各触发一次
-            self._agent.trigger("interact", hint=interact_take_a_bite_prompt(names),
+            self._agent.trigger("interact", hint=interact_take_a_bite_prompt(names) + line,
                                 attachment_text=body, attachment_image=image,
                                 record_context=True, context_hint=meta,
                                 delay_ms=150, cooldown_ms=0, is_play_loading=False,
                                 thinking=False, enable_tools=False)
         else:
-            self._agent.trigger("analyze", message=meta,
+            self._agent.trigger("analyze", message=meta + line,
                                 attachment_text=body, attachment_image=image)
 
 
@@ -107,7 +108,8 @@ def _read_file_payload(refs, limit: int) -> tuple[str, object]:
     return "\n\n".join(chunks), image
 
 
-def _start_file_action(dispatcher: "_FileActionDispatcher", action_id: str, refs) -> None:
+def _start_file_action(dispatcher: "_FileActionDispatcher", action_id: str, refs,
+                       message: str = "") -> None:
     """文件气泡选定动作：核心动作后台读内容，工具动作交给注册表的 handler。"""
     if action_id.startswith("tool:"):
         _run_tool_file_action(action_id, refs)
@@ -116,7 +118,7 @@ def _start_file_action(dispatcher: "_FileActionDispatcher", action_id: str, refs
 
     def worker() -> None:
         body, image = _read_file_payload(refs, limit)
-        dispatcher.ready.emit(action_id, list(refs), image, body)
+        dispatcher.ready.emit(action_id, list(refs), image, body, message)
 
     threading.Thread(target=worker, daemon=True, name="file-read").start()
 
@@ -297,7 +299,7 @@ def main():
     window.set_file_bubble(file_bubble)
     file_action = _FileActionDispatcher(agent)
     file_bubble.action_chosen.connect(
-        lambda action_id, refs: _start_file_action(file_action, action_id, refs)
+        lambda action_id, refs, message: _start_file_action(file_action, action_id, refs, message)
     )
 
     # 觅食窗口：装配层注入窗口工厂，food 层不依赖 UI

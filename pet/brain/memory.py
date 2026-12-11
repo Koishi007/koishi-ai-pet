@@ -12,6 +12,7 @@ from abc import ABC, abstractmethod
 
 from pet.config import config
 from pet.db import get_conn, get_db_path
+from pet.tools.context import TOOL_CTX
 
 logger = logging.getLogger(__name__)
 
@@ -539,7 +540,7 @@ class _MemoryRetriever(ABC):
         blocked = self.get_recently_blocked()
         if blocked:
             lines.append("")
-            lines.append("（以下信息已记录或正在保存，请勿重复输出 Memory 行）")
+            lines.append("（以下信息已记录或正在保存，不用重复写）")
             for b in blocked:
                 lines.append(f"- {b}")
 
@@ -1669,3 +1670,7 @@ def get_memory_store() -> "MemoryStore":
             if _MEMORY_STORE is None:
                 _MEMORY_STORE = MemoryStore()
     return _MEMORY_STORE
+
+
+TOOL_CTX.register_provider("memory", lambda: get_memory_store())
+TOOL_CTX.register_provider("memory_categories", lambda: MEMORY_CATEGORIES)

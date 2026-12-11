@@ -33,6 +33,7 @@
 | `pet/brain/conversation_store.py` | 对话历史持久化存储 — 记录所有 speech 输出和用户 chat 输入，按天切分，至多保存 7 天。 | `ConversationStore` |
 | `pet/brain/embedding_client.py` | 嵌入向量客户端：按 OpenAI 兼容接口构建 provider，对结果做 L2 归一化。 | `EmbeddingError` `EmbeddingClient` |
 | `pet/brain/events.py` | 会话事件日志：只追加的事件存储，`Message[]` 由 `projection.project` 从这里投影。 | `Event` `truncate_bytes()` `new_group_id()` `EventStore` |
+| `pet/brain/history.py` | 历史投影：读事件日志、回读 artifact 参数、投影成消息。桌面与游戏共用同一套流程。 | `hydrate_call_args()` `context_budget()` `build_history()` |
 | `pet/brain/linux_detector.py` | Linux X11 窗口枚举 —— 基于 python-xlib + EWMH，与 Win32/macOS 版保持相同接口。 | `is_window_alive()` `get_window_rect()` `is_window_occluded()` `get_visible_windows()` |
 | `pet/brain/llm_client.py` | LLM 客户端：维护首选 / 备选两套方案，每套方案持有一个 provider 实例。 | `normalize_profile()` `active_llm_profile()` `other_profile()` `is_complete()` `connection_complete()` `resolve_llm_profile()` |
 | `pet/brain/llm_errors.py` | 供应商边界的异常族；各 provider 在边界处把 SDK 异常映射到这里。 | `ProviderError` `ProviderAuthError` `ProviderBadRequest` `ProviderNotFound` `ProviderRateLimit` `ProviderServerError` |
@@ -46,7 +47,7 @@
 | `pet/brain/memory_merge.py` | 事件记忆汇总：整点把同主题的 event 与 conversation 记忆合并成一条 event。 | `parse_groups()` `run_merge()` |
 | `pet/brain/output.py` | LLM 决策的输出契约：行为输出、字段白名单与取消信号，供解析、存储与编排共同引用。 | `normalize_emotion()` `CancelledError` `ActionStep` `BehaviorOutput` `sanitize_assistant_fields()` |
 | `pet/brain/parsing.py` | LLM 输出解析：把文本行 / 流式 chunk 收敛成 BehaviorOutput。 | `BehaviorSink` `parse_deltas()` `parse_mood_line()` `parse_vitals_line()` `parse_action_line()` `InlineTagNormalizer` |
-| `pet/brain/projection.py` | 事件日志到 `Message[]` 的投影：纯函数，只依赖事件、Profile 与 Budget。 | `Profile` `Budget` `_Group` `_Item` `project()` `degrade_messages()` |
+| `pet/brain/projection.py` | 事件日志到 `Message[]` 的投影：纯函数，只依赖事件、Profile 与 Budget。 | `elastic_cap()` `Profile` `Budget` `_Group` `_Item` `project()` |
 | `pet/brain/prompts.py` | 系统提示词分层组装 | `_Lazy` `invalidate_action_section()` `action_range()` `history_note()` `build_attention_hint()` `build_system_prompt()` |
 | `pet/brain/providers/__init__.py` | 供应商边界：对话协议、能力声明与连接参数。 | `Capabilities` `LLMConnection` `ChatProvider` |
 | `pet/brain/providers/gemini_provider.py` | Google Gemini 通道：消息编码、流式解码、异常映射与思考强度。 | `encode_contents()` `encode_tools()` `GeminiProvider` `_GeminiStream` |
@@ -54,7 +55,9 @@
 | `pet/brain/providers/registry.py` | 通道登记表：有哪些通道、每个通道读哪些配置键。 | `provider_names()` `channel_choices()` `url_placeholder()` `normalize_provider()` `config_keys()` `shared_keys()` |
 | `pet/brain/reasoning.py` | 推理强度的中性档位：取值域、端点预设与归一化。 | `normalize()` `parse_efforts()` `preset_efforts()` `effective_efforts()` |
 | `pet/brain/repair.py` | 格式修复重试：缺少必填字段时改写 messages 再跑一次。 | `action_bounds()` `action_requirement()` `missing_required()` `retry_if_incomplete()` `repair_messages()` |
-| `pet/brain/summary.py` | 摘要流水线的执行端：把上下文淘汰产生的待摘要条目压成一句写回上下文。 | `SummaryHooks` `flush_summaries()` `summarize_with_llm()` |
+| `pet/brain/summary.py` | 摘要流水线的执行端：从事件日志取未压过的旧对话，压成一句写回上下文。 | `next_batch()` `SummaryHooks` `flush_summaries()` `summarize_with_llm()` |
+| `pet/brain/tool_batch.py` | 工具批执行：派发、执行、记账与渲染。 | `BatchResult` `failure_hint()` `is_serial()` `execute_tool_batch()` `tool_brief()` |
+| `pet/brain/tool_budget.py` | 工具轮次的上下文卫生：单条结果裁剪、轮次与压力双阈值、重复调用提醒。 | `prune_text()` `estimate_tokens()` `messages_tokens()` `tools_tokens()` `LoopBudget` `RepeatGuard` |
 | `pet/brain/tool_channel.py` | 工具通道选择：默认 native，端点明确拒绝时逐档降级并缓存结果。 | `ToolChannelState` `default_state()` `is_tool_rejection()` `next_channel()` `replay_args_mode()` `override_for()` |
 | `pet/brain/tool_loop.py` | 工具轮次：执行 LLM 请求的工具并循环，直到模型不再请求工具。 | `ToolSession` `run_tool_loop()` |
 | `pet/brain/win_detector.py` | Win32 窗口枚举 | `is_window_alive()` `get_window_rect()` `is_window_occluded()` `get_visible_windows()` |
@@ -197,4 +200,4 @@
 | `pet/voice/voice_session.py` | 语音会话编排：麦克风采集 → 讯飞识别 | `VoiceSession` |
 | `pet/voice/xunfei_stt.py` | 讯飞语音听写 (iat) WebSocket API 封装 | `XunfeiSTT` |
 
-共 189 个模块。
+共 192 个模块。
