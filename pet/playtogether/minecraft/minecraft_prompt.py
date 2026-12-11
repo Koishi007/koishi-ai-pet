@@ -78,7 +78,8 @@ def catalog_text(catalog) -> str:
              "末尾 `?` 表示可选，同类参数合并写成 `str:name,item`；"
              "参数超过三个的 op 用对象传，位置顺序不可靠；"
              "`->` 后为完整回执结构，`{}` 与 `[]` 里是字段和元素形态；"
-             "`示例：` 是可直接照抄的调用写法，把 x、y、z 与 x1..z2 换成实际数值。"]
+             "`示例：` 是可直接照抄的调用写法，把 x、y、z 与 x1..z2 换成实际数值。",
+             "超时：任何 op 都能带 `timeoutMs`（毫秒，1～600000）覆盖默认时限。"]
     listed = set()
     for label, names in _OP_GROUPS:
         rows = [_op_line(ops[name]) for name in names if name in ops]
