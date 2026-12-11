@@ -617,7 +617,7 @@ Python 侧把 catalog 逐行写进系统提示的游戏段。
 
 ### 7.4 op 清单
 
-Minecraft 的 op 表共 56 个，按用途分组。参数与返回结构以 `catalog` 与 `guidance` 主题为准，下表只列名称、桥内预算与用途。
+Minecraft 的 op 表共 58 个，按用途分组。参数与返回结构以 `catalog` 与 `guidance` 主题为准，下表只列名称、桥内预算与用途。
 
 | 分组 | op | 秒 | 用途 |
 |---|---|---|---|
@@ -625,6 +625,8 @@ Minecraft 的 op 表共 56 个，按用途分组。参数与返回结构以 `cat
 | 查询 | `env_snapshot` | 5 | 八块结构化环境读数 |
 | 查询 | `players` | 5 | 列出在线玩家 |
 | 查询 | `find_blocks` | 8 | 找最近的若干处目标方块 |
+| 查询 | `nearest_block` | 8 | 找最近的一处目标方块 |
+| 查询 | `vein` | 8 | 从一格沿同种方块跟出整条矿脉 |
 | 查询 | `inspect` | 5 | 查一格或几格的方块、六面、能否放置与卡点 |
 | 查询 | `recipe` | 8 | 查做一件物品需要的原料 |
 | 查询 | `scoreboard` | 5 | 读计分板 |
@@ -636,7 +638,7 @@ Minecraft 的 op 表共 56 个，按用途分组。参数与返回结构以 `cat
 | 移动 | `stop_follow` | 5 | 停止跟随 |
 | 移动 | `mount` | 30 | 走到载具旁坐上去 |
 | 移动 | `dismount` | 10 | 从载具上下来 |
-| 采集 | `dig` | 15 | 挖掉一格 |
+| 采集 | `dig` | 30 | 挖掉一格 |
 | 采集 | `collect` | 30 | 找、走、挖、捡，成批采一种方块 |
 | 采集 | `dig_area` | 40 | 清空长方体，最多 32 格 |
 | 采集 | `pickup` | 20 | 捡掉落物，背包满先丢杂物 |
@@ -780,6 +782,199 @@ Minecraft 的 op 表共 56 个，按用途分组。参数与返回结构以 `cat
 | 遗留进程 | 启动前回收命令行位于桥目录、且父进程不是 Python 的 node 进程 |
 | stderr | 常驻排空，避免管道写满导致桥假死；含错误关键字的行升到 warning |
 
+### 7.11 模组适配
+
+状态：设计，未落地。
+
+方块、实体、物品的判据现在散在各模块，各持一份名字、正则或名单。接一款模组要逐处改，改动面随判据数量增长。
+
+这里先把信息按来源分层，再定哪几层走登记。
+
+**信息的五层**
+
+| 层 | 判据 | 例子 | 走登记吗 |
+|---|---|---|---|
+| 原始事实 | 协议与数据表直接给的 | 坐标、朝向、维度、时间、天气、血量、饥饿、氧气、效果、背包、方块状态、实体类型 | 不走 |
+| 几何推导 | 由碰撞盒、硬度、材料组、工具 id 推出 | 地形网格的平地与台阶、挖掘时长、空位、触及 | 不走，实现里不许掺名字 |
+| 原版语义 | 要认出“这是什么”才知道 | 伤害种类、容器、工作站、作物、敌对、可食、燃料 | 走登记 |
+| 策略与校准 | 我们定的阈值与偏好 | 血量收手线、威胁分级、垃圾物品、扫描半径、缓存时长 | 不走 |
+| 动作绑定 | 怎么把一件事做出来 | 挖、放、烧炼、交易、寻路 | 走 op 登记，见 §7.12 |
+
+分界落在第二与第三层。同样一个“这格能不能站”，从碰撞盒推出来是几何，从方块名叫什么推出来才是知识。
+
+**模组数据的三档来路**
+
+模组的数据能不能到桥，分三档。
+
+| 档 | 数据在哪 | 桥现在能不能拿到 | 接法 |
+|---|---|---|---|
+| 知识 | 方块是原版方块，或 id 与数据表对得上 | 能 | 补特征 |
+| 协议 | 自定义方块、实体、物品组件 | 不能，状态 id 与数据表对不上 | 适配层解析或映射 |
+| 服务端 | 只存在于服务端的数据 | 不能 | 指令回传或服务端插件推送 |
+
+这一轮只做知识这一档，也就是五层表里的第三层。协议档是另一个子系统的活，服务端档要另一侧配合，两者现在没有可挂的对象，只在《协议与服务端两档》里定形状。
+
+**特征表与供给者**
+
+五张表，字段是类别，不是某一件东西。
+
+| 表 | 字段 | 谁在问 |
+|---|---|---|
+| `BLOCKS` | `water`、`lava`、`hazard`（`lava` / `fire` / `damage` / `null`）、`log`、`foliage`、`door`、`useable`、`container`、`station`、`bed`、`job_site`、`soil`、`clearable`、`ore` | 地形网格、风险、周边扫描、容器与工作站类 op、农事、村庄 |
+| `ENTITIES` | `hostile`、`threat`（`high` / `medium` / `none`）、`animal`、`villager`、`explosive`、`unmeleeable`、`breeds_with` | 附近列表与排序、农事、村民、战斗 |
+| `ITEMS` | `food`、`weapon`、`light`、`bucket`（`{kind, of}`：落到方块、生成生物或饮用） | 背包摘要、进食、战斗、装桶倒桶 |
+| `FUELS` | 名字到燃烧秒数 | 烧炼 |
+| `FARM` | `crops`（名字到成熟 age）、`seeds`（种子到作物）、`drops`（作物到掉落物）、`animals`（名字列表） | 种植、收获、农事扫描 |
+
+`station` 的取值是工作站种类：`furnace`、`crafting`、`enchanting`、`anvil`、`smithing`、`brewing`、`grindstone`、`loom`、`stonecutter`、`cartography`、`fletching`、`beacon`、`lectern`、`composter`、`jukebox`。三种炉同取 `furnace`，`smelt` 不必分辨是哪一种。这个值同时是 §7.12 的挂点：模组的机器给自己的种类，配套的 op 认领同一个名字。
+
+`light` 覆盖能照亮的一类：火把、灵魂火把、灯、南瓜灯、萤石、海晶灯、营火。只认火把会让灯、南瓜灯与模组光源漏掉，回执字段因此叫 `has_light`。
+
+`FUELS` 与另外几张形状不同：值是秒数不是特征。木类燃料按 `_planks`、`_log`、`_wood` 归到同一个秒数，其余逐个登记。
+
+单件的判据不进表。`has_pickaxe` 是工具问题，工具类别由 `dig_time` 按数据表回答。`building` 也不进表：它只有八个精确名字，Python 侧读背包摘要时没有渲染这一项。
+
+方块级不设火把字段。火把右键没有含义，列进 `interactables` 会让模型读到并不存在的交互。
+
+`FARM` 要枚举名字：农事扫描按名字调 `findBlocks`，没有名单就扫不了。其余四张按名字查。
+
+对外接口只有这几个，读的一方不需要别的。
+
+| 名称 | 签名 | 作用 |
+|---|---|---|
+| `contribute` | `(table, source, supplier)` | 登记一个供给者，返回撤回它的函数 |
+| `version` | `()` | 表变过几次 |
+| `blockTraits` / `entityTraits` / `itemTraits` | `(name)` | 合并后的特征，按名字缓存 |
+| `farmKinds` | `()` | 作物与动物的并集 |
+
+`supplier` 是 `(name) => 部分特征 | null`。`source` 是来源名，小写字母开头，只含小写字母、数字与下划线；一张表里不重名，只进日志与去重。
+
+| 规矩 | 内容 |
+|---|---|
+| 只添不改 | 来源按登记先后，空位才填。模组能补原版没说的，改不了原版说过的 |
+| 逐个隔离 | 一个供给者抛异常只丢它那一条，日志点来源名，其余照常 |
+| 版本作废 | `version()` 一变，按名字缓存与周边扫描的位置缓存都重算 |
+
+原版是第一个供给者，来源名 `vanilla`。它与将来的适配层用同一个 `contribute`，没有内部通道。
+
+```js
+// 适配层的写法，与原版登记是同一个函数
+contribute(BLOCKS, 'mymod', (name) => (name === 'mymod_spikes' ? { hazard: 'damage' } : null));
+```
+
+**读的一方**
+
+| 位置 | 现在 | 改成 |
+|---|---|---|
+| `perception.isHostile` | 自持敌对名单 | `entityTraits(name).hostile` |
+| `perception.blockSemantics` | 自持流体、伤害、树木的正则 | `blockTraits(name)` |
+| `perception.farmOf` | 自持作物与动物名单 | `farmKinds()` |
+| `perception.surveyOf` | 树木、作物、矿石三条正则 | `blockTraits(name)` |
+| `snapshot.threatOf` | 自持威胁分级 | `entityTraits(name).threat` |
+| `snapshot.nearbyBlocks` | 五个正则，火把算可交互 | `blockTraits(name)`；可交互只认容器与门 |
+| `snapshot.inventoryState` | 武器、照明、建材三个正则 | `itemTraits(name)` 的 `weapon` 与 `light` |
+| `util.isEdible` / `isVillager` / `treeLike` | 自持名单与正则 | `itemTraits` / `entityTraits` / `blockTraits` |
+| `ops/blocks.js` 的 `CONTAINER_BLOCKS`、`WINDOW_BLOCKS` | 两张名单 | `blockTraits` 的 `container` 与 `station` |
+| `ops/workstations.js` 的 `FUEL_SECONDS`、`WOOD_FUEL` | 一张表加一条正则 | `fuels(name)` |
+| `ops/farming.js` 的 `CROP_SEEDS`、`CROP_BLOCKS`、`SOIL`、`CLEARABLE` | 两张表加两条正则 | `farmKinds().seeds`、`farmKinds().crops`、`blockTraits` 的 `soil` 与 `clearable` |
+| `primitives.js` 的 `MATURE_AGE`、`CROP_DROPS`、`ANIMAL_FOOD`、`INTERACTIVE_BLOCK` | 三张表加一条正则 | `farmKinds()`、`entityTraits` 的 `breeds_with`、`blockTraits` 的 `useable` |
+| `ops/life.js` 的 `MONSTER_NAMES`、`UNMELEEABLE`、`EXPLOSIVE` | 一条正则加两张名单 | `entityTraits` 的 `hostile`、`unmeleeable`、`explosive` |
+| `ops/fluids.js` 的 `LIQUID_ITEMS`、`BUCKET_EFFECTS` | 两张表 | `itemTraits(name).bucket` |
+| `village.js` 的 `JOB_SITES`、`BED` | 一张名单加一条正则 | `blockTraits` 的 `job_site` 与 `bed` |
+
+`util.TREE_BLOCK` 是导出给三个 op 文件用的正则。改成带 `test(name)` 的对象，内部读表，调用点不动。
+
+Python 侧只有一处跟着改：`core.py` 渲染背包摘要时把「有火把」改成「有光源」，读 `has_light`。
+
+**几何层不掺名字**
+
+下面三处判据现在看名字，要改成看方块状态本身。
+
+| 位置 | 现在的判据 | 目标判据 |
+|---|---|---|
+| `primitives.js` 的 `REPLACEABLE_BLOCK`、`isEmptySpot` | 正则认 `air`、`cave_air`、`void_air`、`water`、`lava` | 碰撞盒为空，再看流体 |
+| `reactions.js` 的 `AIR_NAMES` | 三个空气名 | 同上 |
+| `snapshot.js` 的空位与流体判定 | 名字含 `water`、`lava` | 碰撞盒与流体状态 |
+
+`prismarine-block` 的方块对象带 `boundingBox`、`shapes` 与流体状态，够判。例外是碰撞盒为空却不可替换的方块，例如火把、告示牌这类细杆与贴片。验收定五种情形：空气、水、岩浆、草、火把，前四种算可覆盖，火把不算。
+
+**不动的部分**
+
+| 位置 | 理由 |
+|---|---|
+| `dig_time.js` | 已按数据表算，模组工具只要有 id 与倍率条目就命中 |
+| 动作的执行过程 | 挖、放、烧炼的流程照旧；进表的是它们认方块用的判据，不是流程 |
+| 策略与校准 | 血量收手线、威胁分级、垃圾物品、扫描半径、缓存时长 |
+| 协议与服务端两档 | 见下一节 |
+
+**协议与服务端两档**
+
+只定形状，不写代码。
+
+| 档 | 落点 | 与特征表的关系 |
+|---|---|---|
+| 协议 | `game-bridge/src/games/minecraft/adapters/`，由 `index.js` 在 `inject_allowed` 之后装载 | 适配层回答“这个名字从哪来”，特征表回答“这个名字意味着什么”，两件事正交 |
+| 服务端 | `command` op 或服务端插件推事件 | 外部事实进快照的一个字段，同样不碰特征表 |
+
+这样排的结果：协议档做好之前，知识层已经能接整合包里以原版方块出现的模组内容；协议档做好之后只是多一个名字来源，读的一方不用再改。
+
+**验证**
+
+单测覆盖两处契约。特征表：登记生效、撤回恢复、只添不改、抛异常只丢自己、名字不合规与重名报错。op 注册：进 `catalog()`、重名报错、撤回后不再列出。几何层的空位判定按空气、水、岩浆、草、火把五种情形断言。读的一方不写测试。现有 `snapshot`、`util`、`village` 的测试跑一遍确认没有回归。
+
+### 7.12 op 注册入口
+
+状态：设计，未落地。
+
+基础 op 由桥自带：寻路、挖掘、放置、背包、容器、战斗。它们写在 `OPS` 表里，跟着版本走，不经过登记。模组的特有操作没有对应流程，靠登记接入。
+
+**登记**
+
+```js
+registerOp('press', {
+  op: PressOp,                  // Op 的子类
+  args: { position: 'object' },
+  brief: '按一下模组的压力机',
+  returns: '{item, count}',
+  timeout: 20,
+});
+```
+
+条目形状与 `OPS` 里现有的条目一致。`registerOp` 返回撤回它的函数。
+
+**进表之后三处自动生效**，因为三者都读 `catalog()`：
+
+| 用途 | 位置 | 依据 |
+|---|---|---|
+| 能力发现 | `server.js` 的 `ready` 事件 | `catalog()` 投影 |
+| 接受调用 | `server.js` 收到 `call` 时按名字查 | 查不到回 `unknown_op` |
+| 脚本里可调 | `script_sandbox.js` 生成的 `bot.<名>` | 沙箱按传入的 op 表生成 |
+
+Python 侧不用改。提示里的 op 按用途分组，未分组的落在「其他」一栏。
+
+**与特征表的分工**
+
+| 问题 | 谁回答 |
+|---|---|
+| 这是什么 | 特征表，例如 `BLOCKS.station = 'press'` |
+| 拿它能做什么 | op，认领同一个 `station` 值 |
+
+模组加一台机器，两件事都要做：给它一个 `station` 种类，再登记一个认领该种类的 op。少一件的结果是模型看到一个不认识的工作站，或者一个对不上的动作。
+
+**规矩**
+
+| 规矩 | 内容 |
+|---|---|
+| 名字 | 同现有 op：小写字母开头，只含小写字母、数字与下划线 |
+| 重名 | 与自带 op 或已登记的 op 重名，登记时抛错 |
+| 必备项 | `op` 是 `Op` 的子类；`args`、`brief`、`returns` 照现有条目写 |
+| 撤回 | 随适配层一起撤；撤回后 `catalog()` 不再列它，调用回 `unknown_op` |
+
+**不做的**
+
+- 基础 op 不搬进注册表。
+- Python 侧的分组表不动，要分组时再加字段。
+
 ## §8 游戏适配契约
 
 ### 8.1 基类
@@ -828,7 +1023,7 @@ Minecraft 的 op 表共 56 个，按用途分组。参数与返回结构以 `cat
 
 | 项 | 实现 |
 |---|---|
-| 观察 | `observe()` 调 `env_snapshot(mode="standard")`，headline 由坐标、血量拼；`scene_text()` 把八块快照压成“自身、世界、附近实体、周边、背包、交互、导航、风险”若干行 |
+| 观察 | `observe()` 调 `env_snapshot(mode="standard")`，headline 由坐标、血量拼；`scene_text()` 把八块快照压成“自身、世界、附近实体、地形、周边、背包、交互、导航、风险”若干行，地形栏是自我中心字符网格加图例 |
 | 数值提示 | 血量 ≤6 很低、≤12 偏低；饥饿 ≤6 太低、≤12 偏饿；只在压线时给方向 |
 | 节奏 | `rhythm()` 只读缓存，不发桥调用；后台线程每 2 秒调 `env_snapshot(mode="standard")` 刷新，单次超时 5 秒，失败写空。还原字段为 `position`、`health`、`food`、`inventory`、`time`、`danger`、`effects`、`boss_bars`、`chat`、`commands`、`entities`、`players_online` |
 | 挂起 | 读不到状态为“读不到游戏状态，等重连”；没有位置为“还没进世界”；血量 ≤0 为“倒地不起，等重生” |
