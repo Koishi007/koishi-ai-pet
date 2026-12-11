@@ -75,10 +75,7 @@ def missing_required(output: BehaviorOutput) -> str:
 
 
 def retry_if_incomplete(pipeline, tag: str = "", on_before_retry=None) -> BehaviorOutput:
-    """本轮没有拿到可用输出时再跑一次；工具轮次不重试。
-
-    call_failed 原样重发；缺必填字段走修复模式，回传原文补缺失字段。
-    """
+    """格式缺少必填字段时重试一次；调用失败原样抛出，缺字段进入修复模式。"""
     result = pipeline(repair=False)
     if result.used_tools:
         return result

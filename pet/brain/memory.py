@@ -109,13 +109,12 @@ def _excerpt(text: str, limit: int = 50) -> str:
     return f"{text[:limit]}…<+{len(text) - limit}字>"
 
 
-# 并入查询词的原始片段最大长度：超过该长度基本是被标点切开的长句片段，
-# 而非用户/模型手写的检索词
+# 并入查询词的原始片段最大长度；更长的基本是被标点切开的长句片段
 _MAX_QUERY_TERM_LEN = 8
 
 
 def _drop_subsumed(terms: list[str]) -> list[str]:
-    """丢弃被其它更长词包含的碎片（不区分大小写），保持原顺序并按小写去重"""
+    """丢弃被更长词包含的碎片，不区分大小写，保持原顺序并按小写去重"""
     unique: list[str] = []
     seen: set[str] = set()
     for term in terms:
@@ -137,10 +136,7 @@ def _day_floor(date_str: str) -> str:
 
 
 def _day_ceil(date_str: str) -> str:
-    """YYYY-MM-DD → 次日 00:00 的开区间上界字符串（不含次日）。
-
-    与 _day_floor 配合得到 [当天 00:00, 次日 00:00) 的完整日期范围。
-    """
+    """YYYY-MM-DD → 次日 00:00 的开区间上界，与 _day_floor 组成左闭右开区间。"""
     day = datetime.strptime(date_str.strip(), "%Y-%m-%d")
     return (day + timedelta(days=1)).strftime("%Y-%m-%d")
 
@@ -180,8 +176,7 @@ class _MemoryRetriever(ABC):
     def __init__(self, conn: sqlite3.Connection, dedup_threshold: float = 0.6):
         self._conn = conn
         self._conn.row_factory = sqlite3.Row
-        # RLock（可重入）：允许同一线程多次获取，防止公共方法互调时死锁
-        # 约定：公共方法自行获取锁，_ 前缀私有方法假设调用方已持锁
+        # 锁约定：公共方法自行取锁，_ 前缀私有方法假设调用方已持锁
         self._lock = threading.RLock()
 
         # 召回冷却：记录每条记忆最近一次被召回的时间戳
@@ -223,8 +218,7 @@ class _MemoryRetriever(ABC):
         hl_map = self._HALF_LIFE.get(level, self._HALF_LIFE["L2"])
         return hl_map.get(importance, 45)
 
-    # 回忆强化的时间常数（天）：最近被召回的记忆获得加成，随时间衰减回基线
-    # _RECALL_BONUS_TAU 为半衰期（0.5 天 = 12 小时），_RECALL_BONUS_MAX 为最高加成比例
+    # 回忆强化：最近被召回的记忆获得加成，按 _RECALL_BONUS_TAU 天半衰
     _RECALL_BONUS_TAU = 0.5
     _RECALL_BONUS_MAX = 0.5
 
@@ -274,11 +268,7 @@ class _MemoryRetriever(ABC):
 
 
     def _is_in_cooldown(self, memory_id: int, content: str = "") -> bool:
-        """检查记忆是否在召回冷却期内。content 用于记录被拦截的内容。
-
-        加权冷却：冷却期内再次命中（用户复读/强调），虽然不重复输出给 LLM，
-        但触发 importance 奖励——复读 = 情绪强调，应提升权重。
-        """
+        """检查记忆是否在召回冷却期内；content 用于记录被拦截内容并触发加权冷却。"""
         last_recall = self._recall_times.get(memory_id)
         if last_recall:
             elapsed = (datetime.now() - last_recall).total_seconds()
@@ -294,7 +284,7 @@ class _MemoryRetriever(ABC):
         return False
 
     def _boost_importance(self, memory_id: int):
-        """冷却期内再次命中，提升 importance（模拟"复读=重要"的情绪权重）。"""
+        """冷却期内再次命中时提升 importance，上限由 _COOLDOWN_BOOST_CAP 约束。"""
         row = self._conn.execute(
             "SELECT importance FROM memories WHERE id=?", (memory_id,)
         ).fetchone()
@@ -389,7 +379,6 @@ class _MemoryRetriever(ABC):
             keywords = self._extract_keywords(content)
 
         importance = max(1, min(5, importance))
-        # 级别-重要性一致性兜底
         # L1 是核心事实，importance 至少为 3
         if level == "L1" and importance < 3:
             importance = 3
@@ -402,10 +391,7 @@ class _MemoryRetriever(ABC):
         self.save(category, content, keywords, importance, level)
 
     def query_core(self, limit: int = 5) -> tuple[list[dict], set[int]]:
-        """核心槽：i5(L1/L2) 保底 + eff 填充，返回 (选中, 被抑制id)。
-
-        保底直接取全集不受候选池限制；近重复（sim≥_CORE_DUP_THRESHOLD）只占一个座位。
-        """
+        """核心槽：i5 保底 + eff 填充，返回 (选中, 被抑制 id)；近重复只占一个座位。"""
         picked: list[dict] = []
         suppressed: set[int] = set()
 
@@ -416,8 +402,7 @@ class _MemoryRetriever(ABC):
                 for p in picked
             )
 
-        # 阶段 1：i5 保底。last_accessed_at ASC 使刚召回的排到队尾，
-        # 保底数超过 limit 时轮转，避免尾部永久记忆被饿死
+        # 阶段 1：i5 保底。last_accessed_at ASC 使刚召回的排到队尾，保底数超过 limit 时轮转
         with self._lock:
             perm_rows = self._conn.execute(
                 "SELECT * FROM memories WHERE importance=5 AND level IN ('L1','L2') "
@@ -434,9 +419,7 @@ class _MemoryRetriever(ABC):
                 continue
             picked.append(row)
 
-        # 阶段 2：eff 填充剩余席位。
-        # 剔除（已选 ∪ 被抑制）下推到 SQL：保底记忆全是 i5 必然占据池子头部，
-        # 若在 Python 端剔除会让候选池实际只剩 limit*5 - N 行、无法向下延伸
+        # 阶段 2：eff 填充剩余席位，剔除集合下推到 SQL 才能让候选池继续向下延伸
         if len(picked) < limit:
             skip_ids = {m["id"] for m in picked} | suppressed
             where, params = "", []
@@ -450,7 +433,7 @@ class _MemoryRetriever(ABC):
                     params + [limit * 5]
                 ).fetchall()
             fill = [dict(r) for r in rows]
-            # L3 不排除：靠 effective_importance 自然降权，新鲜 L3 有机会进入、老 L3 自然落选
+            # L3 不排除，由 effective_importance 自然降权
             fill = [r for r in fill if self._effective_importance(r) >= 3.5]
             fill.sort(key=lambda r: self._effective_importance(r), reverse=True)
             for r in fill:
@@ -483,13 +466,7 @@ class _MemoryRetriever(ABC):
         return [dict(r) for r in rows]
 
     def retrieve_context(self, user_message: str) -> str:
-        """构建上下文：核心槽 + 新鲜槽 + MMR 多样性槽。
-
-        分层结构避免视角坍缩（同一话题占满上下文）：
-        - core_slot:    按 effective_importance 选核心记忆，固定保留（人格背景）
-        - recent_slot:  按时间选最新记忆，固定保留（对话连续性）
-        - mmr_slot:     从文本匹配候选中按 MMR 挑选，既相关又与已选不同
-        """
+        """构建上下文：核心槽 + 新鲜槽 + MMR 多样性槽，三槽合计 MEMORY_RECALL_COUNT 条。"""
         total = max(3, config.MEMORY_RECALL_COUNT)
         # 按 3:2:5 比例分配，每槽至少 1 条
         core_n = max(1, round(total * 0.3))
@@ -500,14 +477,14 @@ class _MemoryRetriever(ABC):
         seen_ids = set()
         results = []
 
-        # 1. 核心槽：i5 保底 + eff 填充（返回被抑制集合，向下传递）
+        # 1. 核心槽：i5 保底 + eff 填充
         core_picked, suppressed = self.query_core(core_n)
         for m in core_picked:
             if m["id"] not in seen_ids:
                 seen_ids.add(m["id"])
                 results.append(m)
 
-        # 2. 新鲜槽：剔除下推到 SQL，使被抑制的记忆不会被 touch
+        # 2. 新鲜槽：剔除下推到 SQL，被抑制的记忆不会被 touch
         for m in self.query_recent(24, recent_n, seen_ids | suppressed):
             if m["id"] not in seen_ids:
                 seen_ids.add(m["id"])
@@ -548,16 +525,7 @@ class _MemoryRetriever(ABC):
 
     def _mmr_select(self, candidates: list[dict], selected: list[dict],
                     n: int, lam: float) -> list[dict]:
-        """Maximal Marginal Relevance 选择：在相关性和多样性间平衡。
-
-        对每个候选 d:
-            mmr(d) = λ * relevance(d) - (1-λ) * max_{s in selected} sim(d, s)
-        每轮选 mmr 最高的加入 selected，直到填满 n 个槽位。
-
-        - relevance: effective_importance 归一化到 [0,1]
-        - sim: 复用 LightweightDeduplicator.compute_similarity（文本重合度）
-        - λ=0.7 偏相关性，0.3 权重给多样性惩罚
-        """
+        """Maximal Marginal Relevance 选择：mmr = λ * 相关性 - (1-λ) * 与已选的最大相似度。"""
         if not candidates or n <= 0:
             return []
 
@@ -740,11 +708,7 @@ class _MemoryRetriever(ABC):
             self._maybe_promote_l3(ids, now)
 
     def _maybe_promote_l3(self, ids: list[int], now: datetime):
-        """检测 L3 记忆是否在短时间内高频被访问，若是则升级为 L2。
-
-        升级条件：level='L3' 且 access_count >= _L3_PROMOTE_HITS
-                  且 created_at 在 _L3_PROMOTE_WINDOW 内。
-        """
+        """L3 在 _L3_PROMOTE_WINDOW 内被召回达到 _L3_PROMOTE_HITS 次时升为 L2。"""
         if not ids:
             return
         placeholders = ",".join(["?"] * len(ids))
@@ -766,8 +730,7 @@ class _MemoryRetriever(ABC):
             self._conn.commit()
 
     def _demote_l2_to_l3(self):
-        """降级维护：effective_importance 衰减到阈值以下的非永久记忆降一级。
-        L1(非i5) → L2；L2(i<5) → L3。L1+i5 永久豁免。"""
+        """effective_importance 低于阈值时降级：L1(非 i5) → L2，L2(i<5) → L3。"""
         rows = self._conn.execute(
             "SELECT id, importance, access_count, level, created_at, last_accessed_at "
             "FROM memories WHERE level IN ('L1','L2') AND NOT (level='L1' AND importance=5)"
@@ -806,10 +769,7 @@ class _MemoryRetriever(ABC):
             )
 
     def _promote_by_tool_hits(self):
-        """recall 工具主动检索反哺 importance（仅 L1/L2；L3 走既有 L3→L2 通道）。
-
-        先按 _TOOL_HIT_DECAY 衰减计数，再按目标 importance 升序逐档晋升（命中即清零，不跳级）。
-        """
+        """recall 工具命中次数达标后提升 importance；先按 _TOOL_HIT_DECAY 衰减计数再逐档晋升。"""
         conn = self._conn
         conn.execute(
             "UPDATE memories SET tool_hits = CAST(tool_hits * ? AS INTEGER) "
@@ -880,7 +840,7 @@ class KeywordRetriever(_MemoryRetriever):
             existing, similarity = self._find_similar(content, keywords)
 
             if existing:
-                # 仅近似重复(≥0.85)才受冷却限制；中等相似视为合理更新，允许合并
+                # 只有近似重复受冷却限制，中等相似视为合理更新并合并
                 text_sim = self._deduplicator.compute_similarity(content, existing["content"])
                 if text_sim >= self._DUPLICATE_THRESHOLD and self._is_in_cooldown(existing["id"], content):
                     return
@@ -1030,7 +990,6 @@ class VectorRetriever(_MemoryRetriever):
         with self._lock:
             existing, similarity = self._keyword_find_similar(content, keywords)
             if existing:
-                # 仅近似重复(≥0.85)才受冷却限制；中等相似视为合理更新，允许合并
                 text_sim = self._deduplicator.compute_similarity(content, existing["content"])
                 if text_sim >= self._DUPLICATE_THRESHOLD and self._is_in_cooldown(existing["id"], content):
                     return
@@ -1074,7 +1033,6 @@ class VectorRetriever(_MemoryRetriever):
                 # 向量相似但内容差异大 → 视为新记忆，不走冷却
                 text_sim = self._deduplicator.compute_similarity(content, existing["content"])
                 if text_sim >= self._deduplicator.sim_threshold:
-                    # 仅近似重复(≥0.85)才受冷却限制；中等相似视为合理更新，允许合并
                     if text_sim >= self._DUPLICATE_THRESHOLD and self._is_in_cooldown(existing["id"], content):
                         return
                     merged_content, merged_keywords, merged_importance, merged_level, content_changed = self._do_merge(
@@ -1169,9 +1127,8 @@ class VectorRetriever(_MemoryRetriever):
 
             id_to_row = {r["id"]: dict(r) for r in rows}
             ordered = [id_to_row[mid] for mid in memory_ids if mid in id_to_row]
-            # L3 不排除：靠 rerank_score 中的 effective_importance 自然降权，语义高度相似时仍可进入结果
 
-            # 加权重排序：相似度为主（0.7），effective_importance 归一化加权（0.2），时效性加权（0.1）
+            # 加权重排序：相似度为主，effective_importance 与时效性加权
             now = datetime.now()
             def rerank_score(r):
                 sim = id_to_sim.get(r["id"], 0.0)
@@ -1248,8 +1205,6 @@ class MemoryStore:
             if "tool_hits" not in cols:
                 # recall 工具主动检索独立计数（不被自动召回 touch 污染），存量行默认 0
                 self._conn.execute("ALTER TABLE memories ADD COLUMN tool_hits INTEGER DEFAULT 0")
-            # 复合索引：覆盖 query_core 的 ORDER BY importance DESC
-            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_level_importance ON memories(importance DESC)")
             self._conn.commit()
 
     def _try_load_vec_extension(self) -> bool:
@@ -1301,9 +1256,7 @@ class MemoryStore:
         return self._retriever.retrieve_context(user_message)
 
     def search_memories(self, query: str, limit: int = 5) -> list[dict]:
-        """语义/关键词检索记忆并计入召回冷却（recall 工具入口）。
-        命中同时累计 tool_hits，作为主动检索的重要性晋升信号。
-        """
+        """语义/关键词检索记忆并计入召回冷却与 tool_hits（recall 工具入口）。"""
         results = self._retriever.query_by_text(query, limit=limit)
         if results:
             ids = [r["id"] for r in results]
@@ -1336,11 +1289,7 @@ class MemoryStore:
         category: str = "", start_date: str = "", end_date: str = "",
         page: int = 0, page_size: int = 50,
     ) -> tuple[list[dict], int]:
-        """分页查询记忆，返回 (rows, total)。
-
-        category 为空时不过滤类别；start_date / end_date 均为 YYYY-MM-DD，
-        按 created_at 的日期闭区间筛选，格式非法时记录告警并忽略该条件。
-        """
+        """分页查询记忆，返回 (rows, total)；日期按 created_at 的闭区间筛选，格式非法时忽略该条件。"""
         with self._retriever._lock:
             conn = self._retriever._conn
             where = "WHERE 1=1"
@@ -1359,8 +1308,7 @@ class MemoryStore:
                 where += " AND (content LIKE ? ESCAPE '\\' OR keywords LIKE ? ESCAPE '\\')"
                 like_val = f"%{_escape_like(search)}%"
                 params.extend([like_val, like_val])
-            # 用字符串边界比较代替 date(created_at)：后者对每行调用函数，
-            # 会导致 idx_created 索引失效并退化为全表扫描。
+            # 日期边界必须用字符串比较，date(created_at) 会让 idx_created 失效
             if start_date:
                 try:
                     params.append(_day_floor(start_date))
@@ -1392,10 +1340,7 @@ class MemoryStore:
         self, memory_id: int, *, level: str | None = None, importance: int | None = None,
         keywords: str | None = None, content: str | None = None,
     ):
-        """更新记忆的级别/重要性/关键词/内容。
-
-        None 表示不更新该字段；空字符串表示清空该字段。
-        """
+        """更新记忆的级别/重要性/关键词/内容；None 表示不更新，空字符串表示清空。"""
         parts = []
         params = []
         if level is not None:
@@ -1476,13 +1421,7 @@ class MemoryStore:
         return self._retriever._effective_importance(row)
 
     def random_events(self, limit: int = 1, exclude_ids: Optional[set] = None) -> list[dict]:
-        """随机取 event 类记忆，供模型「忽然想起」时使用。
-
-        返回条数最多为 limit：同主题收敛与去重可能更少。
-        命中同主题候补时返回候补中最新的一条，避免抽到已被推翻的旧状态。
-        最新候补已被 exclude_ids 排除时跳过该种子，不回退到更旧的同主题条目。
-        只读：不 touch、不计召回冷却，避免被动注入抬高 access_count 与有效权重。
-        """
+        """随机取 event 类记忆，条数至多 limit；只读，不 touch、不计召回冷却。"""
         if limit <= 0:
             return []
         where = "category = 'event'"
@@ -1534,15 +1473,11 @@ class MemoryStore:
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
                 MEMORY_MERGE_CATEGORIES,
             ).fetchone()
-        # id 补零后再拼，避免 "…10" 与 "…9" 的字符串比较把后写入的判成更早
+        # id 补零后再拼接，避免 "…10" 与 "…9" 的字符串比较把后写入的判成更早
         return f"{row['created_at']}#{row['id']:08d}" if row else None
 
     def pending_merge_items(self, marker: Optional[str]) -> tuple[int, Optional[str]]:
-        """统计 marker 之后可汇总记忆的条数，同时返回当前最新 marker。
-
-        conversation 也计入：只新增对话时同样要触发汇总，否则跨类别事件会漏合并。
-        比较 (created_at, id) 二元组，与 latest_merge_marker 的排序一致。
-        """
+        """统计 marker 之后可汇总记忆的条数，同时返回当前最新 marker；按 (created_at, id) 比较。"""
         with self._retriever._lock:
             conn = self._retriever._conn
             row = conn.execute(
@@ -1582,13 +1517,7 @@ class MemoryStore:
 
     def apply_event_merges(self, groups: list[tuple[list[int], str]],
                            rows: list[dict]) -> int:
-        """按组写回：插入汇总条目并删除组内旧条目，单事务；返回应用的组数。
-
-        级别保底 L2、组内含 L1 时取 L1（L3 不拉低），并补 last_accessed_at：
-        created_at 回填组内最大值，若沿用 L3 会出生即被过期清理。
-        组内 conversation 成员随组删除，产物类别固定 event。
-        组内成员在请求期间被删除或改写时整组跳过，避免删掉新内容。
-        """
+        """按组写回：插入汇总条目并删除组内旧条目，单事务；返回应用的组数。"""
         by_id = {r["id"]: r for r in rows}
         applied = 0
         created: list[tuple[int, str]] = []

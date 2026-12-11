@@ -14,7 +14,7 @@ class _ValueEnum(str, Enum):
 
 
 class EventKind(_ValueEnum):
-    """事件种类；界面据此分派，不再有「没有 kind 就整块渲染」的兜底。"""
+    """事件种类；界面按 kind 分派，未知 kind 报错。"""
 
     PHASE = "phase"
     START = "start"

@@ -1,20 +1,4 @@
-"""桌宠帧动画模块 —— 基于 JSON 配置的帧序列播放。
-
-每个动作目录下需包含 `<action>.json` 配置文件：
-
-    {
-      "desc": "待机动画，轻轻呼吸",
-      "tick_counts": 120,
-      "frame_ratios": [0.95, 0.05],
-      "loop": true,
-      "note": ""
-    }
-
-- tick_counts: 一个循环的总 tick 数，配合 PET_FPS 控制周期时长
-- frame_ratios: 每张素材占比（和 = 1.0），按文件名字母序对应
-- loop: 是否循环播放（默认 true）
-- 每一tick时长 = 1000/PET_FPS（ms）
-"""
+"""按动作名播放 assets/actions/<action>/<action>.json 描述的帧序列。"""
 
 import json
 import logging
@@ -52,7 +36,7 @@ class PetAnimator(QObject):
         self._current_action: str = ""
         self._loop: bool = True
 
-        # 呼吸姿态：按 tick 计算。位移只向上抬、缩放以脚底为锚点，避免沉出窗口
+        # 位移只向上抬，缩放以脚底为锚点，避免贴图沉出窗口
         self._tick_count: int = 0
         self._breath_amplitude: int = 0
         self._breath_scale_x: float = 1.0
@@ -72,11 +56,7 @@ class PetAnimator(QObject):
 
 
     def play(self, action: str, duration: float | None = None) -> bool:
-        """播放动作。
-
-        loop 动作: duration 控制总时长（秒），None 则无限循环。
-        one-shot: duration 忽略，时长由 tick_counts + PET_FPS 决定。
-        """
+        """播放动作；loop 动作按 duration 限时，None 无限循环，one-shot 忽略 duration。"""
         if self._current_action and not self._loop and self.is_playing:
             self._frame_timer.stop()
             self._duration_timer.stop()
@@ -189,10 +169,7 @@ class PetAnimator(QObject):
         return max(1, round(1000 / config.PET_FPS))
 
     def _frame_dpr(self) -> float:
-        """帧贴图按所属窗口所在屏幕的 DPR 生成；未挂到窗口时退回主屏。
-
-        帧物理尺寸须等于窗口物理尺寸，否则跨屏后被重采样。
-        """
+        """取所属窗口所在屏幕的 DPR，未挂窗口时用主屏。"""
         parent = self.parent()
         screen = parent.screen() if isinstance(parent, QWidget) else None
         if screen is None:
@@ -261,11 +238,7 @@ class PetAnimator(QObject):
 
     @staticmethod
     def _build_tick_plan(cfg: dict, frame_count: int) -> list[int]:
-        """按累计比例分配 tick。
-
-        逐帧独立取整在除不尽时会把差额全推给尾帧（如 8 帧 / 90 tick → 11×7 + 13），
-        累计取整把误差摊到各帧上（→ 11/12 交替）。
-        """
+        """按累计比例分配 tick，把取整误差摊到各帧。"""
         tick_counts = cfg.get("tick_counts", 30)
         ratios = cfg.get("frame_ratios", [1.0 / frame_count] * frame_count)
 
@@ -287,10 +260,7 @@ class PetAnimator(QObject):
 
     @staticmethod
     def _sanitize_config(cfg: dict, frame_count: int, action: str) -> dict:
-        """把不合法的时间配置修正成可用值：比例不合法则等分，tick 不够则抬到帧数。
-
-        返回新的 dict，不修改入参。
-        """
+        """把不合法的时间配置修正成可用值，返回新的 dict。"""
         cfg = dict(cfg)
 
         ratios = cfg.get("frame_ratios")
@@ -323,10 +293,7 @@ class PetAnimator(QObject):
 
     @staticmethod
     def _parse_breath(cfg: dict, action: str) -> dict:
-        """读取 breath 配置：位移 px、横纵缩放、周期 tick。
-
-        位移上限 4px、缩放限制 0.5~2.0：贴图 1:1 撑满窗口，幅度更大就出界。
-        """
+        """读取 breath 配置，位移上限 4px、缩放 0.5~2.0、周期上限 900 tick。"""
         rest = {"amplitude": 0, "scale_x": 1.0, "scale_y": 1.0, "period_ticks": 0}
         breath = cfg.get("breath") or {}
         try:
@@ -389,13 +356,7 @@ class PetAnimator(QObject):
     @staticmethod
     def _breath_pose(tick: int, amplitude: int, scale_x: float, scale_y: float,
                      period: int) -> tuple[float, float, float]:
-        """呼吸姿态：sin² 曲线，位移只向上抬（负值）、缩放随吸气张开。
-
-        位移输出浮点连续值，由绘制方按亚像素渲染，避免整数取整
-        在低振幅下退化成 0/−1 方波（表现为站立时上下闪动）；
-        缩放锚点在脚底（绘制方保证），Y < 1 只让头顶下降，不会沉出画面；
-        scale_x * scale_y ≈ 1 时体积不变，看起来是呼吸而不是整体放大。
-        """
+        """按 sin² 相位插值出呼吸姿态。"""
         if period <= 0:
             return 0, 1.0, 1.0
         phase = math.sin(math.pi * (tick % period) / period) ** 2

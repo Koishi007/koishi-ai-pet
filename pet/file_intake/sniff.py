@@ -16,8 +16,7 @@ IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".
 COUNT_CAP = 200
 NAME_LIMIT = 20
 
-# 只在真的带 BOM 时才用这两个编解码器：Python 的 utf-16 对无 BOM 数据会按本机
-# 字节序硬解，任何二进制都能被它解成一串汉字与韩文，进而被误判为文本
+# 只在数据确实带 BOM 时启用对应的解码器
 _BOM_ENCODINGS = ((b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16"))
 _PLAIN_CHAIN = ("utf-8", "gb18030")
 _SKIP_CONTROL = frozenset({0x09, 0x0A, 0x0C, 0x0D})
@@ -47,12 +46,7 @@ def _text_score(text: str) -> float:
 
 
 def decode_bytes(raw: bytes) -> str | None:
-    """按解码链解出文本，全部失败返回 None。
-
-    带 BOM 时信任 BOM。无 BOM 时 utf-8 与 gb18030 都尝试一遍，按文本合理性打分取高者：
-    GBK 的两字节序列可能恰好落在 UTF-8 的两字节区间（如「文」的 cec4），
-    先到先得会把中文静默解成希腊字母一类的乱码。同分取 utf-8。
-    """
+    """按解码链解出文本；无 BOM 时取文本合理性最高者，同分取 utf-8，全部失败返回 None。"""
     for bom, encoding in _BOM_ENCODINGS:
         if raw.startswith(bom):
             try:
@@ -81,10 +75,7 @@ def _control_ratio(raw: bytes) -> float:
 
 
 def sniff(path: str) -> str:
-    """返回 text / image / binary / dir 之一。
-
-    图片后缀先判：PNG、JPEG 的文件头含 \\x00 与高位字节，走文本判定会被误判成二进制。
-    """
+    """返回 text / image / binary / dir 之一。"""
     try:
         if os.path.isdir(path):
             return "dir"
@@ -102,11 +93,7 @@ def sniff(path: str) -> str:
 
 
 def match_deny(name: str, patterns: Sequence[str]) -> bool:
-    """按文件名 glob 匹配拒绝名单。
-
-    用 casefold 而非 os.path.normcase 做大小写归一：后者在 POSIX 上是恒等操作，
-    那样写出来的不敏感只在 Windows 成立。
-    """
+    """按文件名 glob 匹配拒绝名单，大小写不敏感。"""
     base = os.path.basename(name).casefold()
     return any(fnmatch.fnmatchcase(base, str(pattern).casefold()) for pattern in patterns)
 

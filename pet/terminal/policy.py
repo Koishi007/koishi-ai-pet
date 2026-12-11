@@ -18,7 +18,7 @@ INTERPRETERS = (
     "pwsh", "powershell", "cmd", "bash", "sh", "wsl",
 )
 
-# 子进程环境固定透传的键；Windows 工具链（npm/pip 用户级安装、PowerShell 模块、git 凭据）缺这些会报错
+# 子进程环境固定透传的键，Windows 工具链依赖这些键
 ENV_KEYS = (
     "PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP",
     "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME", "USERDOMAIN",
@@ -67,11 +67,7 @@ CUSTOM_CATEGORY = "自定义"
 
 @dataclass(frozen=True)
 class Verdict:
-    """一条命令的策略结论。decision 取 allow / ask / deny。
-
-    abs_cwd 是本次判定解析出的绝对工作目录，交给 Runner 直接执行，
-    避免 Runner 再算一遍 sandbox_cwd 产生两份可能不一致的真相。
-    """
+    """一条命令的策略结论，decision 取 allow / ask / deny。"""
 
     decision: Decision
     reason: str = ""
@@ -115,10 +111,7 @@ def effective_root(shared: str = "") -> str:
 
 
 def parse_allow_entry(text) -> tuple[str, list[str]]:
-    """免确认命令条目归一化：返回 (程序名, 参数模式)；非法条目返回 ("", [])。
-
-    只写程序名的条目匹配不到任何调用；`*` 只在末位表示剩余参数任意。
-    """
+    """免确认命令条目归一化，返回 (程序名, 参数模式)，非法条目返回 ("", [])。"""
     tokens = str(text or "").split()
     if not tokens:
         return "", []
@@ -222,10 +215,7 @@ def match_deny_patterns(command: str) -> list[str]:
 
 
 def resolve_program(argv0: str, cwd: str, sandbox_root_path: str = "") -> tuple[str, str]:
-    """解析可执行的绝对路径，返回 (路径, 错误码)。
-
-    先查目标目录的同名文件，再查系统 PATH；两处都没有返回 bad_command。
-    """
+    """解析可执行的绝对路径，返回 (路径, 错误码)；找不到返回 bad_command。"""
     if not argv0:
         return "", "bad_command"
     if cwd:
@@ -267,10 +257,7 @@ def _norm_path(path: str, platform: str) -> str:
 
 
 def is_writable_path(path: str, roots, platform: str = "") -> bool:
-    """path 是否落在任一目录树内。
-
-    platform 取 sys.platform 的取值，决定大小写策略；比较带目录边界。
-    """
+    """path 是否落在任一目录树内，platform 决定大小写策略。"""
     if not path:
         return False
     platform = platform or sys.platform
@@ -382,12 +369,7 @@ def clamp_timeout(value, default_s: float) -> float:
 
 def check(source: str, argv: list[str], builtin: str, command: str,
           cwd: str = "", shell: str = "", root: str = "") -> Verdict:
-    """按档位判定一条命令；source="user" 首步放行。
-
-    root 是终端窗口的当前目录，经 effective_root 解析成模型工作目录根；返回的
-    Verdict.abs_cwd 是本次判定唯一的工作目录，Runner 不再重复解析。
-    shell 非空表示整条命令交给系统 shell，此时跳过程序解析，auto 档一律询问。
-    """
+    """按档位判定一条命令，source="user" 首步放行。"""
     mode = (config.TERMINAL_MODE or "ask").strip().lower()
     shell_mode = bool(shell)
     program = program_key(argv[0]) if argv else ""

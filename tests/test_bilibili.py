@@ -37,8 +37,6 @@ IMG = "7cd084941338484aae1ad9425b84077c"
 SUB = "4932caff0ff746eab6f01bf08b70ac45"
 
 
-# ---------- 签名 ----------
-
 def test_mixin_key_matches_reference():
     assert mixin_key(IMG, SUB) == "ea1db124af3c7062474693fa704f4ff8"
 
@@ -60,8 +58,6 @@ def test_sign_params_strips_reserved_chars():
     clean = sign_params({"q": "abcdef"}, IMG, SUB, 1)
     assert dirty["w_rid"] == clean["w_rid"]
 
-
-# ---------- 解析 ----------
 
 def test_parse_search_items_cleans_title():
     data = {"result": [{
@@ -287,8 +283,6 @@ def test_filter_allows_url_only_for_dm():
     assert filters.check_text(text, max_chars=200, allow_urls=True)[0]
 
 
-# ---------- 凭证 ----------
-
 def test_credential_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "_harden_perms", lambda path: None)
     path = tmp_path / "credential.json"
@@ -343,8 +337,6 @@ def test_credential_repr_hides_secrets():
     assert "AC" not in text
     assert "9" in text
 
-
-# ---------- 错误映射 ----------
 
 def test_mentions_requests_main_api_host(monkeypatch):
     seen = {}
@@ -480,8 +472,6 @@ def test_dm_returns_receipt(monkeypatch):
     client.close()
 
 
-# ---------- 评论请求 ----------
-
 def test_comment_request_carries_web_params(monkeypatch):
     seen = {}
 
@@ -525,8 +515,6 @@ def test_comment_request_carries_web_params(monkeypatch):
     assert "buvid4=B4" in seen["cookie"]
 
 
-
-# ---------- 台账 ----------
 
 @pytest.fixture
 def store(case_db_path):
@@ -734,8 +722,6 @@ def test_prune_drops_expired_rows(store):
     assert store.is_seen("BV_NEW")
     assert store.recent_contents(1, "comment") == []
 
-
-# ---------- 配置与未登录路径 ----------
 
 def test_load_config_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(duty, "_CONFIG_FILE", tmp_path / "missing.json")
@@ -1218,8 +1204,6 @@ def test_confirm_comment_visible_in_public_view():
     client = _SplitReplyClient([_my_reply(7, 0, "x")], [_my_reply(7, 0, "x")])
     assert duty._confirm_comment(client, 9, 42, 0, 7, "x") == "visible"
 
-
-# ---------- 发送后复核 ----------
 
 class _ReplyClient:
     """只提供列表接口的桩；发送与限速不参与复核测试。"""

@@ -1,6 +1,4 @@
-"""todo 工具 — 极简单代办事项管理。
-支持添加/查看/完成/删除任务。
-"""
+"""todo 工具：待办事项的增删查改。"""
 
 from __future__ import annotations
 

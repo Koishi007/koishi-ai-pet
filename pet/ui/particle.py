@@ -43,7 +43,7 @@ class Particle:
         self.color = color
         self.shape = shape  # 圆形 / 星形 / 文字
         self.text = text    # shape=="text" 时使用
-        self.center_x = center_x  # 文字是否以 x 为水平中心绘制（默认 x 为左边缘）
+        self.center_x = center_x  # 文字以 x 为水平中心绘制；否则 x 视为左边缘
 
     @property
     def alive(self) -> bool:
@@ -275,8 +275,7 @@ def _spawn_bubbles(cx: float, cy: float) -> list[Particle]:
 _FISH_TEXT_SIZE = 36
 _FISH_RISE_SPEED = 1.4    # px/tick，匀速上浮
 _FISH_LIFETIME = 1500     # ms，约上升 70px 后淡出消失
-# 上浮高度须留在粒子窗口内：窗口上边距仅 _MARGIN=100px，且 emoji 画在基线之上
-# （36pt 时约 48px 高），升太满会在顶部被裁掉。70px 可保证字形完整淡出。
+# 上浮高度须留在粒子窗口内：窗口上边距 100px，36pt 字形约 48px 高，再高会在顶部被裁
 
 
 def _spawn_fish(cx: float, cy: float) -> list[Particle]:
@@ -361,7 +360,7 @@ def _draw_spiral(painter: QPainter, x: float, y: float, size: float, color: QCol
         radius = size * (0.12 + 0.88 * t)  # 内圈紧、外圈松
         points.append(QPointF(x + math.cos(theta) * radius, y + math.sin(theta) * radius))
 
-    # 线宽上限只有尺寸的 16%：再宽就会吃掉圈间距，糊成一坨而不是漩涡
+    # 线宽上限为尺寸的 16%，再宽会盖掉圈间距
     pen = QPen(c)
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     for i, (p0, p1) in enumerate(zip(points, points[1:])):
@@ -448,17 +447,18 @@ class ParticleWidget(QWidget):
         return super().eventFilter(obj, event)
 
 
+    # 值为宠物窗口高度的比例：1/4 在头部附近，1/2 在窗口中部；dust 从脚底起
     _DEFAULT_Y = {
-        "dust":   -1,         # 特殊: 脚底
-        "stars":  1 / 4,      # 头部附近
-        "notes":       1 / 4,  # 头部附近
-        "hearts":      1 / 4,  # 头部附近
-        "dark_hearts": 1 / 4,  # 头部附近
-        "bubbles":         1 / 4,  # 头部附近
-        "question_marks":  1 / 4,  # 头部附近
-        "spiral":          1 / 4,  # 头部附近（与爱心同一起点）
-        "fish":            1 / 4,  # 头部附近
-        "zzz":             1 / 2,  # 窗口中部
+        "dust":   -1,
+        "stars":  1 / 4,
+        "notes":  1 / 4,
+        "hearts": 1 / 4,
+        "dark_hearts": 1 / 4,
+        "bubbles": 1 / 4,
+        "question_marks": 1 / 4,
+        "spiral": 1 / 4,
+        "fish":   1 / 4,
+        "zzz":    1 / 2,
     }
 
     @staticmethod
@@ -600,8 +600,7 @@ class ParticleWidget(QWidget):
         if not self._particles and not self._loading_active:
             self._tick_timer.stop()
             self._follow_timer.stop()
-            # 隐藏前同步擦净：挂起的 update() 会随 hide() 一起作废，
-            # 上一层特效的最后一帧会留在窗口缓冲里，下次 show() 先闪出它
+            # 挂起的 update() 随 hide() 作废，先同步擦净，避免下次 show() 闪出上一帧
             self.repaint()
             self.hide()
 

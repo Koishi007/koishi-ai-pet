@@ -1,7 +1,4 @@
-"""工具通道选择：默认 native，端点明确拒绝时逐档降级并缓存结果。
-
-降档缓存由 ToolChannelState 实例持有，LLMClient 为每套方案建一个；本模块只放判据与降档顺序。
-"""
+"""工具通道选择：默认 native，端点明确拒绝时逐档降级并缓存。"""
 
 import logging
 import re
@@ -133,10 +130,7 @@ def _config_scope() -> tuple:
 
 
 def is_tool_rejection(exc: BaseException, provider: str = "") -> bool:
-    """400/422 且明确表示不支持工具字段，才算通道被拒。
-
-    词表按 provider 选取；通道未知时两张表同时参与匹配。
-    """
+    """400/422 明确表示不支持工具字段时判为通道拒绝。"""
     if not isinstance(exc, ProviderBadRequest):
         return False
     if exc.status_code not in (400, 422):

@@ -1,8 +1,4 @@
-"""Linux X11 窗口枚举 —— 基于 python-xlib + EWMH，与 Win32/macOS 版保持相同接口。
-
-仅支持 X11 桌面环境（GNOME/KDE/XFCE on X11），不支持 Wayland。
-坐标系为左上原点，与 Qt 一致，无需 Y 翻转。
-"""
+"""Linux X11 窗口枚举，依赖 python-xlib 与 EWMH，接口与 Win32/macOS 版一致。"""
 
 import logging
 import threading
@@ -184,10 +180,7 @@ def _compute_occluded_area(
 
 
 def _get_stacking_list() -> list[int]:
-    """返回 _NET_CLIENT_LIST_STACKING（底→顶 Z 序）。
-
-    回退到 _NET_CLIENT_LIST 时返回的是映射顺序而非 Z 序，遮挡检测可能不准确。
-    """
+    """返回 _NET_CLIENT_LIST_STACKING，栈顶窗口在末尾。"""
     dpy = _get_display()
     root = dpy.screen().root
     stacking = _get_property(root, _NET_CLIENT_LIST_STACKING)
@@ -202,10 +195,7 @@ def _get_stacking_list() -> list[int]:
 
 def is_window_occluded(window_id: int, threshold: float = OCCLUSION_THRESHOLD,
                        skip_hwnd: int = 0) -> bool:
-    """基于 Z 序的遮挡检测：收集目标窗口之上的所有可见窗口矩形，计算遮挡面积比例。
-
-    skip_hwnd: 要跳过的窗口 ID（如宠物自身窗口）。
-    """
+    """按 Z 轴栈顶检测遮挡；skip_hwnd 指定要跳过的窗口。"""
     with _dpy_lock:
         rect = get_window_rect(window_id)
         if rect is None:

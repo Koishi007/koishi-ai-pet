@@ -1,8 +1,4 @@
-"""钓鱼判定：桌宠执行 fishing 动作时掷一次骰子，决定这轮是否有收获。
-
-本模块只负责「结果」「文案」与命中时的特效名，并在 import 时把自己注册为 fishing
-的动作产出，注入时机与去重由 outcome 机制统一处理，特效的渲染由 UI 层完成。
-"""
+"""钓鱼判定：fishing 动作掷一次骰子，决定收获、文案与特效名。"""
 
 import logging
 import random
@@ -17,7 +13,7 @@ CATCH_RATE = 0.60
 # 稀有度权重：命中后按此比例抽稀有度
 _RARITY_WEIGHTS: dict[str, int] = {"common": 70, "rare": 25, "legendary": 5}
 
-# 稀有度 → (前置形容, 后置补语)：三档刻意拉开情绪梯度，让模型自己决定反应
+# 稀有度 → (前置形容, 后置补语)
 _RARITY_WORDING: dict[str, tuple[str, str]] = {
     "common":    ("",       "，没什么特别的"),
     "rare":      ("少见的", "！"),

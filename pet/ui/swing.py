@@ -9,11 +9,7 @@ from pet.config import config
 
 def step_pendulum(theta: float, omega: float, drive: float, dt: float,
                   k: float, c: float, theta_max: float) -> tuple[float, float]:
-    """阻尼单摆积分一步（半隐式欧拉）。角度单位弧度，右偏为正。
-
-    drive 是外部激励角加速度（rad/s²），正值为右偏方向；加速度与速度的换算由调用方完成。
-    超过 theta_max 时截断角度并把角速度归零，防止贴上限抖动。
-    """
+    """半隐式欧拉积分阻尼单摆一步，角度单位为弧度，超过 theta_max 时截断并归零角速度。"""
     omega += (-k * math.sin(theta) - c * omega + drive) * dt
     theta += omega * dt
     if abs(theta) > theta_max:

@@ -17,10 +17,7 @@ REASON_UNREADABLE = "读不到这个文件（权限或占用）"
 
 
 def truncate(text: str, limit: int) -> str:
-    """超限时取首尾两段：首 2/3 额度、末 1/3 额度，省略标记不计入额度。
-
-    默认额度 1500 对应首 1000 与末 500。
-    """
+    """超限时取首尾两段：首 2/3 额度、末 1/3 额度，省略标记不计入额度。"""
     if limit <= 0 or len(text) <= limit:
         return text
     head = limit * 2 // 3

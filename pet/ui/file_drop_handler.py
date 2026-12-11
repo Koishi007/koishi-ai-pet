@@ -1,7 +1,4 @@
-"""拖放判定层：悬停与放下两层的判定、回调分发。
-
-不持有 PetWindow，状态与出口都由装配层注入；不带 Qt 依赖，mime 只按鸭子类型取路径。
-"""
+"""拖放判定层：悬停与放下两层的判定与回调分发，状态与出口由装配层注入。"""
 
 from __future__ import annotations
 
@@ -18,11 +15,7 @@ _BUSY_NAMES_MAX = 3
 
 
 def paths_from_mime(mime) -> list[str]:
-    """取 mime 里的本地路径；非本地 URL 与纯文本返回空列表。
-
-    QUrl 在 Windows 上给的是正斜杠路径，统一 normpath 成平台原生形态，
-    与仓库其他位置的路径写法一致。
-    """
+    """取 mime 里的本地路径；非本地 URL 与纯文本返回空列表。"""
     if mime is None or not mime.hasUrls():
         return []
     paths = []

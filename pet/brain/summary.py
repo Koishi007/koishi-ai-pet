@@ -1,7 +1,4 @@
-"""摘要流水线的执行端：从事件日志取未压过的旧对话，压成一句写回上下文。
-
-有 LLM 就用 LLM 总结，不可用或调用失败时退化为拼接。
-"""
+"""摘要流水线的执行端：压缩事件日志里的旧对话并写回上下文。"""
 
 import logging
 from dataclasses import dataclass
@@ -16,10 +13,7 @@ logger = logging.getLogger(__name__)
 
 def next_batch(store, session_id: str, *, trigger: int, keep: int,
                include_tools: bool = False) -> Optional[tuple[list[str], tuple]]:
-    """取下一段要压缩的对话；候选不足 `trigger` 行返回 None。
-
-    候选取自事件日志里没被 `covers` 盖住的部分，最新 `keep` 行留原文不压。
-    """
+    """取下一段要压缩的对话；候选不足 `trigger` 行返回 None，最新 `keep` 行留原文。"""
     if store is None or not getattr(store, "available", False) or not session_id:
         return None
     events = store.load(session_id=session_id)
@@ -28,7 +22,6 @@ def next_batch(store, session_id: str, *, trigger: int, keep: int,
         return None
     head = candidates[:max(0, len(candidates) - keep)]
     if include_tools:
-        # 含工具事件时按未闭合组裁剪，避免摘要切断一次调用的记录
         head = _clip_open_group(events, head)
     if not head:
         return None
@@ -56,11 +49,7 @@ def _clip_open_group(events: list, head: list) -> list:
 
 @dataclass
 class SummaryHooks:
-    """摘要流水线需要的能力：队列、LLM 调用与写回，都由编排方注入。
-
-    `drain` 返回 (待摘要文本, 本轮覆盖区间)；区间随摘要一起写回，不经实例状态中转。
-    `summarize` 为 None 表示 LLM 不可用（未配 API key 等），直接走 `fallback`。
-    """
+    """摘要流水线需要的能力：队列、LLM 调用与写回，都由编排方注入。"""
 
     drain: Callable[[], tuple]
     summarize: Optional[Callable[[List[str]], Optional[str]]]
@@ -92,10 +81,7 @@ def flush_summaries(hooks: SummaryHooks) -> None:
 
 
 def summarize_with_llm(messages: list, item_count: int, call_llm: Callable[..., object]) -> Optional[str]:
-    """拿一条独立请求把历史条目压成一句摘要；空响应按不可用处理。
-
-    call_llm(messages, max_tokens) 由编排方提供（含重试与备选方案切换）。
-    """
+    """拿一条独立请求把历史条目压成一句摘要；空响应按不可用处理。"""
     resp = call_llm(messages, max_tokens=output_budget("summary"))
     raw = resp.content
     result = (raw or "").strip()

@@ -59,10 +59,7 @@ def url_placeholder(name: str) -> str:
 
 
 def normalize_provider(name: str | None) -> str:
-    """通道名归一化：只做去空白与转小写，空值回落到默认通道。
-
-    未知值原样返回，由 build_provider 判为不可用，避免填错时静默走默认通道。
-    """
+    """通道名归一：去空白、转小写，空值落到默认通道。"""
     key = (name or "").strip().lower()
     return key or DEFAULT_PROVIDER
 
@@ -136,10 +133,7 @@ def temporary_provider(connection: LLMConnection, timeout: float | None = None,
 
 def build_provider(connection: LLMConnection, timeout: float | None = None,
                    reasoning_effort: str = ""):
-    """按登记表构建 provider。
-
-    未知通道或依赖缺失时抛 ProviderUnavailable，消息里给出该通道的修复方式。
-    """
+    """按登记表构造 provider；通道未知或依赖缺失时抛 ProviderUnavailable。"""
     name = normalize_provider(connection.provider)
     entry = PROVIDER_SPECS.get(name)
     if entry is None:

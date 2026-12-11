@@ -1,8 +1,4 @@
-"""通道登记表与配置真源的一致性。
-
-PROVIDER_SPECS 是新增的配置派生根，它声明了哪些键属于某个通道；
-键本身仍以 pet/config.py 的 _KEY_META 为真源。两张表不一致时给出可读失败。
-"""
+"""通道登记表与配置真源的一致性：PROVIDER_SPECS 声明键归属，_KEY_META 是真源。"""
 
 import pytest
 
@@ -37,12 +33,7 @@ def test_provider_names_follow_table_order():
 
 
 def test_channel_enum_matches_registry():
-    """设置页的通道下拉由登记表派生，配置枚举与它同源。
-
-    pet/config.py 无法 import registry：registry 所在的 pet.brain 包会连带
-    导入 behavior 与 llm_client，再 import config 即成环。枚举只能手写，
-    一致性靠这条用例守住。
-    """
+    """配置枚举与登记表同源；pet/config.py 导入 registry 会成环，枚举只能手写。"""
     expected = list(PROVIDER_SPECS)
     assert _KEY_META["LLM_PROVIDER"]["enum"] == expected
     assert _KEY_META["LLM_PROVIDER_ALT"]["enum"] == expected

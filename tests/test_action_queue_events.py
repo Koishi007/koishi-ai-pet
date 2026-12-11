@@ -79,7 +79,7 @@ class TestActionFinished:
         assert finished == ["sit", "sit"]
 
     def test_emitted_when_ending_exactly_while_falling(self):
-        # 播完的瞬间恰好失足：pause 会清掉记录，这里必须先结算，否则产出永久丢失
+        # 播完与失足同一 tick 时 pause 会清记录，结算须先于 pause
         actions, queue, finished = _make_queue()
         queue.enqueue("sit")
         actions.gravity.fall_on_tick = True

@@ -42,11 +42,7 @@ class BrainMixin:
 
     @property
     def _MAX_POOL_ENTRIES(self) -> int:
-        """注入时该取多少条，也是摘要触发的条数门槛。
-
-        池子在 `_MAX_ENTRIES` 与按 `ELASTIC_RATIO` 放大的上界之间震荡，注入上限取
-        池子的常态上界，池内条目才不会被一个更小的数字每轮排除；摘要候选多于这个数才压。
-        """
+        """注入候选条数上限，也是摘要触发的条数门槛。"""
         return elastic_cap(self._MAX_ENTRIES)
 
     @property
@@ -60,7 +56,7 @@ class BrainMixin:
 
     def __init__(self, db_path: Optional[str] = None):
         self._context: List[ContextEntry] = []
-        self._ctx_lock = threading.RLock()  # 使用可重入锁
+        self._ctx_lock = threading.RLock()
         self._db_path = db_path
         self._events: Optional[EventStore] = None
         self._reported_groups: set = set()
@@ -71,7 +67,7 @@ class BrainMixin:
 
 
     def _init_db(self):
-        """初始化事件日志；旧 context_entries 表保留但不再读写。"""
+        """初始化事件日志。"""
         try:
             self._events = EventStore(self._db_path)
         except Exception as e:
@@ -198,11 +194,7 @@ class BrainMixin:
 
     def add_context(self, role: str, content: str, is_summary: bool = False,
                     covers: Optional[tuple] = None):
-        """写一条非 assistant 事件，并维护供调试面板查看的内存快照。
-
-        assistant 内容只来自模型响应，用 `add_assistant_turn` 写入。
-        covers 是摘要覆盖的事件区间，由压缩方传入。
-        """
+        """写一条非 assistant 事件，并维护调试面板用的内存快照；assistant 内容走 `add_assistant_turn`。"""
         if role == "assistant":
             raise ValueError("assistant 内容用 add_assistant_turn 写入")
         with self._ctx_lock:
@@ -278,10 +270,7 @@ class BrainMixin:
             return None
 
     def add_assistant_turn(self, fields: dict, text: str):
-        """写一条结构化模型响应：fields 为解析出的字段，text 只作审计。
-
-        text 超过 ASSISTANT_TEXT_LIMIT 时按字节截断，并标记 text_truncated。
-        """
+        """写一条结构化模型响应：fields 为解析出的字段，text 只作审计，超长按字节截断。"""
         body = {"v": ASSISTANT_TURN_VERSION}
         if text:
             body["text"] = truncate_bytes(text, ASSISTANT_TEXT_LIMIT)
@@ -338,10 +327,7 @@ class BrainMixin:
                 logger.warning(f"[BrainMixin] append tool_result failed: {e}")
 
     def _store_call_args(self, args, payload: dict, refs: dict) -> None:
-        """完整参数内联进事件；超过内联阈值时落 artifacts 并记 id。
-
-        参数要逐字回放，落 artifacts 时不截断。
-        """
+        """完整参数内联进事件；超过内联阈值时落 artifacts 并记 id，落库时不截断。"""
         if not args:
             return
         try:
@@ -458,8 +444,7 @@ class BrainMixin:
         summaries.sort(key=self._score_entry, reverse=True)
         summaries = summaries[:self._MAX_HISTORY_SUMMARIES]
 
-        # clamp 到 0：预留席位超限时普通对话要全部淘汰，
-        # 否则负数切片会按"从倒数第 N 个开始"的语义误保留一批
+        # 预留席位可能超过上限，base_limit 不能为负：负数切片会从末尾保留一批对话
         base_limit = max(0, self._MAX_ENTRIES - len(summaries))
         soft_limit = elastic_cap(base_limit)
         if len(chats) > soft_limit:

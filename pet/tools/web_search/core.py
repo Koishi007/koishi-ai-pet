@@ -116,10 +116,7 @@ def _resolved_reject_reason(host: str, port: int) -> str:
 
 
 def _url_reject_reason(url: str) -> str:
-    """URL 不可抓取时返回原因，可抓取返回空字符串。
-
-    校验协议、主机名与字面 IP，不解析域名。
-    """
+    """URL 不可抓取时返回原因，可抓取返回空字符串；只校验协议、主机名与字面 IP。"""
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -297,10 +294,7 @@ def _search_bing(query: str, count: int, market: str, cfg: dict, page: int = 1) 
 
 
 def _search_deepseek(query: str, count: int, language: str, cfg: dict, page: int = 1) -> dict:
-    """DeepSeek 搜索 API：POST /v1/tools/search。
-
-    接口不带页码与语言参数，page / language 不下发；需要限定语言时在 query 里写 lang: 操作符。
-    """
+    """DeepSeek 搜索 API：POST /v1/tools/search，接口不带页码与语言参数。"""
     api_key = cfg.get("deepseek_search_key", "")
     if not api_key:
         return {"error": "未配置 deepseek_search_key，请在 web_search/config.json 中设置"}
@@ -342,10 +336,7 @@ def _search_deepseek(query: str, count: int, language: str, cfg: dict, page: int
 
 
 def _search_tavily(query: str, count: int, language: str, cfg: dict, page: int = 1) -> dict:
-    """Tavily 搜索 API：POST /search。
-
-    接口用 max_results 控制条数、没有页码，page 不下发；language 只做排序加权。
-    """
+    """Tavily 搜索 API：POST /search，用 max_results 控制条数，没有页码。"""
     api_key = cfg.get("tavily_api_key", "")
     if not api_key:
         return {"error": "未配置 tavily_api_key，请在 web_search/config.json 中设置"}
@@ -390,10 +381,7 @@ def _search_tavily(query: str, count: int, language: str, cfg: dict, page: int =
 
 
 def check_connectivity() -> bool:
-    """检测已配置的后端连通性，至少一个可用返回 True。
-
-    配置了多个后端时全部探测；探测按调用优先级进行，DeepSeek 与 Tavily 会消耗额度。
-    """
+    """检测已配置后端的连通性，至少一个可用返回 True；探测会消耗 DeepSeek 与 Tavily 额度。"""
     cfg = _load_config()
     any_ok = False
 
@@ -517,14 +505,7 @@ def _finish_search(query: str, result: dict, page: int, count: int, paged: bool)
 
 
 def search(query: str, count: int = 5, language: str = "zh-CN", page: int = 1) -> dict:
-    """网络搜索 — 智能路由：优先使用 SearXNG，未配置/失败则依次回退 DeepSeek、Bing。
-
-    Args:
-        query:    搜索关键词
-        count:    返回结果数量（1-10）
-        language: 语言/区域代码，如 zh-CN / en-US / ja-JP（SearXNG 用 language，Bing 用 market，DeepSeek 忽略）
-        page:     页码，从1开始（第2页获取更多结果；DeepSeek 后端不支持翻页）
-    """
+    """网络搜索，按 backend 依次尝试 SearXNG、Tavily、DeepSeek、Bing。"""
     cfg = _load_config()
     backend = cfg.get("backend", "auto")
 
@@ -613,12 +594,7 @@ def _fetch_tavily(url: str, cfg: dict) -> dict:
 
 
 def fetch(url: str, max_chars: int = 10000) -> dict:
-    """抓取网页正文 — 按 backend 依次尝试 DeepSeek Fetch、Tavily Extract，失败回退 trafilatura。
-
-    Args:
-        url:       网页地址（含 http:// 或 https://）
-        max_chars: 正文最大字符数
-    """
+    """抓取网页正文，按 backend 依次尝试 DeepSeek Fetch、Tavily Extract，再回退 trafilatura。"""
     reason = _url_reject_reason(url)
     if reason:
         return {"error": f"抓取失败：{reason}"}

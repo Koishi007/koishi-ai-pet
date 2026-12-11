@@ -36,12 +36,7 @@ _MODEL_HINT_NEED_INIT = "若想继续玩请先调用 game__init 开启新对局�
 
 
 class Game:
-    """回合制游戏接口。
-
-    台词钩子（win_speech/lose_speech/stop_speech）默认返回 None，
-    由具体游戏覆写提供符合自身性格的台词；钩子只在收尾事件上响，
-    在途台词由模型自己说（tool_call 的 aside / 最终 Speech）。
-    """
+    """回合制游戏接口；台词钩子默认返回 None，由具体游戏覆写。"""
 
     def name(self) -> str:
         raise NotImplementedError
@@ -79,7 +74,7 @@ class Game:
 class GameBase:
     """回合制游戏容器：按需创建会话，play 推进，ended 自动清理。"""
 
-    SESSION_TTL = 120  # 会话闲置过期秒数（秒），模型提前退出后防止 session 泄漏
+    SESSION_TTL = 120  # 会话闲置过期秒数
 
     def __init__(self):
         self._sessions: dict[str, dict] = {}
@@ -97,11 +92,7 @@ class GameBase:
         }
 
     def submit(self, game_name: str, payload: dict) -> bool:
-        """UI 线程调用：提交玩家动作（任意 dict）并唤醒等待中的 play。
-
-        线程安全：dict 写入在 GIL 下原子完成，wait_event.set() 唤醒脑线程。
-        仅当游戏会话存在、且当前正处于等待玩家动作时生效。
-        """
+        """UI 线程提交玩家动作并唤醒等待中的 play。"""
         state = self._sessions.get(game_name)
         if state is None or state.get("_cancelled"):
             return False
@@ -116,7 +107,7 @@ class GameBase:
         return True
 
     def _arg_owners(self) -> dict[str, str]:
-        """参数名 → 所属游戏名 的映射（参数名全局唯一，用于归属校验）。"""
+        """参数名到所属游戏名的映射，用于归属校验。"""
         owners = {}
         for game in self._games.values():
             for arg in game.args_schema():
@@ -126,11 +117,7 @@ class GameBase:
         return owners
 
     def cancel_all(self):
-        """程序退出/丢弃旧脑线程时取消所有进行中的会话，唤醒等待中的 play。
-
-        遍历用 list() 副本，避免 UI 线程并发 pop 导致迭代时字典变更异常；
-        同时隐藏对应游戏面板，避免残留 UI。
-        """
+        """取消所有进行中的会话，唤醒等待中的 play 并隐藏对应面板。"""
         for name, state in list(self._sessions.items()):
             state["_cancelled"] = True
             ev = state.get("wait_event")
@@ -143,10 +130,7 @@ class GameBase:
         self._sessions.clear()
 
     def has_active_session(self) -> bool:
-        """是否存在进行中的对局（可能正阻塞等待玩家落子）。
-
-        看门狗据此区分「挂死」与「正常等待用户交互」，避免误伤长对局。
-        """
+        """是否存在进行中的对局，可能正阻塞等待玩家落子。"""
         return any(not state.get("_cancelled")
                    for state in list(self._sessions.values()))
 
@@ -155,11 +139,7 @@ class GameBase:
         return list(self._games)
 
     def play_args_schema(self) -> dict:
-        """合并所有游戏的 play 参数 schema（供 game__play 工具动态生成）。
-
-        各游戏可能有互斥的必填参数（如猜数字 guess 与猜拳 rps_move），
-        平铺合并后无法同时满足 required，故统一降级为可选，由各游戏 play 内部自行校验缺失。
-        """
+        """合并所有游戏的 play 参数 schema，供 game__play 动态生成；必填参数统一降级为可选。"""
         schema: dict = {
             "game_name": {
                 "type": "str",
@@ -178,11 +158,7 @@ class GameBase:
         return schema
 
     def init(self, game_name: str) -> dict:
-        """显式开启（或重新开始）一局游戏，创建全新会话。
-
-        所有游戏必须先调用 game__init 再 game__play；上次会话（如有）被强制丢弃，
-        并清理旧对局残留面板。返回结果带 ended=False 表示对局已就绪。
-        """
+        """开启或重开一局游戏，必须先 game__init 再 game__play。"""
         game = self._games.get(game_name)
         if game is None:
             return {
@@ -249,8 +225,7 @@ class GameBase:
                 "data": {"ended": True},
             }
         state["last_active"] = time.time()
-        # 预检：会话已被外部取消（用户点×/stop/换脑线程）但 play 尚未退出。
-        # 直接短路结束并弹会话，避免模型下一轮取到僵尸 session 重新弹面板/继续对局。
+        # 会话已被外部取消但 play 尚未退出：直接结束并关闭面板
         if state.get("_cancelled"):
             if self._sessions.get(game_name) is state:
                 self._sessions.pop(game_name, None)

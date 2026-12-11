@@ -8,10 +8,7 @@ from pet.action import fishing  # noqa: E402,F401
 
 
 def __getattr__(name: str):
-    """延迟导入具体的动作实现。
-
-    仅依赖 registry 的调用方（如 brain 层的 prompt 组装）不必被拖入 PySide6。
-    """
+    """延迟导入具体的动作实现。"""
     if name == "PetActions":
         from pet.action.action import PetActions
         return PetActions

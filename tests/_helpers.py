@@ -1,11 +1,4 @@
-"""安装/更新脚本测试用的共享工具。
-
-测试重点是 4 个脚本（setup.bat / setup.sh / update.bat / update.sh）的
-PyPI 镜像源 fallback 逻辑：镜像链顺序、官方源兜底、失败切换、全源失败报错。
-
-为避免真实安装依赖，测试用 mock 的 pip / python 替换真实命令，
-通过 MOCK_FAIL_URLS 指定"哪些镜像源会失败"。
-"""
+"""安装/更新脚本测试的共享工具：脚本读取、片段提取与 mock pip。"""
 
 import os
 import re
@@ -36,7 +29,7 @@ BASH_CANDIDATES = [
 
 
 def read_script(name: str) -> str:
-    """读取脚本内容；bat 为 GBK(cmd 代码页)，sh 为 UTF-8。"""
+    """读取脚本内容；bat 按 GBK 解码，sh 按 UTF-8。"""
     path = PROJECT_ROOT / name
     enc = "gbk" if name.endswith(".bat") else "utf-8"
     return path.read_text(encoding=enc, errors="replace")
@@ -48,8 +41,6 @@ def find_bash():
             return candidate
     return shutil.which("bash")
 
-
-# ---------- 片段提取 ----------
 
 def extract_bash_fragment(text: str) -> str:
     """提取 sh 脚本里的 PIP_MIRRORS 数组与 pip_install 函数。"""
@@ -94,10 +85,8 @@ def extract_bat_fragment(text: str) -> tuple[str, str]:
         pos = end
 
 
-# ---------- mock 命令 ----------
-
-# 用 bash 函数 mock `python -m pip install ... -i <url>`：
-# 比外部脚本可靠（Windows 上脚本可执行位无效，且 Git Bash 需要 POSIX 路径）
+# 用 bash 函数 mock `python -m pip install ... -i <url>`；Windows 上外部脚本的
+# 可执行位无效，Git Bash 调用还需要 POSIX 路径。
 MOCK_PYTHON_FUNC = r"""python() {
     local url="" prev="" a f
     for a in "$@"; do
@@ -114,7 +103,7 @@ MOCK_PYTHON_FUNC = r"""python() {
 
 
 def to_bash_path(path: Path) -> str:
-    """Windows 路径转 Git Bash 的 POSIX 形式（C:/x → /c/x）；非 Windows 原样返回。"""
+    """Windows 路径转成 Git Bash 的 POSIX 形式；非 Windows 原样返回。"""
     posix = path.as_posix()
     if os.name == "nt" and re.match(r"^[A-Za-z]:", posix):
         return f"/{posix[0].lower()}{posix[2:]}"
@@ -131,8 +120,6 @@ class MockRunner:
     def close(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    # --- bash ---
-
     def run_bash(self, body: str, fail_urls: list[str]) -> tuple[int, str]:
         script = self.dir / "case.sh"
         script.write_text(
@@ -145,8 +132,6 @@ class MockRunner:
                               text=True, env=env, timeout=120,
                               encoding="utf-8", errors="replace")
         return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
-
-    # --- cmd ---
 
     def run_bat(self, body: str, fail_urls: list[str]) -> tuple[int, str]:
         script = self.dir / "case.bat"

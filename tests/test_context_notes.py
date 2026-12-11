@@ -149,7 +149,7 @@ class TestOnceEvents:
         assert note.index(ContextBuilder._EVENT_LABELS["head_pat"]) < note.index("你钓到了一条鲤鱼")
 
     def test_same_kind_not_deduped(self):
-        # 每次钓鱼都是独立的一次经历，不该像窗口事件那样只留最近一条
+        # once 事件按次保留，不像窗口事件那样只留最近一条
         now = time.time()
         builder = ContextBuilder(
             recent_events_fn=lambda: [],
@@ -166,11 +166,7 @@ class TestOnceEvents:
 class TestNeedsNote:
     @pytest.fixture(autouse=True)
     def _no_circadian(self, monkeypatch):
-        """默认屏蔽作息需求。
-
-        作息由运行时刻（本地钟点）决定，会让断言随跑测时间漂移——CI 跑在 UTC，
-        夜里会凭空多出「熬夜太久了」。需要测作息的用例自行覆盖 _circadian_need。
-        """
+        """默认屏蔽作息需求，避免断言随本地钟点漂移；测作息的用例自行覆盖 _circadian_need。"""
         monkeypatch.setattr(ContextBuilder, "_circadian_need",
                             staticmethod(lambda hour, docked=False: None))
 

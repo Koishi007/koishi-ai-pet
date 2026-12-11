@@ -1,11 +1,4 @@
-"""工具加载器 — 自动发现 + 自动安装依赖 + 配置选择性加载。
-
-工具组织方式：每个工具是一个独立目录，位于 tools/ 下。
-  tools/<tool_name>/__init__.py          — 必须定义 TOOL_NAME、TOOL_DESCRIPTION、register()
-  tools/<tool_name>/requirements.txt     — 工具私有依赖（可选，首次加载时自动安装）
-  tools/<tool_name>/config.json          — 工具私有配置（可选，gitignored）
-  tools/<tool_name>/config.example.json  — 配置模板（tracked，首次加载时自动复制为 config.json）
-"""
+"""工具加载器：发现 tools/<tool_name>/，按 TOOL_NAME 与 register() 注册并安装私有依赖。"""
 
 import importlib
 import logging
@@ -40,11 +33,7 @@ def _ensure_tool_config(tool_dir: Path):
 
 
 def _ensure_tool_deps(tool_dir: Path):
-    """自动安装工具的 requirements.txt 依赖。
-
-    使用 .deps_installed 标记文件 + requirements.txt 的 mtime 来判断是否需要安装，
-    避免每次启动都跑 pip install。
-    """
+    """安装工具的 requirements.txt 依赖，用标记文件与 mtime 跳过重复安装。"""
     req_file = tool_dir / "requirements.txt"
     if not req_file.is_file():
         return
@@ -159,11 +148,7 @@ def _load_tools_sync(enabled: list[str]):
 
 
 def load_tools(enabled: list[str]):
-    """异步加载工具 — 在后台线程执行，立即返回不阻塞启动。
-
-    Args:
-        enabled: 启用列表。["*"] 表示全部启用，[] 表示全部禁用。
-    """
+    """在后台线程加载工具，立即返回；enabled 为 ["*"] 时启用全部。"""
     if not enabled:
         logger.info("[ToolLoader] No tools enabled")
         return

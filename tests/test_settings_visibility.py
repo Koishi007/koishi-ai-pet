@@ -1,9 +1,4 @@
-"""通道专属键的显隐与推理强度选项：控件与标签必须一起隐藏。
-
-QFormLayout 的标签是独立 QLabel，只对控件 setVisible 会留下孤立的标签。
-页面未显示时 isVisibleTo 不可靠，这里断言 isHidden。
-切换通道走下拉的信号，覆盖「改了选项就自动重算」这条用户可见契约。
-"""
+"""通道专属键的显隐与推理强度选项：控件与标签一起隐藏，断言 isHidden。"""
 
 import pytest
 from PySide6.QtWidgets import QApplication

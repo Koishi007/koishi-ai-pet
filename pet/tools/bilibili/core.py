@@ -1,8 +1,4 @@
-"""B 站接口客户端：wbi 签名、请求、解析、写操作。
-
-凭证取浏览器登录态里的四个 Cookie 字段；写操作额外用 bili_jct 作为 csrf。
-请求串行执行，相邻两次之间至少间隔 interval 秒。
-"""
+"""B 站接口客户端：凭证取浏览器 Cookie，写操作带 csrf，请求串行并间隔 interval 秒。"""
 
 from __future__ import annotations
 
@@ -204,7 +200,7 @@ class Credential:
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
         data = json.dumps(payload, ensure_ascii=False, indent=2)
-        # 先建 0600 的临时文件，收紧权限后再替换，避免旧凭证在可读状态下被覆盖
+        # 原子替换：写入 0600 临时文件后再 os.replace
         tmp = path.with_name(f".{path.name}.tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:

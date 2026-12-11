@@ -1,13 +1,4 @@
-"""update.bat 源码拉取/替换过程的本地逻辑测试。
-
-网络阶段（GitHub API 查询、Release zip 下载）不适合单测；此处覆盖
-update.bat 中可离线验证的核心逻辑：
-
-- pyproject.toml 版本号提取（PS_LOCAL 脚本生成逻辑，原样提取执行）
-- Release tag 的 v/V 前缀剥离
-- robocopy 源码同步的排除规则（新版文件覆盖、用户数据保留、
-  运行中的 update.bat 不被自身覆盖、update.bat.new 另存）
-"""
+"""update.bat 的版本号提取、tag 前缀剥离与 robocopy 同步规则。"""
 
 import re
 import subprocess
@@ -40,11 +31,7 @@ def _extract(pattern: str) -> str:
 
 
 def _run_cmd_file(cwd: Path, cmd: str) -> subprocess.CompletedProcess:
-    """把命令写入 bat 执行。
-
-    不用 `cmd /c <命令字符串>`：直接传参会触发 cmd /c 的引号解析
-    陷阱，robocopy 会把带引号的路径当作相对路径拼接到 cwd 上。
-    """
+    """把命令写入 bat 执行，避免 cmd /c 的引号解析把带引号的路径当作相对路径。"""
     bat = cwd / "_harness.bat"
     bat.write_text(f"@echo off\n{cmd}\n", encoding="gbk")
     return subprocess.run(["cmd", "/c", "_harness.bat"], cwd=str(cwd),
@@ -123,7 +110,7 @@ def sync_dirs():
         src = workdir / "src"    # 模拟解压出的新版源码
         proj = workdir / "proj"  # 模拟本地项目目录
 
-        # --- 新版源码（含应被排除的用户数据文件，模拟 Release 包意外携带）---
+        # 新版源码中故意放入用户数据文件，用于验证排除规则
         (src / "pet").mkdir(parents=True)
         (src / "pet" / "app.py").write_text("# v2", encoding="utf-8")
         (src / "new_feature.py").write_text("new", encoding="utf-8")
@@ -134,7 +121,7 @@ def sync_dirs():
         (src / "venv" / "Scripts").mkdir(parents=True)
         (src / "venv" / "Scripts" / "fake.exe").write_bytes(b"evil")
 
-        # --- 本地项目目录（含用户数据）---
+        # 本地项目目录，含用户数据
         (proj / "pet").mkdir(parents=True)
         (proj / "pet" / "app.py").write_text("# v1", encoding="utf-8")
         (proj / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
@@ -155,7 +142,7 @@ def _run_robocopy(src: Path, proj: Path, workdir: Path):
     cmd = _extract(r"^robocopy .*$")
     cmd = cmd.replace("!SRC_DIR!", str(src)).replace("!PROJ_DIR!", str(proj))
     proc = _run_cmd_file(workdir, cmd)
-    # robocopy 退出码 <8 视为成功（1=已复制等）
+    # robocopy 退出码小于 8 视为成功，1 表示已复制
     assert proc.returncode < 8, f"robocopy rc={proc.returncode}: {proc.stdout}"
 
 

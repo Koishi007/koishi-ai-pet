@@ -1,7 +1,4 @@
-"""Gemini 推理强度：thinking_level 的下发条件与降级。
-
-google-genai 未安装，用最小的 types 替身覆盖构造逻辑。
-"""
+"""Gemini 推理强度：thinking_level 的下发条件与降级，用 types 替身覆盖构造。"""
 
 from types import SimpleNamespace
 

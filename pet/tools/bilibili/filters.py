@@ -1,7 +1,4 @@
-"""评论与私信内容过滤。
-
-只做拒绝，不改写。拒绝原因是稳定 code，文案由 describe() 提供。
-"""
+"""评论与私信内容过滤：只拒绝不改写，拒绝原因是稳定 code。"""
 
 from __future__ import annotations
 
@@ -80,10 +77,7 @@ def check_text(
     recent: tuple[str, ...] = (),
     allow_urls: bool = False,
 ) -> tuple[bool, str]:
-    """返回 (是否通过, 拒绝 code)，code 取值见 REASON_TEXT。
-
-    allow_urls 为真时放行链接，供私信使用。
-    """
+    """返回 (是否通过, 拒绝 code)；allow_urls 为真时放行链接。"""
     body = normalize(text)
     if len(body) < MIN_CHARS:
         return False, "too_short"

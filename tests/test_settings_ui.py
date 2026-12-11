@@ -1,8 +1,4 @@
-"""设置页：单位换算、可见项覆盖与表单控件。
-
-界面按秒输入、配置按毫秒存储；hidden=False 的配置项必须在页面上有入口，
-否则用户只能手写 settings.json。页签归属的真相在 TAB_SPECS。
-"""
+"""设置页：单位换算、可见项覆盖与表单控件，页签归属见 TAB_SPECS。"""
 
 from types import SimpleNamespace
 

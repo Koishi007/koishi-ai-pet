@@ -1,9 +1,4 @@
-"""井字棋游戏 — 3x3 棋盘，开局随机决定先后手（X 先手）。
-
-桌宠与用户执子随机：先手方执 X、后手方执 O。
-用户在棋盘面板上点击落子；超过 MOVE_TIMEOUT 秒未落子则结束本局，不算胜负。
-等待用户落子时阻塞脑线程（event.wait），主线程 UI 不受影响。
-"""
+"""井字棋游戏：3x3 棋盘，双方随机执子，执 X 者先手。"""
 
 import logging
 import random
@@ -120,7 +115,6 @@ class TicTacToeGame(Game):
         def _s(text: str) -> str:
             return f"{first_notice}{text}"
 
-        # 阶段 1：轮到桌宠时处理模型落子
         if state["turn"] == pet_mark:
             if not params.get("ttt_move"):
                 return {
@@ -182,7 +176,7 @@ class TicTacToeGame(Game):
                     "board_text": _board_text(board),
                 }
 
-        # 阶段 2：等待用户落子（阻塞脑线程，UI 不受影响）
+        # 等待用户落子：阻塞脑线程，UI 不受影响
         self._emit_board(state, waiting=True, message="轮到你落子")
         move = self._wait_for_move(state)
         if state.get("_cancelled"):
@@ -260,11 +254,7 @@ class TicTacToeGame(Game):
         }
 
     def _wait_for_move(self, state) -> dict | None:
-        """阻塞等待用户落子（脑线程），返回 {row, col}；超时或取消返回 None。
-
-        进入等待前先 clear event、清空 pending_move，避免上一轮残留；
-        分段 wait 以便循环中响应 _cancelled。
-        """
+        """阻塞等待用户落子，返回 {row, col}；超时或取消返回 None。"""
         ev = state["wait_event"]
         with state["move_lock"]:
             state["pending_move"] = None

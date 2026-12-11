@@ -47,7 +47,7 @@ class TestGeometry:
         assert pick_dock_side(0, 125, 0, 1920, -1) is None
 
     def test_window_wider_than_screen(self):
-        # 超宽窗口两侧同时命中：按有符号间距排序取最小一侧。行为退化但不崩溃，此处只锁定现状
+        # 超宽窗口两侧同时命中：按有符号间距排序取最小一侧
         assert pick_dock_side(0, 300, 0, 200, 24) == "right"
         assert pick_dock_side(-100, 300, 0, 200, 24) == "left"
         # 与屏幕等宽：两侧间距同为 0，取 left

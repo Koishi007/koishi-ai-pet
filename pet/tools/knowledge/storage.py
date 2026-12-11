@@ -44,7 +44,7 @@ class KnowledgeStorage:
 
     def __init__(self, db_path: str | None = None):
         self._db_path = db_path or TOOL_CTX.db_path()
-        # 知识库涉及批量向量写入，保持原 5s busy_timeout
+        # 批量向量写入，busy_timeout 取 5s
         self._conn = get_conn(self._db_path, timeout=5.0)
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
@@ -88,13 +88,9 @@ class KnowledgeStorage:
             self._conn.commit()
 
     def _init_vector_support(self) -> bool:
-        """初始化向量支持：检查 embedding 配置 + 加载 sqlite-vec + 创建 vec 表。
-
-        全部成功返回 True，任一环节失败返回 False（降级为关键词模式）。
-        """
+        """初始化向量支持，任一环节失败返回 False 并降级为关键词模式。"""
         cfg = _load_config()
 
-        # 1. 检查 embedding_enabled 开关
         if not cfg.get("embedding_enabled"):
             logger.info("[Knowledge] embedding_enabled=False, vector mode disabled")
             return False
@@ -104,12 +100,10 @@ class KnowledgeStorage:
         model = cfg.get("embedding_model", "")
         dim = cfg.get("embedding_dim", 256)
 
-        # 2. 检查 embedding API 配置
         if not (url and key and model):
             logger.info("[Knowledge] embedding API config not set, vector mode disabled")
             return False
 
-        # 3. 加载 sqlite-vec 扩展
         try:
             import sqlite_vec
             self._conn.enable_load_extension(True)
@@ -118,7 +112,6 @@ class KnowledgeStorage:
             logger.warning(f"[Knowledge] sqlite-vec not available: {e}")
             return False
 
-        # 4. 维度兼容性检查（已有表时检测维度是否匹配）
         try:
             existing = self._conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='knowledge_vec'"
@@ -136,7 +129,6 @@ class KnowledgeStorage:
             self._conn.execute("DROP TABLE IF EXISTS knowledge_vec")
             self._conn.commit()
 
-        # 5. 创建 vec0 虚拟表
         try:
             self._conn.execute(
                 f"CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_vec "
@@ -148,7 +140,6 @@ class KnowledgeStorage:
             logger.warning(f"[Knowledge] failed to create vec table: {e}")
             return False
 
-        # 6. 初始化 EmbeddingClient
         try:
             from pet.brain.embedding_client import EmbeddingClient
             self._embedder = EmbeddingClient(
@@ -178,7 +169,6 @@ class KnowledgeStorage:
         if not chunks:
             chunks = [content[:cfg["chunk_size"]]]
 
-        # 阶段 1：写入文档和分块（锁内，纯 DB 操作）
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO knowledge_docs (title, content, tags, source, created_at, updated_at) "
@@ -197,7 +187,7 @@ class KnowledgeStorage:
                 chunk_ids.append(cur2.lastrowid)
             self._conn.commit()
 
-        # 阶段 2：生成向量并写入（锁外执行网络 I/O，再锁内写入）
+        # 生成向量走网络 I/O，放在锁外
         if self._vec_available and self._embedder and chunk_ids:
             try:
                 vectors = self._embedder.embed(chunks)
@@ -244,10 +234,7 @@ class KnowledgeStorage:
 
 
     def search(self, query: str, limit: int = 3) -> list[dict]:
-        """语义检索：query -> embedding -> 向量匹配 -> 返回相关 chunk + 文档元信息。
-
-        向量不可用时降级为关键词 LIKE 匹配。
-        """
+        """语义检索，向量不可用时降级为关键词 LIKE 匹配。"""
         limit = max(1, min(limit, 10))
 
         if self._vec_available and self._embedder:

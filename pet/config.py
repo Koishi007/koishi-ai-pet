@@ -1,8 +1,4 @@
-"""配置系统：`_KEY_META` 是所有配置项的唯一真源，`settings.json` 存用户覆盖（路径见 `pet/settings.py`）。
-
-`category` 用来判断改配置的副作用（connection 重建 LLM 客户端、behavior 刷新调度器），
-和设置界面的页签归属不是一回事。参考表由 `scripts/gen_docs.py` 生成为 `docs/reference/config.md`。
-"""
+"""配置系统：`_KEY_META` 是所有配置项的唯一真源，`settings.json` 存用户覆盖（路径见 `pet/settings.py`）。"""
 
 import json
 import logging
@@ -89,7 +85,7 @@ _KEY_META = {
     "MOOD_JOY_DECAY_PER_TICK":   {"type": "float",    "default": 2.0,           "category": "behavior",   "needs_restart": False, "hidden": True, "description": "愉悦度每 tick 回归速率(点/600秒)"},
     "MOOD_AFFECTION_BASELINE":   {"type": "float",    "default": 50.0,          "category": "behavior",   "needs_restart": False, "hidden": True, "description": "好感度回归基线，长期疏远会缓慢回落到此值"},
     "MOOD_AFFECTION_DECAY_PER_TICK": {"type": "float","default": 0.2,           "category": "behavior",   "needs_restart": False, "hidden": True, "description": "好感度每 tick 回归速率(点/600秒)"},
-    "MOOD_GRACE_SECONDS":        {"type": "int",      "default": 60,            "category": "behavior",   "needs_restart": False, "hidden": True,  "description": "互动后免衰减秒数（防抖，避免刚被哄好又回落）"},
+    "MOOD_GRACE_SECONDS":        {"type": "int",      "default": 60,            "category": "behavior",   "needs_restart": False, "hidden": True,  "description": "互动后免衰减秒数"},
     "INTERACT_GRABBED_PROMPT":      {"type": "str",   "default": "",            "category": "behavior",   "needs_restart": False, "hidden": False, "description": "被抓取时的自定义回复 prompt"},
     "INTERACT_RELEASED_PROMPT":     {"type": "str",   "default": "",            "category": "behavior",   "needs_restart": False, "hidden": False, "description": "被放下时的自定义回复 prompt"},
     "INTERACT_WINDOW_DISAPPEARED_PROMPT": {"type": "str", "default": "",        "category": "behavior",   "needs_restart": False, "hidden": False, "description": "窗口消失时的自定义回复 prompt"},
@@ -148,7 +144,7 @@ _KEY_META = {
     "MEMORY_RERANK_WEIGHT_RECENCY": {"type": "float", "default": 0.1,           "category": "memory",   "needs_restart": False, "hidden": True,  "description": "重排序-时效性权重"},
     "CONTEXT_HISTORY_ENTRIES":   {"type": "int",      "default": 15,              "category": "behavior", "needs_restart": False, "hidden": False, "description": "每轮注入上下文数量上限(同时也是候选池容量)"},
     "CONTEXT_HALF_LIFE_S":       {"type": "int",      "default": 1800,           "category": "behavior", "needs_restart": False, "hidden": True,  "description": "上下文评分半衰期(秒)"},
-    "CONTEXT_TOKEN_BUDGET":      {"type": "int",      "default": 16384,          "category": "behavior", "needs_restart": False, "hidden": True,  "description": "上下文token预算上限；桌面单次请求的固定成本约 13.5K（系统提示 4.3K、工具声明 9K），本值为历史留出同量级空间"},
+    "CONTEXT_TOKEN_BUDGET":      {"type": "int",      "default": 16384,          "category": "behavior", "needs_restart": False, "hidden": True,  "description": "上下文token预算上限"},
     "CONTEXT_SYSTEM_NOTE_MODE":  {"type": "str",      "default": "reminder",     "category": "behavior", "needs_restart": False, "hidden": False, "description": "环境记录与历史摘要进历史的方式：reminder 原位保留为 <system-reminder> 的 user 消息，保住时序；merge 抽出并进主 system 的上下文备注，兼容要求 system 唯一的后端", "enum": ["reminder", "merge"]},
     "SESSION_PURGE_ON_SWITCH":   {"type": "bool",     "default": True,          "category": "appearance", "needs_restart": False, "hidden": False, "description": "切到新会话时清空其他会话的事件日志"},
 
@@ -265,12 +261,7 @@ class Config:
         self.PET_WIDTH = self.PET_HEIGHT = size
 
     def save(self, key: str, value) -> tuple[bool, list[str]]:
-        """将单个设置保存到 settings.json 并更新实例属性。
-
-        返回 (applied, needs_restart):
-          applied: 当前实例是否已更新
-          needs_restart: 需要重启才能生效的键列表（可能包含当前键）
-        """
+        """将单个设置保存到 settings.json 并更新实例属性，返回 (applied, needs_restart)。"""
         type_name = _KEY_META[key]["type"]
         converted = _convert(value, type_name)
         if key == "PET_SCALE":

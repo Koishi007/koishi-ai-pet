@@ -108,7 +108,7 @@ class TerminalView(QTextEdit):
             self.scroll_to_bottom()
 
     def _append_chunk(self, event: TerminalEvent) -> None:
-        """执行核心保证 text 以换行结尾，这里直接按行插入，不再二次拼装。"""
+        """执行核心保证 text 以换行结尾，这里直接按行插入。"""
         if not self._block_open:
             return
         at_bottom = self.at_bottom()

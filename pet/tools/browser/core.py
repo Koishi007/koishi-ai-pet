@@ -202,8 +202,7 @@ _SEARCH_ENGINES = {
 
 
 class BrowserTool:
-    """浏览器工具：每次调用冷启动 Chromium，用完即关。
-    串行化（_lock）保证 Playwright 不被并发访问。"""
+    """浏览器工具：每次调用冷启动 Chromium，用完即关；_lock 串行化访问。"""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -256,8 +255,7 @@ class BrowserTool:
 
 
     def _acquire(self):
-        """启动 Playwright + Chromium，存入实例属性。
-        调用方须持有 _lock。"""
+        """启动 Playwright 与 Chromium 并存入实例属性，调用方须持有 _lock。"""
         sync_pw = self._get_playwright_sync()
         if not sync_pw:
             raise RuntimeError(
@@ -275,8 +273,7 @@ class BrowserTool:
         logger.info(f"[BrowserTool] browser launched (headless={self._headless})")
 
     def _release(self):
-        """关闭 Playwright + Chromium，清理实例属性。
-        调用方须持有 _lock。"""
+        """关闭 Playwright 与 Chromium 并清理实例属性，调用方须持有 _lock。"""
         if self._browser:
             try:
                 self._browser.close()
@@ -301,8 +298,7 @@ class BrowserTool:
                 self._release()
 
     def close(self):
-        """强制关闭（atexit / 应用退出兜底）。
-        非阻塞：若浏览器正忙（通常是一次调用未结束），跳过以免 atexit 卡死。"""
+        """强制关闭，供 atexit 与应用退出调用；浏览器忙时跳过以免卡死。"""
         if not self._lock.acquire(timeout=2):
             logger.warning("[BrowserTool] close skipped: browser busy")
             return

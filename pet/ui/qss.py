@@ -539,10 +539,7 @@ QMessageBox QLabel {{
 
 def bubble_button_qss(background: str, hover: str | None = None,
                       radius: int = 16) -> str:
-    """圆形气泡按钮：2px 墨框，radius 为圆角半径，32px 按钮取 16。
-
-    hover 缺省时按底色明度推导：浅底压深、深底提亮，避免统一变白。
-    """
+    """圆形气泡按钮样式：2px 墨框，hover 缺省时按底色明度压深或提亮。"""
     if hover is None:
         color = QColor(background)
         hover = (color.darker(110) if color.lightness() > 160
@@ -560,10 +557,7 @@ QPushButton:hover {{
 
 
 def chip_qss(background: str = theme.SURFACE) -> str:
-    """墨框胶囊徽章；配合 setObjectName("chip") 按名字匹配。
-
-    圆角不超过半高：超大半径会被 Qt 裁成方角。
-    """
+    """墨框胶囊徽章；配合 setObjectName("chip") 按名字匹配，圆角不超过半高。"""
     return f"""
 QLabel#chip {{
     background: {background};
@@ -654,11 +648,7 @@ def ui_font(point_size: int = 9) -> QFont:
 
 
 def app_stylesheet() -> str:
-    """合并公共样式，供解析检查与整窗套用。
-
-    同选择器的规则后者覆盖前者：通用按钮/输入样式放同族最后，
-    窗口级只兜底未单独设置样式的控件，单独设置过的以自身为准。
-    """
+    """合并公共样式，同选择器的规则后者覆盖前者。"""
     return "".join((
         BASE_QSS, WINDOW_QSS, PANEL_QSS, BUTTON_PRIMARY_QSS,
         BUTTON_DANGER_QSS, BUTTON_QSS, INPUT_HIGHLIGHT_QSS, INPUT_QSS,

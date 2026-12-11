@@ -182,11 +182,7 @@ class PetActions(QObject):
             anim.start()
             self._win_anims.append(anim)
 
-        # 首次 _hop 异步化：确保 walk() 已 return sentinel 给 ActionQueue
-        # 完成 finished 信号连接后，再可能触发 sentinel.stop()。
-        # 否则若起点就在屏幕边缘，_hop(0) 会同步 stop sentinel，
-        # 而 QPropertyAnimation(loopCount=-1) 在 stop 时会同步 emit finished，
-        # 那一刻 ActionQueue 还没连上信号 → 队列永久阻塞 + 桌宠停在 walk 静帧。
+        # 延后到事件循环：_hop 可能立即停止 sentinel，此时 ActionQueue 还没连上 finished 信号
         QTimer.singleShot(0, lambda: _hop(0))
         return sentinel
 

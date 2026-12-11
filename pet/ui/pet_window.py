@@ -429,10 +429,7 @@ class PetWindow(TransparentWindow):
             anim.finished.connect(lambda: self.pet_actions.fade_in())
 
     def enterEvent(self, event):
-        """鼠标进入桌宠区域时显示聊天、喂食和音乐按钮。
-
-        文件气泡显示期间让位：两者位置相邻，共存会互相遮挡并争抢鼠标。
-        """
+        """鼠标进入桌宠区域时显示聊天、喂食和音乐按钮；文件气泡显示期间让位。"""
         if self._grab_local is None and not self._file_bubble_visible():
             if self._chat_bubble:
                 self._chat_bubble.show_bubble()
@@ -630,8 +627,6 @@ class PetWindow(TransparentWindow):
             if self._event_reaction and not side:
                 self._agent.trigger("interact", hint=self._PROMPT_RELEASED, is_play_loading=False, thinking=False)
 
-    # 拖入文件
-
     @staticmethod
     def _accept_copy(event) -> None:
         """统一以复制语义接受拖放"""
@@ -741,49 +736,40 @@ class PetWindow(TransparentWindow):
         menu = _FlatMenuBase()
 
         if self._agent:
-            # 自主决策开关（mid 已暂停 → 显示"开启"，运行中 → 显示"关闭"）
             mid_paused = self._agent.scheduler.is_mid_paused()
             toggle_sched = QAction("开启自主行动" if mid_paused else "关闭自主行动")
             toggle_sched.triggered.connect(self._toggle_scheduler)
             menu.addAction(toggle_sched)
 
-            # 中断当前调用（没有可中断的调用时禁用）
             interrupt_action = QAction("中断当前调用")
             interrupt_action.setEnabled(self._agent.can_interrupt())
             interrupt_action.triggered.connect(self._interrupt_current_call)
             menu.addAction(interrupt_action)
 
-            # 调试窗口
             debug_action = QAction("调试面板")
             debug_action.triggered.connect(self._show_debug_window)
             menu.addAction(debug_action)
 
-            # 日志窗口
             log_action = QAction("日志")
             log_action.triggered.connect(self._show_log_window)
             menu.addAction(log_action)
 
-            # 终端窗口
             terminal_action = QAction("终端")
             terminal_action.triggered.connect(self._show_terminal_window)
             menu.addAction(terminal_action)
 
-            # 对话历史窗口
             history_action = QAction("对话历史")
             history_action.triggered.connect(self._show_chat_history)
             menu.addAction(history_action)
 
-            # 记忆管理窗口
             memory_action = QAction("记忆管理")
             memory_action.triggered.connect(self._show_memory_window)
             menu.addAction(memory_action)
 
-            # 设置窗口
             settings_action = QAction("设置")
             settings_action.triggered.connect(lambda: self._open_settings())
             menu.addAction(settings_action)
 
-            # 工具子菜单（每工具支持独立子菜单）
             tool_menu = StickyMenu("工具", menu)
             for name in TOOL_REGISTRY.tool_names:
                 tool = TOOL_REGISTRY.get_tool(name)
@@ -792,14 +778,12 @@ class PetWindow(TransparentWindow):
                 if tool.meta:
                     continue  # 元工具（如 tool_search、food），始终启用不可禁用
 
-                # 工具开关（可勾选）
                 tool_action = tool_menu.addAction(name)
                 tool_action.setCheckable(True)
                 tool_action.setChecked(TOOL_REGISTRY.is_enabled(name))
                 tool_action.toggled.connect(
                     lambda checked, n=name: TOOL_REGISTRY.set_enabled(n, checked))
 
-                # 如果有子菜单项，附加到动作上
                 if tool.menu_items:
                     sub_menu = _FlatMenuBase(name)
                     for item in tool.menu_items:
@@ -809,7 +793,6 @@ class PetWindow(TransparentWindow):
 
             menu.addMenu(tool_menu)
 
-            # 互动反应开关
             on = self._event_reaction
             toggle_mouse = QAction("关闭互动反应" if on else "开启互动反应")
             toggle_mouse.triggered.connect(self._toggle_event_reaction)
@@ -832,7 +815,6 @@ class PetWindow(TransparentWindow):
 
             menu.addSeparator()
 
-        # 隐藏 / 退出
         hide_action = QAction("隐藏桌宠")
         hide_action.triggered.connect(self.hide)
         menu.addAction(hide_action)
@@ -952,11 +934,7 @@ class PetWindow(TransparentWindow):
             self.action_queue.resume()
 
     def on_action_batch_started(self):
-        """agent 一轮动作即将入队：清空产出标记。
-
-        标记在入队时重置、在动作结束时使用，中间隔着一个队列周期，所以上一轮
-        还没跑完的动作可能占掉新一轮的名额。不为此引入轮次编号，接受该偏差。
-        """
+        """清空本轮产出标记。"""
         self._outcomes_done.clear()
 
     def _on_action_started(self, name: str):
@@ -964,18 +942,11 @@ class PetWindow(TransparentWindow):
         self._settle_outcome(name, outcome.TIMING_START)
 
     def _on_action_finished(self, name: str):
-        """动作正常结束时结算它的产出（默认时机，玩法见 pet.action.outcome）。
-
-        每轮每个动作最多结算一次，注入方式由玩法声明（一次性 / 窗口期）。
-        """
+        """动作正常结束时结算它的产出；每轮每个动作最多结算一次。"""
         self._settle_outcome(name, outcome.TIMING_END)
 
     def _settle_outcome(self, name: str, timing: str):
-        """按玩法声明的时机结算产出：时机对不上就留给另一个入口。
-
-        去重按「有事件文本产出」计数：只做副作用、不注入事件的玩法（如 calling 的通知）
-        每次触发都结算。
-        """
+        """按玩法声明的时机结算产出，时机不匹配就留给另一个入口。"""
         if not self._agent or name in self._outcomes_done:
             return
         spec = outcome.outcome_for(name)

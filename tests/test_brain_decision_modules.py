@@ -1,8 +1,4 @@
-"""决策模块测试：工具轮次预算与取消、摘要流水线分支、空响应重试、流式入口接线。
-
-这些失败模式（轮次耗尽后丢产出、空响应不重试、摘要退回拼接）不看界面也能判定，
-因此单独守住，不依赖端到端跑桌宠。
-"""
+"""决策模块测试：工具轮次预算与取消、摘要流水线分支、空响应重试、流式入口接线。"""
 
 import logging
 import threading
@@ -679,12 +675,7 @@ class TestToolLoopImages:
 
 
 class TestToolLoopSpeechBoundaries:
-    """工具轮次必须逐轮断句。
-
-    每轮模型输出都是语义独立的一段：不在轮次边界收句，本轮最后一条 Speech 会
-    带着「未收尾」状态跨过整个工具执行空档，下一轮的 chunk 到达时气泡仍在同一句里，
-    两句就被拼进同一个气泡。
-    """
+    """工具轮次逐轮断句，不把相邻两轮的话拼进同一气泡。"""
 
     def test_each_tool_round_closes_its_sentence(self):
         # 两轮工具 + 最后一轮收尾，每轮都吐一句 Speech
@@ -1002,7 +993,7 @@ class TestEntrypointRetry:
         assert fake.temperatures == [None, repair_module.RETRY_TEMPERATURE]
 
     def test_length_truncation_disables_thinking_on_repair(self, monkeypatch):
-        """预算被思考吃光（finish_reason=length）时，修复轮才关思考并随之降预算。"""
+        """finish_reason=length 时修复轮关闭思考，并调低预算。"""
         reasons = ["length", None]
 
         def factory(text):

@@ -9,7 +9,7 @@ from pet.config import config
 
 @pytest.fixture(autouse=True)
 def _clean_action_section_cache():
-    """用例间共享 `_action_section` 缓存，进出都清一次，避免配置串味。"""
+    """`_action_section` 缓存在用例间共享，进出各清一次。"""
     prompts.invalidate_action_section()
     yield
     prompts.invalidate_action_section()

@@ -1,8 +1,4 @@
-"""工具轮次：执行 LLM 请求的工具并循环，直到模型不再请求工具。
-
-留在 brain 内不上提 agent：轮次预算、分组激活与最终行为解析都属于「一次决策」的编排，
-会话能力通过 ToolSession 注入。
-"""
+"""工具轮次：执行 LLM 请求的工具并循环，直到模型不再请求工具。"""
 
 import json
 import logging
@@ -24,22 +20,18 @@ _DEFAULT_FAILURE_HINT = DEFAULT_FAILURE_HINT
 
 
 class ToolSession(Protocol):
-    """工具轮次需要的会话能力：轮次策略、工具开关、分组激活与流式回传。
+    """工具轮次需要的会话能力：轮次策略、工具开关、分组激活与流式回传。"""
 
-    三个策略常量由会话提供，测试与将来的多策略实现都改这里，不改轮次实现。
-    `executor` 返回 `ToolResult`，`stream` 返回 (原始输出文本, tool_calls 表)。
-    """
-
-    # 元工具（工具发现/觅食/游戏类）不消耗实际工具调用轮次
+    # 元工具
     meta_tool_names: frozenset
 
-    # 元工具调用安全上限：元工具不占配额，需要独立上限防死循环
+    # 元工具调用安全上限
     meta_tool_max_rounds: int
 
-    # 只读回忆类工具：结果本就在记忆库里，无需再写 Memory 行
+    # 只读回忆类工具
     recall_tool_names: frozenset
 
-    # 模型是否支持视觉；工具返回的图片只在此为真时进入下一轮消息
+    # 模型是否支持视觉；
     has_vision: bool
 
     def tools_param(self, enable_tools: Optional[bool]) -> Optional[list]: ...
@@ -64,12 +56,10 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
                   speech_streamed: bool = False,
                   enable_tools: Optional[bool] = None,
                   thinking: Optional[bool] = None) -> BehaviorOutput:
-    """tool_search / list_groups 等元工具不消耗 max_rounds 配额，
-    仅当至少执行了一个非元工具时，才计入一轮。
-    """
+    """元工具调用不消耗 max_rounds 配额，只有执行了非元工具才计入一轮。"""
     executor = session.executor()
     current_messages = list(messages)
-    final_instruction_added = False  # 最终轮精简指令是否已追加
+    final_instruction_added = False
 
     # 仅当 Speech 被实际流式发送时才标记 speech_streamed=True
     _chunk_invoked = [False]
@@ -95,7 +85,7 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
         if stop == "pressure":
             logger.warning(f"[Behavior] context pressure reached, stop after {real_round} rounds")
             break
-        session.note_progress()  # 每轮工具调用都算进展，长流程不被看门狗误杀
+        session.note_progress()
         meta_round += 1
         display_round += 1
         if meta_round > session.meta_tool_max_rounds:
@@ -116,13 +106,12 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
             speak_aside=getattr(session, "speak_aside", None))
         tool_results = {idx: item for idx, item in zip(sorted_indices, batches)}
 
-        # 判断本轮是否全为元工具调用（不消耗实际轮次配额）
         all_meta = all(
             tool_calls_map[idx]["name"] in session.meta_tool_names
             for idx in sorted_indices
         )
 
-        # 按 index 排序后依次 append（保持顺序一致性）
+        # 按 index 排序后依次 append
         round_images = []
         repeat_notes = []
         for idx in sorted_indices:
@@ -178,7 +167,6 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
             real_round += 1
             budget.note_round()
 
-        # 回忆结果衔接：想起的内容已在库里，避免模型再写一遍 Memory 行
         if used_recall and not recall_instruction_added:
             recall_instruction_added = True
             current_messages.append({
@@ -186,7 +174,7 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
                 "content": "这些是你想起来的记忆，本来就在库里，自然说出来即可，不必再输出 Memory 行"
             })
 
-        # 额度提示：只在第一次追加，之后改同一条消息的正文，避免每轮多一条
+        # 额度提示
         if not all_meta:
             hint = budget.hint_text(current_messages, real_round)
             if hint:
@@ -214,15 +202,11 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
         if _chunk_invoked[0]:
             speech_streamed = True
 
-        # 每轮输出都是语义独立的一段：不在轮次边界断句，下一轮的 Speech
-        # 会接在没有收尾的上一句里，两句拼进同一个气泡。
-        # 调用方的 on_stream_end 自带「本句是否已开头」的守卫，没有副作用。
         if on_stream_end:
             on_stream_end()
 
         if not new_tool_calls:
-            # LLM 不再请求工具，解析最终行为。空解析保持为空：兜底 sit 由入口在
-            # 修复轮之后补，否则 sit 会让空响应看起来非空
+            # LLM 不再请求工具，解析最终行为。
             result = parse_behavior(content, action_fallback=False)
             result.speech_streamed = speech_streamed
             result.used_tools = real_round > 0

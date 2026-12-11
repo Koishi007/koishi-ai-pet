@@ -35,11 +35,7 @@ except ImportError:
 
 
 def _get_volume():
-    """获取 Windows 系统主音量端点接口（IAudioEndpointVolume），取不到返回 None。
-
-    无声卡、远程桌面会话、CI 机器上没有默认渲染设备，pycaw 抛 COMError；
-    返回 None 后音量键走 pynput 媒体键回退。
-    """
+    """获取 Windows 系统主音量端点接口，取不到返回 None。"""
     try:
         return AudioUtilities.GetSpeakers().EndpointVolume
     except Exception:
@@ -78,7 +74,6 @@ class MusicBubble(QWidget):
         self._is_paused = False  # 播放/暂停图标切换
         self._is_muted = False   # 静音/取消静音图标切换
         self._keyboard = KeyboardController() if _HAS_PYNPUT else None
-        # Windows 主音量接口（pycaw），不可用时音量键回退 pynput 媒体键
         self._volume = _get_volume() if _HAS_PYCAW else None
         if self._volume is not None:
             try:

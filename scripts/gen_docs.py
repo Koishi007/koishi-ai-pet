@@ -1,18 +1,5 @@
 #!/usr/bin/env python3
-"""从代码生成 docs/reference/*.md —— 参考类文档的唯一真源是代码本身。
-
-用法：
-    python scripts/gen_docs.py            # 生成 / 刷新 docs/reference/
-    python scripts/gen_docs.py --check    # 只校验与代码是否一致（CI 用），不一致退出码 1
-
-取数方式分两类：
-  * 运行时导入：配置项（pet.config._KEY_META）、动作表（pet.action.registry.REGISTRY）、
-    提示词块（pet.brain.prompts）——这几个模块是纯 Python，导入无副作用；
-  * 静态解析（ast）：粒子特效、内置工具、设置界面页签——这些要么依赖 Qt/重依赖，
-    要么需要读调用字面量，静态解析比导入更安全、更快。
-
-生成文件里不含时间戳/版本号：内容必须只由代码决定，否则 --check 会永远报脏。
-"""
+"""从代码生成 docs/reference/*.md；--check 校验文档与代码是否一致。"""
 
 import argparse
 import ast
@@ -38,9 +25,7 @@ def _bootstrap() -> None:
 
     tmp = tempfile.mkdtemp(prefix="koishi-docs-")
     atexit.register(shutil.rmtree, tmp, ignore_errors=True)
-    # settings.json 落盘位置由 APPDATA / XDG_CONFIG_HOME 决定，强制指向空临时目录：
-    # 文档必须只由代码决定，否则会把开发者本机 settings.json 里的自定义值（调度间隔、
-    # 交互提示词等）写进文档，别人机器上 --check 必然报脏。这里不能用 setdefault。
+    # APPDATA / XDG_CONFIG_HOME 强制指向空临时目录，文档只由代码决定
     os.environ["APPDATA"] = tmp
     os.environ["XDG_CONFIG_HOME"] = tmp
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -52,10 +37,6 @@ def _bootstrap() -> None:
     sys.modules.setdefault("pet.crash_reporter", stub)
 
 
-# --------------------------------------------------------------------------- #
-# 取数：运行时导入
-# --------------------------------------------------------------------------- #
-
 def load_config_meta() -> dict:
     """配置项元数据（pet/config.py 的 _KEY_META，唯一真源）。"""
     from pet.config import _KEY_META
@@ -64,12 +45,7 @@ def load_config_meta() -> dict:
 
 
 def load_settings_tabs() -> list[tuple[str, list[str]]]:
-    """设置界面页签 → 该页签按顺序列出的配置键（读零依赖数据模块）。
-
-    页签归属是手写的，和 _KEY_META 的 category 不是同一维度（例如
-    MEMORY_* 的 category 是 memory，却显示在「行为」页），统一声明在
-    pet/ui/settings_spec.py 的 TAB_SPECS 里，界面与文档共用一份。
-    """
+    """设置界面页签 → 该页签按顺序列出的配置键，取自 pet/ui/settings_spec.py 的 TAB_SPECS。"""
     from pet.ui.settings_spec import TAB_SPECS
 
     return [(label, list(keys)) for label, keys in TAB_SPECS]
@@ -116,10 +92,7 @@ def load_prompts() -> dict:
 
 
 def _prompt_combos() -> list[tuple[str, str]]:
-    """合法 mode/task 组合白名单。
-
-    它是 build_system_prompt 的函数局部变量（不是模块常量），只能从源码里取。
-    """
+    """合法 mode/task 组合白名单，取自 build_system_prompt 的局部变量 _VALID_COMBOS。"""
     tree = ast.parse(_read(pet_path("brain", "prompts.py")))
     for node in _walk_source_order(tree):
         if isinstance(node, ast.Assign) and _assign_name(node) == "_VALID_COMBOS":
@@ -158,17 +131,12 @@ def _reference_name(obj, module) -> str:
     return repr(obj)[:60]
 
 
-# --------------------------------------------------------------------------- #
-# 取数：静态解析
-# --------------------------------------------------------------------------- #
-
 def pet_path(*parts: str) -> Path:
     return ROOT / "pet" / Path(*parts)
 
 
 def _read(path: Path) -> str:
-    # utf-8-sig：仓库里有带 BOM 的源文件（如 pet/tools/registry.py），
-    # 用 utf-8 读会把 BOM 留在首行导致 ast.parse 失败
+    # 源文件可能带 BOM，按 utf-8-sig 读
     return path.read_text(encoding="utf-8-sig")
 
 
@@ -226,11 +194,7 @@ def _unparse(node: ast.AST) -> str:
 
 
 def load_tools() -> dict:
-    """内置工具：分组常量 + register()/add_method() 调用（静态解析）。
-
-    不走运行时加载，是因为 pet/tools/__init__.py 会在首次加载时 pip 安装工具私有依赖，
-    且部分工具引用 playwright 等重依赖，文档生成不应触发这些副作用。
-    """
+    """内置工具：分组常量 + register()/add_method() 调用，静态解析。"""
     tools: list[dict] = []
     for init in sorted((ROOT / "pet" / "tools").glob("*/__init__.py")):
         tree = ast.parse(_read(init))
@@ -522,10 +486,6 @@ def _group_name(value) -> str:
         return "/".join(str(item) for item in value)
     return str(value)
 
-
-# --------------------------------------------------------------------------- #
-# 渲染
-# --------------------------------------------------------------------------- #
 
 def _table(headers: list[str], rows: list[list[str]]) -> str:
     out = ["| " + " | ".join(headers) + " |", "|" + "|".join(["---"] * len(headers)) + "|"]
@@ -967,10 +927,6 @@ def render_prompt_blocks(data: dict) -> str:
     ]
     return "\n".join(lines)
 
-
-# --------------------------------------------------------------------------- #
-# 入口
-# --------------------------------------------------------------------------- #
 
 def render_all() -> dict[Path, str]:
     """生成所有参考文档：{相对路径: 内容}。"""

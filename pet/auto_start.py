@@ -1,9 +1,4 @@
-"""开机自启管理 — 跨平台支持 Windows / macOS / Linux。
-
-- Windows: 写入注册表 HKCU\\...\\Run
-- macOS:   创建 ~/Library/LaunchAgents/ai.koishi.deskpet.plist
-- Linux:   创建 ~/.config/autostart/deskpet.desktop (XDG Autostart)
-"""
+"""开机自启管理，按平台写注册表 Run 项、LaunchAgents plist 或 XDG autostart 文件。"""
 
 import logging
 import os

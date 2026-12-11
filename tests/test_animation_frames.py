@@ -13,7 +13,7 @@ class TestBuildTickPlan:
         assert plan == [54, 6]
 
     def test_indivisible_split_stays_even(self):
-        # 8 帧 / 90 tick：逐帧独立取整会得到 11×7 + 13，累计取整只差 1 tick
+        # 8 帧 / 90 tick：累计取整后各帧 tick 数相差不超过 1
         plan = PetAnimator._build_tick_plan({"tick_counts": 90, "frame_ratios": [0.125] * 8}, 8)
         assert sum(plan) == 90
         assert max(plan) - min(plan) <= 1
@@ -168,7 +168,7 @@ class TestBreathWiring:
         breath = animator._load_action("sleep")["breath"]
         assert breath["amplitude"] == 0
         assert breath["scale_x"] > 1.0 > breath["scale_y"]
-        # 躺姿素材满宽（511/512），X 张太多会横向切边
+        # 躺姿素材宽 511/512，X 轴放大会横向切边
         assert breath["scale_x"] <= 1.02
 
     def test_pose_emitted_at_peak_and_reset(self, animator):

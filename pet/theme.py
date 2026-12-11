@@ -62,7 +62,7 @@ MONO_FONTS = ("Cascadia Mono", "JetBrains Mono", "Consolas", "Microsoft YaHei UI
 # QSS 用的字面量，避免模块级拼接调用
 MONO_FONT_CSS = '"Cascadia Mono", "JetBrains Mono", "Consolas", "Microsoft YaHei UI"'
 
-# 终端暗色板：与手绘皮肤分离，值保持不变
+# 终端暗色板，与手绘皮肤分开
 TERMINAL_BG = "#17191a"
 TERMINAL_PANEL = "#1f2224"
 TERMINAL_CODE_BG = "#101213"

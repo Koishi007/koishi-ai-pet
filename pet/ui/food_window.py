@@ -11,10 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 class FoodWindow(QWidget):
-    """无边框置顶的 emoji 食物悬浮窗，鼠标穿透，带淡入与浮动动画。
-
-    不包含任何行为逻辑：只负责展示，出现/消失由 FoodManager 驱动。
-    """
+    """无边框置顶的 emoji 食物悬浮窗，鼠标穿透，出现与消失由 FoodManager 驱动。"""
 
     def __init__(self, emoji: str, x: int, y: int, parent=None):
         super().__init__(parent)

@@ -1,7 +1,4 @@
-"""Gemini 通道的编码、结束原因映射与流式解码。
-
-用最小替身覆盖编码与映射逻辑，不依赖真实 SDK 的类型与网络。
-"""
+"""Gemini 通道的编码、结束原因映射与流式解码，用最小替身替代真实 SDK。"""
 
 from types import SimpleNamespace
 

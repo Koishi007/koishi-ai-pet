@@ -175,8 +175,6 @@ class FileBubble(QWidget):
 
         self._layout.addWidget(self._panel)
 
-    # 公开接口
-
     def show_files(self, refs: tuple[FileRef, ...], timeout_s: int | None = None):
         """显示文件摘要与动作按钮；重复调用复用同一实例，内容整体替换。"""
         self._show(refs, busy=False, timeout_s=timeout_s)
@@ -220,8 +218,6 @@ class FileBubble(QWidget):
         self._hide_anim.setEasingCurve(QEasingCurve.Type.InCubic)
         self._hide_anim.finished.connect(self.hide)
         self._hide_anim.start()
-
-    # 渲染
 
     def _render_body(self, paths: list[str] | None = None):
         while self._body.count():
@@ -269,11 +265,7 @@ class FileBubble(QWidget):
             self._rows[index].setText(describe_ref(self._refs[index], note))
 
     def _available_actions(self) -> list[tuple[str, str, bool]]:
-        """返回（动作 id, 按钮文案, 是否可用）：核心两条在前，工具动作在后。
-
-        依赖图片的核心动作在视觉关闭时置灰并标注原因（设计文档 §4.4）；
-        `accepts` 与 kind 不匹配，或内容读取关闭且动作需要内容时，工具动作不出现（设计文档 §5.1）。
-        """
+        """返回动作列表，每项为 (动作 id, 按钮文案, 是否可用)，核心两条在前。"""
         kinds = {ref.kind for ref in self._refs}
         has_text = "text" in kinds
         has_image = "image" in kinds
@@ -335,8 +327,6 @@ class FileBubble(QWidget):
         if self.isVisible():
             self._render_buttons()
 
-    # 交互
-
     def _on_cancel(self):
         """取消：收起气泡，不读内容、不发请求。"""
         logger.info("[FileBubble] cancelled")
@@ -356,8 +346,6 @@ class FileBubble(QWidget):
         self.hide_bubble()
         logger.info("[FileBubble] idle timeout")
         self.idle_timeout.emit()
-
-    # 跟随与显示
 
     def _follow_pet(self):
         if self._pet_window and self.isVisible():

@@ -35,7 +35,6 @@ logger = logging.getLogger(__name__)
 _PAGE_SIZES = [20, 50, 100]
 _DEFAULT_PAGE_SIZE = 50
 
-# 级别颜色映射
 _LEVEL_COLORS = {
     "L1": theme.DANGER,
     "L2": theme.PRIMARY,
@@ -52,12 +51,10 @@ class MemoryWindow(QWidget):
         self._memory_store = agent.memory_store if agent else None
         self.force_close = False
 
-        # 分页状态
         self._page = 0
         self._page_size = _DEFAULT_PAGE_SIZE
         self._total = 0
 
-        # 筛选状态
         self._filter_level = ""
         self._filter_importance = 0
         self._filter_search = ""
@@ -65,7 +62,6 @@ class MemoryWindow(QWidget):
         self._filter_start_date = ""
         self._filter_end_date = ""
 
-        # 当前选中记忆
         self._selected_ids: set[int] = set()
 
         self._setup_window()
@@ -95,8 +91,6 @@ class MemoryWindow(QWidget):
         ensure_taskbar_icon(self)
         self._refresh_data()
 
-    # 标题栏相关
-
     def closeEvent(self, event):
         if self.force_close:
             event.accept()
@@ -104,15 +98,12 @@ class MemoryWindow(QWidget):
             self.hide()
             event.ignore()
 
-    # UI 搭建
-
     def _setup_ui(self):
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 6, 14 + theme.SHADOW_WINDOW,
                                 14 + theme.SHADOW_WINDOW)
         root.setSpacing(4)
 
-        # 标题栏
         header = QWidget()
         header.setObjectName("LogHeader")
         header.setFixedHeight(theme.TITLE_BAR_H)
@@ -135,7 +126,6 @@ class MemoryWindow(QWidget):
 
         root.addWidget(header)
 
-        # 滚动区域
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -160,7 +150,6 @@ class MemoryWindow(QWidget):
         scroll.setWidget(scroll_inner)
         root.addWidget(scroll, 1)
 
-        # 分页条（固定在底部）
         self._build_pagination_bar(root)
 
     def _build_filter_bar(self, parent_layout):
@@ -170,7 +159,6 @@ class MemoryWindow(QWidget):
 
         row1 = QHBoxLayout()
 
-        # 级别筛选按钮组
         self._label_level = QLabel("级别:")
         self._label_level.setStyleSheet(f"font-size: 12px; color: {theme.INK};")
         row1.addWidget(self._label_level)
@@ -188,7 +176,6 @@ class MemoryWindow(QWidget):
 
         row1.addSpacing(12)
 
-        # 重要性筛选
         self._label_imp = QLabel("重要性:")
         self._label_imp.setStyleSheet(f"font-size: 12px; color: {theme.INK};")
         row1.addWidget(self._label_imp)
@@ -207,7 +194,6 @@ class MemoryWindow(QWidget):
         row1.addSpacing(12)
         row1.addStretch()
 
-        # 类别筛选：与第二行「每页」右对齐
         self._label_cat = QLabel("类别:")
         self._label_cat.setStyleSheet(f"font-size: 12px; color: {theme.INK};")
         row1.addWidget(self._label_cat)
@@ -406,8 +392,6 @@ class MemoryWindow(QWidget):
         layout.addStretch()
         parent_layout.addWidget(wrapper)
 
-    # 数据加载
-
     def _load_categories(self):
         """按代码内定义的类别填充下拉，保留当前选择。"""
         self._category_combo.blockSignals(True)
@@ -502,8 +486,6 @@ class MemoryWindow(QWidget):
             else:
                 btn.setVisible(False)
 
-    # 筛选事件
-
     def _on_filter_level(self, key: str):
         self._filter_level = key
         self._page = 0
@@ -568,8 +550,6 @@ class MemoryWindow(QWidget):
         self._refresh_data()
         self._clear_detail()
 
-    # 分页事件
-
     def _on_prev_page(self):
         if self._page > 0:
             self._page -= 1
@@ -591,8 +571,6 @@ class MemoryWindow(QWidget):
             self._page = target
             self._refresh_data()
             self._clear_detail()
-
-    # 表格选中
 
     def _on_checkbox_toggled(self, memory_id: int, state: int):
         if state == Qt.CheckState.Checked.value:
@@ -693,8 +671,6 @@ class MemoryWindow(QWidget):
         self._dirty = True
         self._btn_save.setEnabled(True)
 
-    # 操作
-
     def _on_save(self):
         if not self._current_detail_id:
             return
@@ -754,8 +730,6 @@ class MemoryWindow(QWidget):
         except Exception as e:
             notify(self, title="删除失败", text=str(e), warning=True)
 
-    # 窗口拖拽
-
     def _header_press(self, event):
         self._drag_pos = event.globalPosition().toPoint()
 
@@ -764,8 +738,6 @@ class MemoryWindow(QWidget):
             delta = event.globalPosition().toPoint() - self._drag_pos
             self.move(self.pos() + delta)
             self._drag_pos = event.globalPosition().toPoint()
-
-    # 圆角背景
 
     def paintEvent(self, event):
         paint_ink_frame(self)

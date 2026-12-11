@@ -34,7 +34,7 @@ def _decode_prefix(raw: bytes) -> str:
 
 class FileOpsTool:
     def _check_path(self, path: str) -> str:
-        # realpath 解析 symlink / junction：否则允许目录内的链接可指向外部造成逃逸
+        # realpath 解析 symlink 与 junction，链接不能绕过校验
         return check_write_path(path)
 
     _PAGE_SIZE = 50

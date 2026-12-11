@@ -1,7 +1,4 @@
-"""本地兜底决策：LLM 不可用或抢锁失败时的降级产出。
-
-只产出 Action 与台词，不带 Summary。
-"""
+"""本地兜底决策：LLM 不可用或调用失败时只产出 Action 台词。"""
 
 import logging
 import random

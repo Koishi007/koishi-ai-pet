@@ -174,11 +174,7 @@ def display_argv(argv: list[str]) -> str:
 def run(argv: list[str], cwd: str = "", timeout_s: float = 30,
         env: dict | None = None, max_capture_bytes: int = 131072,
         on_output=None, on_start=None) -> RunResult:
-    """执行一条命令，捕获两路输出；超时终止整个进程树。
-
-    on_output(stream, text) 按整行回传，text 一定以换行结尾，界面不必再拼行；
-    on_start(pid) 在子进程创建后立即回传，供编排层在退出时终止孤儿进程。
-    """
+    """执行一条命令并捕获两路输出，超时终止整个进程树。"""
     started = time.monotonic()
     kwargs: dict = {}
     if os.name == "nt":
@@ -348,10 +344,7 @@ def decode_capture(raw: bytes, truncated: bool = False) -> str:
 
 
 def truncate_streams(stdout: str, stderr: str, max_chars: int) -> tuple[str, bool]:
-    """按两流合计上限截断，返回 (body, 是否截断)。
-
-    每流配额 max_chars // 2，配额内头占 3/4、尾占 1/4，结余不转移给另一流。
-    """
+    """按两流合计上限截断，返回 (body, 是否截断)。"""
     quota = max(1, int(max_chars) // 2)
     out_text, out_truncated = _truncate_one(stdout, quota)
     err_text, err_truncated = _truncate_one(stderr, quota)

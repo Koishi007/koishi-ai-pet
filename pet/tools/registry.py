@@ -41,16 +41,11 @@ class ToolDef:
 
 @dataclass(frozen=True)
 class ToolCommand:
-    """工具注册的终端命令。
-
-    rows 是帮助里逐行展示的 (用法, 说明)，子命令各占一行；examples 是帮助末尾的
-    示例行；resolve 把命令后的参数文本翻成 (方法名, 参数)，参数不合法时抛 ValueError，
-    由调用方转成用法提示；    words 是第一个参数的候选，values 是「子命令 → 位置参数候选」，flags 是选项名，
-    paths 表示参数按程序名与路径补全，aliases 是命令别名。
-    """
+    """工具注册的终端命令。"""
 
     name: str
     rows: tuple[tuple[str, str], ...]
+    # 参数文本转成方法名与参数字典，不合法时抛 ValueError
     resolve: Callable[[str], tuple[str, dict]]
     words: tuple[str, ...] = ()
     paths: bool = False
@@ -268,12 +263,7 @@ class ToolRegistry:
     def add_file_action(self, tool_name: str, action_id: str, label: str,
                         handler: Callable, accepts: str = "any",
                         needs_content: bool = True):
-        """注册一个文件动作：拖入文件后由文件气泡渲染成按钮。
-
-        accepts 取值：text（需要可读文本）、image（需要可解码图片）、any（只要有元信息）。
-        needs_content 为真时该动作跟随内容读取开关隐藏，只需文件名与路径的动作传 False。
-        handler 签名 (files: list[FileRef]) -> {"ok": bool, "summary": str}，一次调用收到全部文件。
-        """
+        """注册文件动作：accepts 取 text、image 或 any，拖入文件后由文件气泡渲染成按钮。"""
         tool = self._tools[tool_name]
         tool.file_actions.append({"tool": tool_name, "id": action_id, "label": label,
                                   "handler": handler, "accepts": accepts,
@@ -297,11 +287,7 @@ class ToolRegistry:
                     aliases: tuple[str, ...] = (),
                     flags: tuple[str, ...] = (),
                     values: dict[str, tuple[str, ...]] = None) -> None:
-        """注册一条终端命令，由终端窗口按冒号前缀分发。
-
-        命令不直接调工具内部实现：resolve 只把参数文本翻成方法名与参数，
-        实际调用走 ToolExecutor。工具被关闭时命令不再出现。
-        """
+        """注册终端命令，由终端窗口按冒号前缀分发；resolve 只解析参数，调用走 ToolExecutor。"""
         with self._lock:
             if tool_name not in self._tools:
                 raise KeyError(f"未注册的工具：{tool_name}")
@@ -406,7 +392,6 @@ class ToolRegistry:
                 "搜索返回的分组会在后续请求中自动变为可用。"
                 "命中后必须直接调用返回的函数，不要为同一件事重复搜索。"
                 "单次最多返回 5 个工具；无匹配时返回全部分组清单，请换个词再搜。"
-                "提示：要浏览全部工具用 list_groups。"
             ),
             handler=self._tool_search_search,
             args={
@@ -743,11 +728,7 @@ class ToolRegistry:
 
     def _recall_browse(self, start_date: str = "", end_date: str = "",
                        keyword: str = "", page: int = 1, **_) -> dict:
-        """recall__browse 工具实现。
-
-        **_ 吞掉模型多传的未声明参数：executor 会把 schema 外的键原样透传给
-        handler，缺少它时一个多余参数就会让整次调用 TypeError 失败。
-        """
+        """recall__browse 工具实现；**_ 吞掉模型多传的未声明参数。"""
         TOOL_CTX.play_action_frame("read", 0)
         store = TOOL_CTX.provider("memory")
         if store is None:
@@ -986,11 +967,7 @@ class ToolRegistry:
     }
 
     def to_tool_specs(self, groups: set[str] | None = None) -> list[dict]:
-        """把已注册工具转换成与协议无关的工具声明。
-
-        Args:
-            groups: 指定分组集合，None 表示返回全部已启用工具。
-        """
+        """把已注册工具转换成与协议无关的工具声明。"""
         game_args = self._game_play_args_schema()
         tools = []
         for tool in self.enabled_tools:
@@ -1046,3 +1023,4 @@ TOOL_REGISTRY = ToolRegistry()
 def food_tool_available() -> bool:
     """觅食工具是否已注册且启用；贴边时该工具被禁用。"""
     return TOOL_REGISTRY.get_tool("food") is not None and TOOL_REGISTRY.is_enabled("food")
+

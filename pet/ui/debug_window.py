@@ -601,7 +601,7 @@ class DebugWindow(QWidget):
             self._trim_reasoning()
 
     def _append_reasoning(self, text: str) -> None:
-        """末尾追加；原本在底部才跟随滚动，用户上翻时不抢视图。"""
+        """末尾追加；视图停在底部时跟随滚动，用户上翻时不抢视图。"""
         bar = self.reasoning_output.verticalScrollBar()
         follow = bar.value() >= bar.maximum() - 4
         saved = bar.value()

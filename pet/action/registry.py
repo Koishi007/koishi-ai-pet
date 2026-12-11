@@ -48,11 +48,7 @@ def target_sequence_duration() -> int:
 
 
 def min_action_count() -> int:
-    """动作序列的最少动作数，基于目标总时长动态计算。
-
-    除数由 config.LLM_ACTION_MIN_DIVISOR 控制（默认 25）：
-    数值越大，单个动作平均时长越长，动作数下限越低。
-    """
+    """动作序列的最少动作数，基于目标总时长动态计算。"""
     return max(4, math.ceil(target_sequence_duration() / config.LLM_ACTION_MIN_DIVISOR))
 
 
@@ -89,11 +85,7 @@ class ActionDef:
 
 
 def _build_duration_registry() -> dict[str, ActionDef]:
-    """动态构建 REGISTRY，duration 范围和示例根据当前调度间隔生成。
-
-    generate_action_section() 调用时也会重新读取 config，
-    所以 settings.json 修改后 prompt 中的范围也会即时更新。
-    """
+    """动态构建 REGISTRY，duration 范围与示例按当前调度间隔生成。"""
     result = {
         "drive": ActionDef(
             name="drive",

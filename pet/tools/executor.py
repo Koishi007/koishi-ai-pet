@@ -173,7 +173,7 @@ class ToolExecutor:
             box: dict[str, Any] = {}
 
             def _runner() -> None:
-                # 捕获 BaseException 以匹配原 ThreadPoolExecutor future 的语义
+                # 子线程异常写入 box，BaseException 一并捕获
                 TOOL_CTX.set_call_id(call.id)
                 try:
                     box["data"] = method.handler(**validated_args)

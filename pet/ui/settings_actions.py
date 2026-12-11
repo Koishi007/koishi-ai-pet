@@ -143,8 +143,6 @@ class SettingsActions(QObject):
         edit = w.alt_model_edit if profile == "alternative" else w.model_edit
         edit.setText(model_id)
 
-    # LLM 连通性
-
     def test_llm(self) -> None:
         w = self.widgets
         if self.probes.running("llm"):
@@ -297,8 +295,6 @@ class SettingsActions(QObject):
         w.btn_mem_test.setEnabled(True)
         w.btn_merge_test.setEnabled(True)
 
-    # 手动汇总事件记忆
-
     def manual_merge(self) -> None:
         w = self.widgets
         if self.probes.running("merge"):
@@ -355,8 +351,6 @@ class SettingsActions(QObject):
             self._msg("汇总完成",
                       f"没有写入任何分组。\n{note}" if note else "没有写入任何分组。")
 
-    # 热键录制
-
     def capture_hotkey(self) -> None:
         from pynput import keyboard
 
@@ -396,8 +390,6 @@ class SettingsActions(QObject):
         self.widgets.hotkey_display.setText(key_name)
         self.widgets.capture_btn.setText("录制")
 
-    # 语音连接测试
-
     def test_voice_connection(self) -> None:
         w, f = self.widgets, self.form.fields
         app_id = f["XF_APPID"].text().strip() if "XF_APPID" in f else ""
@@ -427,8 +419,6 @@ class SettingsActions(QObject):
             w.voice_test_output.append("❌ 连接失败，请检查凭证是否正确。")
             w.voice_label_test.setText("❌ 失败")
         w.voice_btn_test.setEnabled(True)
-
-    # 模型列表
 
     def fetch_models(self, profile: str = "primary") -> None:
         w, f = self.widgets, self.form.fields

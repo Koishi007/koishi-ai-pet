@@ -1,11 +1,4 @@
-"""游戏面板基类 — 通用无边框窗口框架 + 统一渲染入口 + 用户手动收场。
-
-子类继承 GamePanelBase，只需：
-  - 覆写 TITLE / WIDTH / HEIGHT
-  - 实现 _build_content(layout)：构建游戏特定 UI（须创建 self._message 供 render 更新）
-  - 实现 _render_game(payload)：渲染游戏特定内容（waiting 已解析到 self._waiting）
-  - 实现用户交互（点击时调用 GAME.submit(game_name, payload)）
-"""
+"""游戏面板基类：无边框窗口框架、统一渲染入口与用户手动收场。"""
 
 import logging
 

@@ -178,11 +178,7 @@ class TestSwingController:
 
 
 def _bottom_half_centroid_x(swing: float) -> float:
-    """渲染 `swing` 度后取下半部分黑色像素的 x 重心，用于判定身体偏向。
-
-    画布用白底，render 时跳过窗口背景（默认的 DrawWindowBackground 会把
-    整个画布涂成不透明，无法分辨内容）。
-    """
+    """渲染 swing 度后取下半部分黑色像素的 x 重心，用于判定身体偏向。"""
     label = _SpriteLabel()
     label.resize(125, 125)
     pm = QPixmap(125, 125)

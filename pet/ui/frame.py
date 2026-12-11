@@ -10,10 +10,7 @@ def paint_ink_frame(widget, *, fill: str = theme.PAPER,
                     radius: int = theme.RADIUS_XL,
                     border: int = theme.BORDER,
                     shadow: int = theme.SHADOW_WINDOW) -> None:
-    """在窗口矩形内绘制偏移投影、圆角卡片与墨色描边。
-
-    卡片右、下各留出 shadow 像素给投影，窗口外框尺寸不变。
-    """
+    """在窗口矩形内绘制偏移投影、圆角卡片与墨色描边，右侧与下方各留 shadow 像素。"""
     painter = QPainter(widget)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     inset = border / 2

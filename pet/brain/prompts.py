@@ -11,7 +11,7 @@ from pet.tools.registry import TOOL_REGISTRY, food_tool_available
 
 logger = logging.getLogger(__name__)
 
-# context_builder._build_system 用于注入感受描述的错点标记
+# context_builder._build_system 用于注入感受描述的锚点标记
 FEELING_MARKER = "<<FEELING>>"
 
 
@@ -176,11 +176,7 @@ _EMOTION_LIST = ", ".join(EMOTIONS)
 
 
 class _Lazy:
-    """延迟求值包装器，避免 lambda 闭包陷阱，首次求值后缓存。
-
-    缓存让这段文本在整个进程内保持稳定——system 前缀逐轮不变才能命中
-    prompt 缓存。配置变更后由调用方显式 `invalidate()`，不每轮重算。
-    """
+    """延迟求值包装器：避开 lambda 闭包陷阱，首次求值后缓存以稳定 system 前缀。"""
     def __init__(self, fn):
         self.fn = fn
         self._cached = None
@@ -454,10 +450,7 @@ _TASK_SECTIONS = {
 
 
 def build_attention_hint(rounds: int, thresholds: list[int]) -> str:
-    """按连续未互动轮次生成求关注提示；未达阈值返回空串。
-
-    分级递进：达到第 i 档阈值时，提示强度随档位提升。
-    """
+    """按连续未互动轮次生成求关注提示；未达阈值返回空串，档位越高提示越强。"""
     if not thresholds or rounds < thresholds[0]:
         return ""
     level = 0
@@ -479,14 +472,7 @@ def build_attention_hint(rounds: int, thresholds: list[int]) -> str:
 
 def build_system_prompt(mode: str, task: str, include_feeling_marker: bool = True,
                         docked: bool = False) -> str:
-    """分层组装 system prompt。
-
-    Args:
-        mode: "autonomous_vision" | "autonomous_non_vision" | "chat_vision" | "chat_non_vision" | "interact"
-        task: "autonomous" | "chat" | "interact" | "analyze"
-        include_feeling_marker: 是否注入 <<FEELING>> 锚点
-        docked: 贴边时过滤动作表与移动引导
-    """
+    """分层组装 system prompt；mode 与 task 必须是合法组合。"""
     if mode not in _PERCEPTION_SECTIONS:
         raise ValueError(f"Unknown mode: {mode!r}, expected one of {list(_PERCEPTION_SECTIONS)}")
     if task not in _TASK_SECTIONS:

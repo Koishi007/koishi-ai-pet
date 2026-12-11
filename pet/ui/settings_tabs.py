@@ -170,10 +170,7 @@ class SettingsTabs:
         return self._scroll_page(content)
 
     def _mode_block(self) -> QGroupBox:
-        """按调用模式切换内容的固定区块。
-
-        两个模式各自渲染一套连接与模型控件，键互不重叠，按模式显隐。
-        """
+        """按调用模式切换内容的固定区块，两个模式各渲染一套连接与模型控件。"""
         f, w = self.form, self.widgets
         group = QGroupBox("模型连接")
         layout = QVBoxLayout(group)
@@ -331,10 +328,7 @@ class SettingsTabs:
         return group
 
     def on_mode_changed(self, mode: str) -> None:
-        """按调用模式切换区块内容与可用状态。
-
-        两套模式各有自己的控件与配置键，这里只切显隐。
-        """
+        """按调用模式切换区块内容与可用状态。"""
         w = self.widgets
 
         is_local = mode == "local"

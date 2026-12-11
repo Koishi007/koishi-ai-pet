@@ -49,7 +49,6 @@ class ChatBubbleDelegate(QStyledItemDelegate):
 
         rect = option.rect
 
-        # 特殊提示信息处理
         if role == "info":
             painter.setPen(QColor(theme.INK_MUTED))
             font = QFont("Microsoft YaHei", 9)
@@ -60,7 +59,6 @@ class ChatBubbleDelegate(QStyledItemDelegate):
 
         y = rect.y() + self._v_padding
 
-        # 绘制时间和角色名
         is_user = (role == "user")
         role_name = "用户" if is_user else "恋恋"
         time_text = f"{role_name}  {time_str}"
@@ -77,7 +75,6 @@ class ChatBubbleDelegate(QStyledItemDelegate):
         
         y += 16 + self._spacing
 
-        # 准备文本测量
         doc = QTextDocument()
         doc.setDefaultFont(QFont("Microsoft YaHei", 10))
         doc.setPlainText(content)
@@ -92,7 +89,6 @@ class ChatBubbleDelegate(QStyledItemDelegate):
         bubble_w = int(text_width) + 2 * self._h_padding
         bubble_h = int(text_height) + 2 * self._v_padding
 
-        # 计算气泡位置
         if is_user:
             bubble_x = rect.right() - self._h_padding - bubble_w
         else:
@@ -100,7 +96,6 @@ class ChatBubbleDelegate(QStyledItemDelegate):
 
         bubble_rect = QRect(bubble_x, y, bubble_w, bubble_h)
 
-        # 绘制气泡背景
         bubble_color = QColor(theme.ACCENT_SOFT) if is_user else QColor(theme.SURFACE)
         border_color = QColor(theme.INK)
 
@@ -111,7 +106,6 @@ class ChatBubbleDelegate(QStyledItemDelegate):
         painter.setPen(QPen(border_color, theme.BORDER))
         painter.drawPath(path)
 
-        # 绘制文本
         painter.setPen(QColor(theme.INK))
         text_rect = QRect(bubble_x + self._h_padding, y + self._v_padding, int(text_width), int(text_height))
 
@@ -343,11 +337,9 @@ class ChatHistoryWindow(QWidget):
             item.setData(Qt.ItemDataRole.UserRole + 2, content)
             self._content_view.addItem(item)
 
-        # 决定滚动条位置：如果设置了保持滚动位置，且用户之前不在底部，则恢复用户阅读位置
         if preserve_scroll and not was_at_bottom:
             scrollbar.setValue(scroll_pos)
         else:
-            # 否则（在底部、新切换日期或初次打开），滚动到底部
             self._content_view.scrollToBottom()
 
 

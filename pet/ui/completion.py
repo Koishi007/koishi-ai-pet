@@ -43,13 +43,7 @@ class Completion:
 
 @dataclass
 class CompletionContext:
-    """补全所需的上下文；list_dir 返回 [(名字, 是否目录)]。
-
-    local_commands 是冒号命令名（不带前缀），local_subcommands 是命令名到子命令的映射，
-    local_path_commands 表示该命令的参数按系统程序名与路径补全；local_aliases 是别名到
-    命令名的映射，local_flags 是命令名到选项名，local_values 是命令名到「子命令 → 位置
-    参数候选」；shell 为空表示不从变量前缀补环境变量名。
-    """
+    """补全所需的上下文；list_dir 返回 [(名字, 是否目录)]。"""
 
     cwd: str = ""
     case_sensitive: bool = False

@@ -1,10 +1,4 @@
-"""测试公共隔离设施。
-
-以下三处必须在导入任何 pet 模块之前生效：
-1. settings.json 与 settings-schema.json 的落盘位置由 APPDATA 决定，重定向到临时目录
-2. 各存储类通过 pet.db.get_db_path 定位 pet.db，替换为临时库，避免污染真实数据
-3. pet/__init__ 会安装崩溃钩子并改写 logs/startup.state、全局 excepthook，此处用空模块顶替
-"""
+"""测试公共隔离设施：三处重定向必须在导入 pet 模块前生效。"""
 
 import atexit
 import os

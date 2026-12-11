@@ -1,7 +1,4 @@
-"""Google Gemini 通道：消息编码、流式解码、异常映射与思考强度。
-
-google-genai 属于必装依赖，仍只在构造时导入，避免模块级加载 SDK。
-"""
+"""Google Gemini 通道：消息编码、流式解码、异常映射与思考强度。"""
 
 import base64
 import json
@@ -52,16 +49,7 @@ def _finish_of(value) -> str:
 
 
 def encode_contents(messages: list) -> tuple:
-    """中性消息 -> (contents, system_instruction)；工具历史按 function_call 表达。
-
-    function_response 按 name 配对，所以同一轮的同名并行调用只能靠顺序消歧：
-    连续的多条 tool 消息会合并进同一条 user content，保持与 function_call 的
-    出现顺序一致。拆成多条 content 会打断配对序列。
-
-    调用 id 由 stream() 与 complete() 按各自的序号起点生成，历史里可能重复。
-    查函数名时取最近一次出现，保证每条 function_response 对上它自己那一轮的
-    function_call。
-    """
+    """中性消息 -> (contents, system_instruction)；工具历史按 function_call 表达。"""
     system_parts = []
     contents = []
     # 工具调用 id 到 (出现位置, 函数名)：id 跨轮可能重复，按位置取最近一次
@@ -425,10 +413,7 @@ def _map_error(exc: BaseException) -> ProviderError:
 
 
 class _GeminiStream:
-    """包装 SDK 流，按 part 产出 StreamEvent 并透传 close()。
-
-    一个响应块的多个 function_call 排队逐条交出；迭代期异常转成中性错误。
-    """
+    """包装 SDK 流，按 part 产出 StreamEvent 并透传 close()；迭代期异常转成中性错误。"""
 
     def __init__(self, raw):
         self._raw = raw
@@ -484,7 +469,6 @@ class _GeminiStream:
             finish = _finish_of(candidates[0].finish_reason)
         usage = _usage_of(getattr(response, "usage_metadata", None))
         events = calls or [StreamEvent()]
-        # 正文、结束原因与用量挂在最后一条事件上，流结束的判定只在一处
         last = events[-1]
         events[-1] = StreamEvent(
             content=last.content + "".join(content),

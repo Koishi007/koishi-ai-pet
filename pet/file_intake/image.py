@@ -21,14 +21,7 @@ def load_image(path: str, max_pixels: int) -> Image.Image | None:
 
 
 def load_image_with_reason(path: str, max_pixels: int) -> tuple[Image.Image | None, str]:
-    """返回（图片, 失败原因）；成功时原因为空串。
-
-    顺序固定：Image.open 只读文件头，draft 让支持降采样的格式在解码阶段就变小，
-    闸门判的是 draft 之后的尺寸，因此 JPEG 直出照片不会被像素上限误伤。
-
-    像素上限取闸门与 Pillow 解压炸弹阈值中较小者：超过两倍阈值时 Image.open 直接抛错，
-    一倍到两倍之间 Pillow 只发警告并照常打开，这里自行拒绝，避免改动进程级的 warnings 过滤器。
-    """
+    """返回（图片, 失败原因）；成功时原因为空串。"""
     try:
         bomb = Image.MAX_IMAGE_PIXELS
         image = Image.open(path)

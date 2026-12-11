@@ -131,11 +131,7 @@ class FoodManager(QObject):
         return dx, direction
 
     def _dy_info(self, food_ground_y: int) -> tuple[int, int]:
-        """食物底边相对宠物底边的垂直信息：(dy, 建议跳高)。
-
-        dy = 宠物底边 − 食物底边：正值=食物在上方（需 bounce），负值=在下方，≈0=同平面。
-        建议跳高 = dy，钳制到屏幕上边缘（bounce 内部同样钳制）。
-        """
+        """食物底边相对宠物底边的垂直信息：dy 与建议跳高，dy 为宠物底边减食物底边。"""
         pet_ground = self._pet_y + config.PET_HEIGHT
         dy = pet_ground - food_ground_y
         if dy <= 0:

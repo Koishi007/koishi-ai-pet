@@ -18,7 +18,7 @@ TILES = ("brick", "checker", "dots", "stripes", "grid")
 SHAPES = ("circle", "ellipse", "rect")
 DITHERS = ("none", "bayer4")
 
-# 每个 op 的字段表：字段错误时原样回给模型，避免它靠试错猜字段名
+# 每个 op 的字段表，字段错误时原样回给模型
 OP_FIELDS = {
     "point": "x, y, c",
     "line": "x1, y1, x2, y2, c",
@@ -91,10 +91,7 @@ def apply_op(index: np.ndarray, op: dict, palette, default_seed: int = 0) -> Non
 
 
 def apply_mirror_x(index: np.ndarray, op: dict, palette, default_seed: int = 0) -> bool:
-    """按画布中线镜像该 op 的落笔效果；无坐标可镜像时返回 False。
-
-    图元算子按 x' = size - 1 - x 反射后重绘；过程式算子把该 region 的落笔内容翻到镜像区域。
-    """
+    """按画布中线镜像该 op 的落笔效果，无坐标可镜像时返回 False。"""
     size = index.shape[0]
     name = op.get("op")
     if name in PROCEDURAL_OPS:
@@ -113,10 +110,7 @@ def apply_mirror_x(index: np.ndarray, op: dict, palette, default_seed: int = 0) 
 
 
 def mirror_op(op: dict, size: int) -> dict | None:
-    """返回按画布中线左右反射的副本；图元以外的 op 返回 None。
-
-    过程式 op 的镜像不走这里，见 `apply_mirror_x`。
-    """
+    """返回按画布中线左右反射的副本；图元以外的 op 返回 None。"""
     name = op.get("op")
     mirrored = dict(op)
     if name in PRIMITIVE_OPS:

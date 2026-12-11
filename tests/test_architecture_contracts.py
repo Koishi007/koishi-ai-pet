@@ -1,9 +1,4 @@
-"""架构契约测试：把 docs/architecture.md §11/§14 的结构红线变成可执行的 pytest。
-
-只做 AST 与文件系统扫描：不 import 任何 pet 模块，不需要 Qt、数据库、配置与网络。
-规则定义与失败格式见 docs/specs/2026-09-30-agent-oriented-architecture-feedback-design.md。
-allowlist 是待清偿的债，不是白名单：还清一笔就删条目，忘了删由 ARCH000 报出。
-"""
+"""架构契约测试：把 docs/architecture.md §11/§14 的结构红线变成可执行的 pytest。"""
 
 from __future__ import annotations
 
@@ -24,10 +19,6 @@ ADR_TIMEOUT = "docs/decisions/0007-action-timeout-settles.md"
 TOOL_DOC = "docs/tool-development.md"
 ASSET_DOC = "docs/subsystems/assets-pipeline.md"
 
-
-# --------------------------------------------------------------------------
-# 输出结构
-# --------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class ContractViolation:
@@ -101,10 +92,6 @@ class Ledger:
                     yield rule, debt
 
 
-# --------------------------------------------------------------------------
-# 扫描基础设施
-# --------------------------------------------------------------------------
-
 def _module_name(path: Path) -> str:
     rel = path.relative_to(ROOT).with_suffix("")
     parts = list(rel.parts)
@@ -118,10 +105,7 @@ _MODULE_CONTAINERS = (ast.If, ast.Try, ast.With, ast.AsyncWith, ast.For, ast.Asy
 
 
 def _module_statements(tree: ast.Module):
-    """导入期执行的语句：穿过 if/try/with/for 容器，不进函数与类体。
-
-    反向入栈使产出顺序与源码一致，报告里的「首次命中」才符合阅读直觉。
-    """
+    """导入期执行的语句：穿过 if/try/with/for 容器，不进函数与类体。"""
     stack = list(reversed(tree.body))
     while stack:
         node = stack.pop()
@@ -352,10 +336,6 @@ def _roots_of(node: ast.Import | ast.ImportFrom) -> set[str]:
 
 SCANNER = Scanner(PET)
 
-
-# --------------------------------------------------------------------------
-# 规则
-# --------------------------------------------------------------------------
 
 ASSEMBLER = "pet/app.py"
 
@@ -620,7 +600,7 @@ def _is_tool_panel(rel: str) -> bool:
     return len(parts) == 4 and parts[3] == "panel.py"
 
 
-# 平台后端库只属于对应的平台探测模块（精确放行表，杜绝任意 *_detector.py 误放行）
+# 平台后端库只属于对应的平台探测模块，按文件精确放行
 _PLATFORM_BACKENDS = {
     "win32gui": "pet/brain/win_detector.py",
     "win32con": "pet/brain/win_detector.py",
@@ -681,7 +661,7 @@ def rule_arch006(scanner: Scanner):
                             (rel, alias.name))
             elif isinstance(node, ast.Attribute):
                 if not _private_name(node.attr) or node.attr.isupper():
-                    continue  # 全大写真源常量（_KEY_META / _SPAWNERS）不按私有访问处理
+                    continue  # 全大写真源常量如 _KEY_META 不按私有访问处理
                 receiver, cross = _cross_object(node, local_classes, bindings)
                 if not cross:
                     continue
@@ -725,12 +705,7 @@ def _private_name(name: str) -> bool:
 
 def _cross_object(node: ast.Attribute, local_classes: set[str],
                   bindings: dict[str, bool]) -> tuple[str, bool]:
-    """返回 (接收者文本, 是否跨对象)：self/cls、本文件定义的类与标准库模块除外。
-
-    未知局部变量/参数静态扫不出类型（可能是 pet 对象，也可能是 match 这类
-    第三方对象），保守按跨对象报出；豁免键带上接收者文本，误报可精确豁免单条，
-    不会因为 (文件, 属性) 粗粒度匹配放走真实违规。
-    """
+    """返回接收者文本与是否跨对象；self、本文件类与标准库模块除外。"""
     value = node.value
     if isinstance(value, ast.Name):
         if value.id in ("self", "cls") or value.id in local_classes:
@@ -806,7 +781,7 @@ _BENIGN_CALLS = {
     "super", "staticmethod", "classmethod", "property",
 }
 
-# 纯方法：结果只由接收者决定（str / Path 的常见用法）
+# 纯方法：结果只由接收者与参数决定
 _PURE_METHODS = {
     "replace", "split", "rsplit", "format", "upper", "lower", "strip",
     "lstrip", "rstrip", "title", "resolve", "join",
@@ -820,7 +795,7 @@ def _side_effect_call(node: ast.expr | None) -> ast.Call | None:
     if isinstance(node, ast.Call):
         func = node.func
         if isinstance(func, ast.Attribute) and func.attr in _PURE_METHODS:
-            benign = True  # 纯方法：结果只由接收者与参数决定
+            benign = True
         else:
             name = ast.unparse(func)
             tail = name.rsplit(".", 1)[-1]
@@ -828,7 +803,7 @@ def _side_effect_call(node: ast.expr | None) -> ast.Call | None:
                       or tail == "register" or tail.startswith("register_"))  # 注册表登记
         if not benign:
             return node
-        # 良性调用放行自身，但容器参数里的副作用仍要抓：dict(x=open(...))、list(load(...))
+        # 良性调用放行自身，容器参数里的副作用仍要检查
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.expr, ast.comprehension, ast.keyword)):
                 found = _side_effect_call(child)
@@ -922,11 +897,7 @@ RULE_FUNCS = {
 }
 
 
-# --------------------------------------------------------------------------
-# allowlist：待清偿的债（键 -> 原因 / 依据 / 跟踪 issue）
-# 每条 reason 说明为什么现在还不能修；reference 必须指向 docs 的条款（§5.9）。
-# --------------------------------------------------------------------------
-
+# 待清偿的债：还清一笔就删条目，漏删由 ARCH000 报出；reference 指向 docs 条款，见 §5.9。
 ALLOWLIST: dict[str, list[Debt]] = {
     "ARCH001": [
         Debt(("pet/tools/context.py", "pet.db"),
@@ -1041,10 +1012,6 @@ ALLOWLIST: dict[str, list[Debt]] = {
     "ARCH010": [],
 }
 
-
-# --------------------------------------------------------------------------
-# 用例
-# --------------------------------------------------------------------------
 
 def _run_rule(rule: str, ledger: Ledger) -> list[ContractViolation]:
     """跑一条规则并套用 allowlist；同一键只报一次（行号取首次命中）。"""

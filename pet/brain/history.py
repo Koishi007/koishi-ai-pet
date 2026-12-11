@@ -25,11 +25,7 @@ def hydrate_call_args(store, events: list) -> None:
 
 def context_budget(entries: int, tokens: int, now: float, half_life_s: float,
                    skip_last: int = 0, system_notes: str = None) -> Budget:
-    """构造投影配额：工具组与摘要席位由投影按条数派生，这里只给条数与 token。
-
-    `now` 为 0 表示不按时间淘汰，此时不产生负边界。
-    `system_notes` 为空时读配置的 `CONTEXT_SYSTEM_NOTE_MODE`。
-    """
+    """构造投影配额；system_notes 为空时读配置 CONTEXT_SYSTEM_NOTE_MODE。"""
     return Budget(
         max_entries=entries,
         max_tokens=tokens,
@@ -42,11 +38,7 @@ def context_budget(entries: int, tokens: int, now: float, half_life_s: float,
 
 def build_history(store, session_id, budget: Budget, profile: Profile = None,
                   skip_seqs: tuple = (), stats: dict = None) -> list:
-    """从事件日志投影历史消息；日志不可用或投影失败返回空列表。
-
-    `session_id` 为空时读当前会话；`skip_seqs` 里的序号不进历史；
-    `stats` 非空时由投影写入丢弃与孤立组的计数。
-    """
+    """从事件日志投影历史消息；日志不可用或投影失败返回空列表。"""
     if store is None or not getattr(store, "available", False):
         return []
     try:

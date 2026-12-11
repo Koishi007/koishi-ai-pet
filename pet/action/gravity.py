@@ -120,18 +120,12 @@ class GravitySystem(QObject):
             self._anim.play(name)
 
     def _screen(self):
-        """桌宠所在屏幕；窗口未挂到屏幕时退回主屏。
-
-        用主屏边界会把副屏的桌宠夹回主屏。
-        """
+        """桌宠所在屏幕，未挂到屏幕时退回主屏。"""
         screen = self._window.screen()
         return screen if screen is not None else QApplication.primaryScreen()
 
     def _dpr(self) -> float:
-        """桌宠所在屏幕的 DPR。
-
-        Win32 窗口检测返回物理像素，换算须用同一块屏的 DPR。
-        """
+        """桌宠所在屏幕的 DPR。"""
         screen = self._screen()
         return screen.devicePixelRatio() if screen is not None else 1.0
 

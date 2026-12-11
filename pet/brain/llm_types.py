@@ -14,11 +14,7 @@ FINISH_TOOL_CALLS = "tool_calls"
 
 @dataclass(frozen=True)
 class ToolCall:
-    """一次完整工具调用；arguments 是 JSON 字符串。
-
-    id 由上游返回，或由不返回 id 的 provider 按序号生成。生成方只保证同一段
-    历史内不重复；跨轮次重复时由编码层取最近一次同名调用消歧。
-    """
+    """一次完整工具调用；arguments 是 JSON 字符串，id 在同一段历史内不重复。"""
 
     id: str
     name: str

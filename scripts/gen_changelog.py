@@ -1,20 +1,5 @@
 #!/usr/bin/env python3
-"""从 git 历史生成 CHANGELOG.md（按 Conventional Commits 前缀分组）。
-
-用法：
-    python scripts/gen_changelog.py                 # 默认从 v1.5.0 起生成
-    python scripts/gen_changelog.py --since v1.4.0  # 换起点 tag
-    python scripts/gen_changelog.py --check         # 只校验，不写入（不一致时退出码 1）
-
-为什么**不接进 CI**：最新 tag 之后的提交随时在变，待发布小节每次提交都会不同，
-放进 CI 会逼着每个 PR 重新生成一遍变更记录。正确用法是发布时刷新，见 docs/operations/release.md。
-
-待发布那一节用 `pyproject.toml` 的 `version` 命名（版本号是唯一真源）：版本还没打 tag 时
-渲染成 `## vX.Y.Z — 日期`，这样 GitHub 按 tag 生成的源码包里，CHANGELOG 也带着当前版本的小节；
-版本号已存在同名 tag 时恢复成「未发布」。
-
-更早的历史（默认起点之前）没有规范化的提交信息，不回溯——那些版本的说明见 GitHub Releases。
-"""
+"""从 git 历史生成 CHANGELOG.md，按 Conventional Commits 前缀分组。"""
 
 import argparse
 import re
@@ -131,8 +116,7 @@ def render(since: str, line_cap: int) -> str:
         "[docs/operations/release.md](https://github.com/Koishi007/koishi-ai-pet/blob/master/docs/operations/release.md)。",
         "",
     ]
-    # 版本号已打过 tag 就还是「未发布」；否则提前挂上版本号，让发布包里的
-    # CHANGELOG 也带着当前版本的小节
+    # 版本号已有同名 tag 时题头用「未发布」，否则提前挂上版本号
     pending = _pending_version()
     pending_title = "未发布" if pending in tags else \
         f"{pending} — {_git('log', '-1', '--format=%cs', 'HEAD')[0]}"

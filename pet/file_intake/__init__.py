@@ -1,7 +1,4 @@
-"""拖入文件的纯逻辑：类型嗅探、解码链、截断与额度、图片闸门、拒绝名单、目录摘要。
-
-不依赖 Qt，可脱离界面单测；界面与工具侧都从这里取实现。
-"""
+"""拖入文件的纯逻辑：类型嗅探、解码链、截断与额度、图片闸门、拒绝名单、目录摘要；不依赖 Qt。"""
 
 from pet.file_intake.image import (REASON_OVERSIZE, REASON_UNREADABLE, load_image,
                                    load_image_with_reason)

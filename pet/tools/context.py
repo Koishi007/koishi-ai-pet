@@ -64,10 +64,7 @@ class ToolContext:
         self._pending_callbacks.clear()
 
     def register_provider(self, name: str, getter: Callable):
-        """登记一个按名字取值的外部能力；同名后登记的覆盖先登记的。
-
-        业务模块在自己的模块级登记单例，工具 handler 按名字取，两边都不必互相 import。
-        """
+        """登记按名字取值的外部能力，同名后登记的生效；工具 handler 按名字取用。"""
         self._providers[name] = getter
 
     def provider(self, name: str):
@@ -88,10 +85,7 @@ class ToolContext:
         return True
 
     def speech(self, text: str, duration: int = 5000):
-        """工具播出台词；可从任意线程调用（信号跨线程安全）。
-
-        已知限制：工具线程没有调用令牌，抢占清理之后才跑完的工具仍会弹出旧台词。
-        """
+        """工具播出台词，可从任意线程调用；工具线程没有调用令牌，可能播出旧台词。"""
         if not self._check_agent():
             return
         self._agent.speak_requested.emit(text, duration)
@@ -167,11 +161,7 @@ class ToolContext:
             return {}
 
     def note_event(self, kind: str, text: str = ""):
-        """工具侧上报事件，进入桌宠的「最近发生了什么」章节。
-
-        kind: 事件类型（同类型只保留最近一次，建议按工具命名，如 "timer"、"game"）；
-        text: 展示文案，可带动态参数（如「你设的「吃药」定时器响了」）。
-        """
+        """工具侧上报事件，进入桌宠的「最近发生了什么」；同类型只保留最近一次。"""
         if self._check_agent():
             self._agent.note_event(kind, text)
 
@@ -179,10 +169,7 @@ class ToolContext:
                          cooldown_ms: int = 15000,
                          thinking: bool | None = None,
                          enable_tools: bool | None = None):
-        """请求一次即时交互；thinking / enable_tools 为 None 时沿用管家默认。
-
-        可从任意线程调用：经信号转回主线程执行，QTimer 依赖主线程事件循环。
-        """
+        """请求一次即时交互，经信号转回主线程执行；thinking 与 enable_tools 为 None 时沿用默认。"""
         if self._check_agent():
             self._agent.tool_interact_requested.emit({
                 "hint": hint,
@@ -207,10 +194,7 @@ class ToolContext:
             self._agent.game_board_requested.emit(game_name, {"action": "close"})
 
     def pet_geometry(self) -> dict:
-        """桌宠窗口几何 {visible, rect, available}；矩形为 {x, y, width, height} 数值。
-
-        未绑定、窗口未建立或采集失败时返回空字典。
-        """
+        """返回桌宠窗口几何 {visible, rect, available}，未绑定或采集失败时返回空字典。"""
         if not self._check_agent():
             return {}
         try:

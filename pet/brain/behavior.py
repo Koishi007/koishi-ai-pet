@@ -76,8 +76,7 @@ class Behavior(BrainMixin):
         self._llm = LLMClient()
         self._channel_state = self._llm.tool_channel
         self._dock_side_fn = dock_side_fn or (lambda: "")
-        # 进展心跳回调：每产生一次实质进展（chunk / 工具轮次 / LLM 返回）通知一次，
-        # 供看门狗区分「跑得慢」与「挂死」，避免长流程被误判
+        # 进展心跳：每次实质进展通知一次，供看门狗区分缓慢与挂死
         self._progress_fn = progress_fn
         # 修复轮开始前的回调：作废已流出的半截台词，避免补写时重复播出
         self._repair_fn = repair_fn
@@ -116,11 +115,7 @@ class Behavior(BrainMixin):
         self._llm.close()
 
     def _on_llm_retry(self, exc: BaseException | None = None) -> bool:
-        """重试前切换到备选模型方案；返回是否发生了切换。
-
-        由 llm_retry / llm_stream_with_retry 在每次重试前回调，
-        覆盖调用报错、读超时与建流超时三种情况。
-        """
+        """重试前切换到备选模型方案；返回是否发生了切换。"""
         if not config.LLM_FALLBACK_ENABLED:
             return False
         switched = self._llm.activate_fallback()
@@ -439,7 +434,7 @@ class Behavior(BrainMixin):
             self._last_unparsed = ""
             self._last_finish_reason = ""
             self._repair_missing = ""
-        self._llm.reset_effective()  # 新请求链从首选方案开始
+        self._llm.reset_effective()
         self._apply_cache_control(messages)
         self._dump_context(tag, messages)
         self.gateway.log_prompt_size(messages, tag)
@@ -500,7 +495,7 @@ class Behavior(BrainMixin):
             self._last_unparsed = ""
             self._last_finish_reason = ""
             self._repair_missing = ""
-        self._llm.reset_effective()  # 新请求链从首选方案开始
+        self._llm.reset_effective()
         self._apply_cache_control(messages)
         self._dump_context(tag, messages)
         self.gateway.log_prompt_size(messages, tag)
@@ -530,8 +525,7 @@ class Behavior(BrainMixin):
                 self._last_unparsed = raw[:_REPAIR_SAMPLE_LIMIT]
 
             if tool_calls_map:
-                # 之后每轮由 tool_loop 在 stream 返回后调用 on_stream_end 断句，
-                # 否则下一轮的 Speech 会拼进上一句的气泡
+                # 首轮之后由 tool_loop 在 stream 返回后调用 on_stream_end 断句
                 return self._handle_tool_calls(
                     messages, tool_calls_map, raw,
                     on_chunk=on_chunk, on_stream_end=on_stream_end, tag=tag, mode=mode,
@@ -589,10 +583,7 @@ class Behavior(BrainMixin):
         self.record_failed_turn(self._last_unparsed, self._last_finish_reason, tag)
 
     def _failed_output(self) -> BehaviorOutput:
-        """调用失败后的本轮产出：本地兜底，并标记没拿到模型响应。
-
-        标记让重跑走原样重发而不是格式修复，见 pet/brain/repair.py。
-        """
+        """调用失败后的本轮产出：本地兜底，并标记没拿到模型响应。"""
         output = decide_local(docked=self._docked())
         output.call_failed = True
         return output
@@ -611,7 +602,7 @@ class Behavior(BrainMixin):
         return output
 
     def _discard_stream_before_repair(self):
-        """重试会整段重写：已经流出的半截台词先作废，免得补写后重复。"""
+        """重试前作废已流出的台词。"""
         if self._repair_fn is None:
             return
         try:
@@ -620,7 +611,7 @@ class Behavior(BrainMixin):
             logger.warning("[Behavior] repair hook failed", exc_info=True)
 
     def flush_summaries(self):
-        """把上下文淘汰产生的待摘要条目统一处理（实现见 pet/brain/summary.py）。"""
+        """处理上下文淘汰产生的待摘要条目。"""
         flush_summaries(SummaryHooks(
             drain=self.drain_pending_summaries,
             summarize=self._llm_summarize if self._llm_available() else None,
@@ -638,11 +629,7 @@ class Behavior(BrainMixin):
         )
 
     def _apply_cache_control(self, messages: list):
-        """给 system 消息加上 provider 扩展键 cache_control。
-
-        仅在 config.LLM_CACHE_PROMPT 启用时生效。键随中性片段保留，
-        是否透传由 provider 决定：忽略该键的端点不受影响。
-        """
+        """给 system 消息加上 provider 扩展键 cache_control，仅在 LLM_CACHE_PROMPT 启用时生效。"""
         if not config.LLM_CACHE_PROMPT:
             return
         if not messages or messages[0]["role"] != "system":

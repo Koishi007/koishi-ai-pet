@@ -98,8 +98,6 @@ class Scheduler(QObject):
         self._alarm_signal.connect(self._on_alarm, Qt.ConnectionType.QueuedConnection)
         logger.debug("[Scheduler] Created")
 
-    # 注册 / 注销 
-
     def register(self, name: str, callback: Callable[[], None]):
         """注册一个回调到指定 tick（fast/mid/slow），同一回调重复注册会被忽略。"""
         if name not in self._VALID_NAMES:
@@ -125,8 +123,6 @@ class Scheduler(QObject):
                 cb()
             except Exception:
                 logger.exception(f"[Scheduler] {name}_tick callback {cb.__name__} error")
-
-    # 生命周期 
 
     def init(self, auto_fast: bool = True, auto_mid: bool = True, auto_slow: bool = True):
         for t in self._timers.values():
@@ -194,8 +190,6 @@ class Scheduler(QObject):
         self._initialized = False
         logger.info(f"[{ts}] [Scheduler] stop() — stopped {names}")
 
-    # 空闲暂停
-
     def _check_idle(self):
         idle_ms = _get_idle_ms()
         if idle_ms >= self._idle_timeout_ms and not self._idle_paused:
@@ -215,8 +209,6 @@ class Scheduler(QObject):
 
     def is_idle_paused(self) -> bool:
         return self._idle_paused
-
-    # 手动暂停 / 恢复 
 
     def pause(self, name: str):
         if name not in self._VALID_NAMES:
@@ -258,11 +250,7 @@ class Scheduler(QObject):
 
     def schedule_at(self, timestamp_ms: int, callback: Callable[[], None],
                     key: str | None = None) -> str:
-        """在指定绝对时间戳（ms）精准触发一次性回调。
-
-        同 ID 重复注册会覆盖旧的。通过 Signal 投递到主线程创建 QTimer，
-        调用者可在任意线程安全调用。
-        """
+        """在指定绝对时间戳触发一次性回调；同 key 重复注册覆盖旧的，可在任意线程调用。"""
         now_ms = int(time.time() * 1000)
         delay_ms = max(0, timestamp_ms - now_ms)
 
@@ -279,7 +267,6 @@ class Scheduler(QObject):
         if callback is None:
             return
 
-        # 覆盖旧 timer
         self._cleanup_alarm_timer(key)
 
         def _fire():

@@ -1,7 +1,4 @@
-"""bili 工具 — 刷 B 站：搜索、读字幕、点赞投币评论、给主人发私信。
-
-写操作受 config.json 的四个开关与每日额度约束，默认全部关闭。
-"""
+"""bili 工具：刷 B 站；写操作受 config.json 开关与每日额度约束，默认关闭。"""
 
 from __future__ import annotations
 

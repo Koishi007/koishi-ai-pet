@@ -66,8 +66,8 @@ class TestPoolCapUnified:
         brain = _brain([])
         for i in range(20):
             brain.add_context(role="user", content=f"消息{i}")
-        # 池子上界 = 配置值 + 批量淘汰软上限（见 spec §3）；
-        # 断言直接对照配置值而非 brain._MAX_ENTRIES，避免用被测实现自证其行为。
+        # 池子上界 = 配置值 + 批量淘汰软上限，见 spec §3；
+        # 断言对照配置值，不对照 brain._MAX_ENTRIES。
         assert brain.context_count() <= elastic_cap(config.CONTEXT_HISTORY_ENTRIES)
 
     def test_orphan_config_keys_removed(self):
@@ -81,8 +81,7 @@ class TestPoolCapUnified:
 
 
 class TestEvictContextNegativeBaseLimit:
-    """摘要与工具调用的预留席位超过上限时，普通对话要全部被淘汰，
-    不能因为 base_limit 变负而被负数切片误保留。"""
+    """预留席位超过上限时普通对话全部淘汰，负数切片不得误保留。"""
 
     def test_normal_chats_all_evicted_when_reserved_slots_exceed_cap(self, monkeypatch):
         monkeypatch.setattr(config, "CONTEXT_HISTORY_ENTRIES", 1)
@@ -98,8 +97,7 @@ class TestEvictContextNegativeBaseLimit:
 
 
 class TestInjectionCoversWholePool:
-    """每轮注入的条数上限要覆盖池子的常态上界，否则池里"多出来的"那几条
-    会被条数裁剪当轮排除、又够不上淘汰，形成"选不进也进不了摘要"的缺口。"""
+    """每轮注入上限覆盖池子常态上界，不留裁剪与淘汰之间的缺口。"""
 
     def test_pool_ceiling_is_eviction_soft_limit(self, monkeypatch):
         monkeypatch.setattr(config, "CONTEXT_HISTORY_ENTRIES", 5)

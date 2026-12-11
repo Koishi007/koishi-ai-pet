@@ -1,8 +1,4 @@
-"""工具批执行：派发、执行、记账与渲染。
-
-桌面决策与游戏会话的外层循环语义不同，内层这一批相同：两者都调 `execute_tool_batch`，
-各自写自己的外层循环。本模块不产生任何面向模型的话。
-"""
+"""工具批执行：派发、执行、记账与渲染。"""
 
 import concurrent.futures
 import json
@@ -17,8 +13,6 @@ from pet.tools.registry import TOOL_REGISTRY
 
 logger = logging.getLogger(__name__)
 
-# 失败视图的下一步提示：只进当轮视图，不进历史。
-# 这里只放引擎自己产生的错误码；工具私有的码由工具在返回里带 hint。
 FAILURE_HINTS = {
     "bad_arguments": "检查参数名与类型后重试。",
     "bad_param": "按方法描述里的字段名重试；数组参数直接给 JSON 数组，不要序列化成字符串。",
@@ -59,11 +53,7 @@ def is_serial(full_name: str) -> bool:
 
 def execute_tool_batch(calls: list, executor: ToolExecutor, session,
                        speak_aside=None, record=True) -> list[BatchResult]:
-    """执行一批工具调用：派发、执行、记账，返回每条结果。
-
-    `calls` 是模型给出的 tool_calls 表；`session` 需提供 `record_tool_events`。
-    派发读 `ToolDef.serial`：同批含串行工具时退化为按模型给出的顺序执行。
-    """
+    """执行一批工具调用：派发、执行、记账，返回每条结果。"""
     indices = list(range(len(calls)))
     order = sorted(indices)
     results = _dispatch(calls, order, executor, session, speak_aside)
@@ -168,10 +158,7 @@ def tool_brief(result, result_text: str = "") -> str:
 
 
 def _record(session, calls: list, indices: list, results: dict) -> None:
-    """把这一批写成同组事件。
-
-    投影靠 `tool_call` / `tool_result` 还原工具组，漏写会让模型反复做同一个动作。
-    """
+    """把这一批写成同组事件。"""
     recorder = getattr(session, "record_tool_events", None)
     if recorder is None:
         return

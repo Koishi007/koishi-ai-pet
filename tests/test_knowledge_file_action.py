@@ -1,8 +1,4 @@
-"""知识库文件动作：入库与播报 hint 的内容，以及播报请求的线程转发。
-
-用桩 storage 与桩播报，验证只把成功入库的文件名写进 hint，读不出内容的文件不出现；
-播报请求经 tool_interact_requested 信号转回主线程。
-"""
+"""知识库文件动作：入库与 hint 内容，以及播报请求的线程转发。"""
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QObject, Signal

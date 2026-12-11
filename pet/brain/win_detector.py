@@ -140,10 +140,7 @@ def _compute_occluded_area(
 
 
 def is_window_occluded(hwnd: int, threshold: float = OCCLUSION_THRESHOLD, skip_hwnd: int = 0) -> bool:
-    """两阶段遮挡检测：快速上界 → 精确网格扫描。
-
-    skip_hwnd: 要跳过的窗口句柄（如宠物自身窗口）。
-    """
+    """按窗口栈顶检测遮挡；skip_hwnd 指定要跳过的窗口。"""
     rect = get_window_rect(hwnd)
     if rect is None:
         return True

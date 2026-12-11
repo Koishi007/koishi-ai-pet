@@ -1,7 +1,4 @@
-"""崩溃启动标记的归属校验。
-
-conftest.py 用空模块顶替 pet.crash_reporter 以避免安装钩子，这里按文件加载真实模块。
-"""
+"""崩溃启动标记的归属校验；按文件加载真实模块，避开 conftest 的空模块顶替。"""
 
 import importlib.util
 import json

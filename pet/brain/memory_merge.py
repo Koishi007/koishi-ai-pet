@@ -58,10 +58,7 @@ def _format_records(rows: list[dict]) -> str:
 
 
 def _call_llm(messages: list[dict]) -> str:
-    """调用合并模型，返回原始文本输出；思考开启。
-
-    思考参数被端点拒绝时的重发由 provider 完成。
-    """
+    """调用合并模型；思考档位被端点拒绝时回落为不带思考的调用。"""
     connection = _resolve_connection()
     if connection is None:
         raise RuntimeError("未配置可用的模型连接")
@@ -76,11 +73,7 @@ def _call_llm(messages: list[dict]) -> str:
 
 
 def parse_groups(text: str, rows: list[dict]) -> list[tuple[list[int], str]]:
-    """解析 Group 行，返回 [(ids, summary)]。
-
-    只接受输入集合内的 id；同一 id 只归首组；去重后不足两条的组忽略。
-    纯 conversation 组忽略：对话记录不单独汇总，只允许与 event 同组。
-    """
+    """解析 Group 行，返回 [(ids, summary)]；同一 id 只归一组。"""
     valid_ids = {r["id"] for r in rows}
     categories = {r["id"]: r.get("category") for r in rows}
     groups: list[tuple[list[int], str]] = []

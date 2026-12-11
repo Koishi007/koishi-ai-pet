@@ -4,10 +4,7 @@ import time
 
 
 class Debounce:
-    """窗口内的重复调用返回 False；每次放行都会刷新计时。
-
-    clock 是给测试注入的时钟，默认 `time.monotonic`。
-    """
+    """窗口内的重复调用返回 False；每次放行都会刷新计时。"""
 
     def __init__(self, window: float = 0.4, clock=time.monotonic):
         self._window = window

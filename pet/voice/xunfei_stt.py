@@ -27,12 +27,7 @@ _WS_CONNECT_TIMEOUT = 5
 
 
 class XunfeiSTT(QObject):
-    """讯飞语音听写流式 WebSocket 客户端。
-
-    connect_ws() → websocket 连接
-    start_recording() / send_audio() / stop_recording() → 每轮识别
-    close() → 关闭连接
-    """
+    """讯飞语音听写流式 WebSocket 客户端。"""
 
     partial_result = Signal(str)
     done = Signal(str)

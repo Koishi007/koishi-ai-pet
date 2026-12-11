@@ -335,10 +335,7 @@ def _convert_chunk(chunk) -> list[StreamEvent]:
 
 
 class _OpenAIStream:
-    """包装 OpenAI 流对象，产出 StreamEvent 并透传 close()。
-
-    一个 chunk 的多个工具调用排队逐条交出；迭代期异常转成中性错误。
-    """
+    """包装 OpenAI 流对象，产出 StreamEvent 并透传 close()；迭代期异常转成中性错误。"""
 
     def __init__(self, raw):
         self._raw = raw

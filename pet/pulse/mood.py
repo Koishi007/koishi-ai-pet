@@ -27,11 +27,7 @@ class MoodThresholds:
 
 @dataclass(frozen=True)
 class MoodDecayConfig:
-    """心理数值自然衰减配置（slow tick 周期性调用）。
-
-    joy/affection 采用"回归基线"机制：高于基线向下移、低于基线向上移，
-    步长为对应 per_tick 速率。sanity 不参与自然衰减（完全由事件/行为/LLM 驱动）。
-    """
+    """心理数值自然衰减配置，slow tick 周期性调用。"""
     joy_baseline: float = 50.0
     joy_per_tick: float = 2.0
     affection_baseline: float = 50.0

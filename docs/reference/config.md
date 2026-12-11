@@ -120,7 +120,7 @@
 | `ATTENTION_THRESHOLDS` | str_list | ["10", "20", "30"] | 是 |  | 连续未互动轮次阈值，达到后向桌宠注入求关注提示（如10/20/30轮） |
 | `BRAIN_STUCK_TIMEOUT` | int | 300 | 是 |  | 脑线程无进展超时(秒)：autonomous/interacting 状态下持续无输出、无工具进展超过该时长才判定挂死（进行中的游戏对局不计时） |
 | `CONTEXT_HALF_LIFE_S` | int | 1800 | 是 |  | 上下文评分半衰期(秒) |
-| `CONTEXT_TOKEN_BUDGET` | int | 16384 | 是 |  | 上下文token预算上限；桌面单次请求的固定成本约 13.5K（系统提示 4.3K、工具声明 9K），本值为历史留出同量级空间 |
+| `CONTEXT_TOKEN_BUDGET` | int | 16384 | 是 |  | 上下文token预算上限 |
 | `EDGE_DOCK_SNAP_PX` | int | 24 | 是 |  | 拖拽松手判定贴边的距离阈值(px) |
 | `FALL_DOWN_SECONDS` | float | 1.5 | 是 |  | 下落超过该秒数，落地先播放 fall_down 动作再恢复队列 |
 | `FILE_DROP_BUBBLE_TIMEOUT_S` | int | 12 | 是 |  | 文件气泡无操作收起秒数 |
@@ -140,7 +140,7 @@
 | `MOOD_AFFECTION_BASELINE` | float | 50.0 | 是 |  | 好感度回归基线，长期疏远会缓慢回落到此值 |
 | `MOOD_AFFECTION_DECAY_PER_TICK` | float | 0.2 | 是 |  | 好感度每 tick 回归速率(点/600秒) |
 | `MOOD_DECAY_ENABLED` | bool | true | 是 |  | 心理数值自然衰减总开关（愉悦/好感随时间回落） |
-| `MOOD_GRACE_SECONDS` | int | 60 | 是 |  | 互动后免衰减秒数（防抖，避免刚被哄好又回落） |
+| `MOOD_GRACE_SECONDS` | int | 60 | 是 |  | 互动后免衰减秒数 |
 | `MOOD_JOY_BASELINE` | float | 50.0 | 是 |  | 愉悦度回归基线，长期不互动会缓慢回落到此值 |
 | `MOOD_JOY_DECAY_PER_TICK` | float | 2.0 | 是 |  | 愉悦度每 tick 回归速率(点/600秒) |
 | `RECENT_EVENT_WINDOW_S` | int | 900 | 是 |  | 「最近发生了什么」事件保鲜窗口(秒)，超过后不再注入 |

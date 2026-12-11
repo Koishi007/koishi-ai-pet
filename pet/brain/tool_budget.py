@@ -92,10 +92,7 @@ def tools_tokens(tools) -> int:
 
 @dataclass
 class LoopBudget:
-    """一次工具循环的预算判定：轮次与上下文压力谁先到谁生效。
-
-    压力线约束整条请求：messages、工具声明与输出预留三者之和。
-    """
+    """压力线约束整条请求：messages、工具声明与输出预留三者之和。"""
 
     max_rounds: int
     pressure_tokens: int = -1
@@ -128,10 +125,7 @@ class LoopBudget:
         return messages_tokens(messages) + self.schema_tokens + self.output_reserve
 
     def apply_floor(self, messages: list) -> None:
-        """按基础上下文抬升压力上限，只抬一次，余量取最少轮次折算的 token。
-
-        抬升上限是构造时的取值。
-        """
+        """按基础上下文抬升压力上限，只抬一次，余量取最少轮次折算的 token。"""
         if self.floor_applied:
             return
         self.floor_applied = True

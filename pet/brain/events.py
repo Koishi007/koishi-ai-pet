@@ -74,7 +74,7 @@ class EventStore:
             self._conn = None
 
     def _init_schema(self):
-        """建表；旧 context_entries / context_meta 保留但不再读写。"""
+        """建表。"""
         with self._lock:
             self._conn.execute("""
                 CREATE TABLE IF NOT EXISTS session_events (
@@ -333,10 +333,7 @@ class EventStore:
         return HISTORY_SUMMARY_PREFIX + " | ".join(parts)
 
     def purge_sessions(self, session_id: str) -> int:
-        """删除该会话之外的全部事件，并回收不再被引用的 artifact。
-
-        切到新会话时按用户预期释放磁盘；旧会话没有查看入口，日志与对话历史另有存处。
-        """
+        """删除该会话之外的全部事件，并回收不再被引用的 artifact。"""
         if self._conn is None:
             return 0
         with self._lock:
@@ -369,10 +366,7 @@ class EventStore:
 
     def put_artifact(self, body: str, mime: str = "text/plain", *,
                      truncate: bool = True) -> Optional[str]:
-        """超过内联阈值才落 artifact，返回 id；内联够用返回 None。
-
-        truncate=False 时原样保存。
-        """
+        """超过内联阈值才落 artifact，返回 id；内联够用返回 None，truncate=False 时原样保存。"""
         if self._conn is None or len(body) <= ARTIFACT_INLINE_LIMIT:
             return None
         text = truncate_bytes(body, ARTIFACT_MAX_BYTES) if truncate else body

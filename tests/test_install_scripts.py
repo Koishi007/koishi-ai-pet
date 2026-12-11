@@ -1,7 +1,4 @@
-"""安装/更新脚本（setup/update 的 bat 与 sh）的 PyPI 镜像源 fallback 测试。
-
-4 个脚本共用同一套断言，按脚本名参数化；bat 需 Windows，sh 需 bash。
-"""
+"""setup 与 update 的 bat、sh 脚本的 PyPI 镜像源 fallback 测试，4 个脚本按名参数化。"""
 
 import re
 import subprocess
@@ -91,9 +88,8 @@ def _run_case(script: str, runner: MockRunner, fail_urls: list[str]):
         rc, out = runner.run_bash(body, fail_urls)
     else:
         mirrors, loop = extract_bat_fragment(text)
-        # 不能用 pip.bat 做 mock：cmd 从 bat 调用另一个 bat（无 call）会转移
-        # 控制权并破坏父脚本的 echo/延迟展开状态。这里保留原脚本的循环结构，
-        # 只把 pip 调用本身替换成等价的内联 mock（按 %%m 是否在失败列表决定 rc）。
+        # cmd 从 bat 调用另一个 bat 且不带 call 会转移控制权，破坏父脚本的 echo
+        # 与延迟展开状态；只把 pip 调用换成内联 mock。
         mock_call = (
             'set "MOCK_RC=0"\n'
             'for %%f in (%MOCK_FAIL_URLS%) do (if /i "%%f"=="%%m" set "MOCK_RC=1")\n'

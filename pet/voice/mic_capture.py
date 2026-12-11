@@ -19,12 +19,7 @@ FRAME_BYTES = FRAME_SAMPLES * 2  # 16bit = 2 bytes/sample → 8000 bytes/帧
 
 
 class MicCapture(QObject):
-    """麦克风采集，输出 16kHz 16bit mono PCM 数据流。
-
-    使用无锁环形缓冲 (deque) 解耦音频回调与 Qt 信号发射：
-    - 回调线程只做轻量 append
-    - 主线程 QTimer 周期性 drain deque 并 emit
-    """
+    """麦克风采集，输出 16kHz 16bit mono PCM 数据流。"""
 
     audio_chunk = Signal(bytes)   # 每帧 PCM 数据
     started = Signal()
@@ -84,10 +79,7 @@ class MicCapture(QObject):
         logger.info("[MicCapture] stopped")
 
     def _on_audio(self, indata: np.ndarray, frames: int, _time, _status):
-        """sounddevice 回调：轻量写入环形缓冲。
-
-        在实时音频回调中禁止 emit Qt 信号（会导致 xrun）。
-        """
+        """sounddevice 回调：写入缓冲；实时音频回调中禁止 emit Qt 信号。"""
         try:
             if _status:
                 logger.warning(f"[MicCapture] stream status: {_status}")

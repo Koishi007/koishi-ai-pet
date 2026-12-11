@@ -63,10 +63,7 @@ def values() -> dict[str, dict[str, tuple[str, ...]]]:
 
 
 def method_exists(full_name: str) -> bool:
-    """工具方法是否可用；工具被关闭或未加载时为假。
-
-    注册表只在这里取一次，分发层不另持一份引用，改注册表只有一个入口。
-    """
+    """工具方法是否可用；工具被关闭或未加载时为假。"""
     return TOOL_REGISTRY.get_method(full_name) is not None
 
 

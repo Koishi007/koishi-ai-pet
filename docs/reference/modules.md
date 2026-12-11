@@ -7,13 +7,13 @@
 
 | 文件 | 职责 | 主要定义 |
 |---|---|---|
-| `pet/__init__.py` | Koishi AI Pet 包分层说明。 |  |
+| `pet/__init__.py` | Koishi AI Pet 桌宠程序包；pet/ 下按 action、agent、brain、food、game、pulse、tools、ui、voice 分层。 |  |
 | `pet/__main__.py` | python -m pet 入口 |  |
 | `pet/action/__init__.py` | 动作系统 — 动作定义与注册(action)、帧动画播放(action_queue)、重力特效(gravity)、注册表(registry)。 |  |
 | `pet/action/action.py` | 复合行为（移动、弹跳等），通过 PetAnimator 播放帧动画。 | `coerce_int()` `PetActions` |
 | `pet/action/action_queue.py` | 行为队列控制器。 | `ActionQueue` |
 | `pet/action/calling.py` | 来电通知：calling 动作开始时给用户弹一条系统通知 | `notify_call()` |
-| `pet/action/fishing.py` | 钓鱼判定：桌宠执行 fishing 动作时掷一次骰子，决定这轮是否有收获。 | `roll_catch()` `format_result()` `_FishingOutcome` |
+| `pet/action/fishing.py` | 钓鱼判定：fishing 动作掷一次骰子，决定收获、文案与特效名。 | `roll_catch()` `format_result()` `_FishingOutcome` |
 | `pet/action/gravity.py` | 模拟桌宠受重力下落，可站立在其他窗口上。 | `GravitySystem` |
 | `pet/action/outcome.py` | 动作产出（outcome） | `Outcome` `register()` `outcome_for()` `registered_actions()` |
 | `pet/action/registry.py` | 可被 LLM 调用的动作定义。 | `edge_asset()` `target_sequence_duration()` `min_action_count()` `default_duration()` `has_duration()` `duration_range()` |
@@ -24,8 +24,8 @@
 | `pet/agent/screen_reader.py` | 屏幕截图 | `ScreenReader` |
 | `pet/agent/state.py` | 轻量状态机 | `PetState` `StateTransition` `StateMachine` |
 | `pet/app.py` | KoishiAI 桌面宠物 — 主入口 | `_FileActionDispatcher` `main()` |
-| `pet/auto_start.py` | 开机自启管理 — 跨平台支持 Windows / macOS / Linux。 | `set_auto_start()` |
-| `pet/brain/__init__.py` | Brain 层 — Behavior 自主/对话决策，LLMClient LLM封装，prompts 模板， |  |
+| `pet/auto_start.py` | 开机自启管理，按平台写注册表 Run 项、LaunchAgents plist 或 XDG autostart 文件。 | `set_auto_start()` |
+| `pet/brain/__init__.py` | Brain 包：Behavior 决策与对话编排、LLMClient 封装、提示词、记忆、窗口探测与重试。 |  |
 | `pet/brain/base.py` | 一条上下文记录；`seq` 指向事件日志，仅调试快照使用。 | `ContextEntry` `BrainMixin` |
 | `pet/brain/behavior.py` | 与 AI 通信的一次决策编排：三条管线（自主/对话/交互）的入口、锁与降级。 | `Behavior` `_BehaviorToolSession` |
 | `pet/brain/budget.py` | 单次请求的输出预算：统一硬上限 + 动态配额（基线 / 思考预留 / 工具预留） | `thinking_active()` `output_budget()` |
@@ -34,14 +34,14 @@
 | `pet/brain/embedding_client.py` | 嵌入向量客户端：按 OpenAI 兼容接口构建 provider，对结果做 L2 归一化。 | `EmbeddingError` `EmbeddingClient` |
 | `pet/brain/events.py` | 会话事件日志：只追加的事件存储，`Message[]` 由 `projection.project` 从这里投影。 | `Event` `truncate_bytes()` `new_group_id()` `EventStore` |
 | `pet/brain/history.py` | 历史投影：读事件日志、回读 artifact 参数、投影成消息。桌面与游戏共用同一套流程。 | `hydrate_call_args()` `context_budget()` `build_history()` |
-| `pet/brain/linux_detector.py` | Linux X11 窗口枚举 —— 基于 python-xlib + EWMH，与 Win32/macOS 版保持相同接口。 | `is_window_alive()` `get_window_rect()` `is_window_occluded()` `get_visible_windows()` |
+| `pet/brain/linux_detector.py` | Linux X11 窗口枚举，依赖 python-xlib 与 EWMH，接口与 Win32/macOS 版一致。 | `is_window_alive()` `get_window_rect()` `is_window_occluded()` `get_visible_windows()` |
 | `pet/brain/llm_client.py` | LLM 客户端：维护首选 / 备选两套方案，每套方案持有一个 provider 实例。 | `normalize_profile()` `active_llm_profile()` `other_profile()` `is_complete()` `connection_complete()` `resolve_llm_profile()` |
 | `pet/brain/llm_errors.py` | 供应商边界的异常族；各 provider 在边界处把 SDK 异常映射到这里。 | `ProviderError` `ProviderAuthError` `ProviderBadRequest` `ProviderNotFound` `ProviderRateLimit` `ProviderServerError` |
 | `pet/brain/llm_gateway.py` | LLM 调用封装：补全请求、流式建流与重试参数，供决策编排直接调用。 | `LlmGateway` |
-| `pet/brain/llm_retry.py` | LLM 调用重试与异常分类。 | `is_retryable()` `retryer_for()` `llm_retry()` `CreateStreamTimeout` `llm_stream_with_retry()` |
+| `pet/brain/llm_retry.py` | LLM 调用重试与异常分类；分类只针对中性错误族，不依赖供应商 SDK 异常类型。 | `is_retryable()` `retryer_for()` `llm_retry()` `CreateStreamTimeout` `llm_stream_with_retry()` |
 | `pet/brain/llm_stats.py` | LLM 调用计数器 | `LlmStats` |
 | `pet/brain/llm_types.py` | 供应商边界的中性类型：工具调用、用量、补全结果与流式增量。 | `ToolCall` `ToolCallDelta` `Usage` `Completion` `StreamEvent` |
-| `pet/brain/local_fallback.py` | 本地兜底决策：LLM 不可用或抢锁失败时的降级产出。 | `decide_local()` `interact_decide_local()` `chat_decide_local()` |
+| `pet/brain/local_fallback.py` | 本地兜底决策：LLM 不可用或调用失败时只产出 Action 台词。 | `decide_local()` `interact_decide_local()` `chat_decide_local()` |
 | `pet/brain/mac_detector.py` | macOS 窗口枚举 —— 基于 Quartz CGWindow API，与 Win32 版保持相同接口。 | `is_window_alive()` `get_window_rect()` `is_window_occluded()` `get_visible_windows()` |
 | `pet/brain/memory.py` | SQLite 持久化记忆存储 | `LightweightDeduplicator` `_MemoryRetriever` `KeywordRetriever` `VectorRetriever` `MemoryStore` `get_memory_store()` |
 | `pet/brain/memory_merge.py` | 事件记忆汇总：整点把同主题的 event 与 conversation 记忆合并成一条 event。 | `parse_groups()` `run_merge()` |
@@ -49,16 +49,16 @@
 | `pet/brain/parsing.py` | LLM 输出解析：把文本行 / 流式 chunk 收敛成 BehaviorOutput。 | `BehaviorSink` `parse_deltas()` `parse_mood_line()` `parse_vitals_line()` `parse_action_line()` `InlineTagNormalizer` |
 | `pet/brain/projection.py` | 事件日志到 `Message[]` 的投影：纯函数，只依赖事件、Profile 与 Budget。 | `elastic_cap()` `Profile` `Budget` `_Group` `_Item` `project()` |
 | `pet/brain/prompts.py` | 系统提示词分层组装 | `_Lazy` `invalidate_action_section()` `action_range()` `history_note()` `build_attention_hint()` `build_system_prompt()` |
-| `pet/brain/providers/__init__.py` | 供应商边界：对话协议、能力声明与连接参数。 | `Capabilities` `LLMConnection` `ChatProvider` |
+| `pet/brain/providers/__init__.py` | 供应商边界：对话协议、工具调用与连接参数。 | `Capabilities` `LLMConnection` `ChatProvider` |
 | `pet/brain/providers/gemini_provider.py` | Google Gemini 通道：消息编码、流式解码、异常映射与思考强度。 | `encode_contents()` `encode_tools()` `GeminiProvider` `_GeminiStream` |
 | `pet/brain/providers/openai_provider.py` | OpenAI 兼容通道：消息编码、流式解码、异常映射与思考降级判据。 | `encode_messages()` `encode_tools()` `OpenAIProvider` `connection_timeout()` `_OpenAIStream` |
 | `pet/brain/providers/registry.py` | 通道登记表：有哪些通道、每个通道读哪些配置键。 | `provider_names()` `channel_choices()` `url_placeholder()` `normalize_provider()` `config_keys()` `shared_keys()` |
 | `pet/brain/reasoning.py` | 推理强度的中性档位：取值域、端点预设与归一化。 | `normalize()` `parse_efforts()` `preset_efforts()` `effective_efforts()` |
 | `pet/brain/repair.py` | 格式修复重试：缺少必填字段时改写 messages 再跑一次。 | `action_bounds()` `action_requirement()` `missing_required()` `retry_if_incomplete()` `repair_messages()` |
-| `pet/brain/summary.py` | 摘要流水线的执行端：从事件日志取未压过的旧对话，压成一句写回上下文。 | `next_batch()` `SummaryHooks` `flush_summaries()` `summarize_with_llm()` |
+| `pet/brain/summary.py` | 摘要流水线的执行端：压缩事件日志里的旧对话并写回上下文。 | `next_batch()` `SummaryHooks` `flush_summaries()` `summarize_with_llm()` |
 | `pet/brain/tool_batch.py` | 工具批执行：派发、执行、记账与渲染。 | `BatchResult` `failure_hint()` `is_serial()` `execute_tool_batch()` `tool_brief()` |
 | `pet/brain/tool_budget.py` | 工具轮次的上下文卫生：单条结果裁剪、轮次与压力双阈值、重复调用提醒。 | `prune_text()` `estimate_tokens()` `messages_tokens()` `tools_tokens()` `LoopBudget` `RepeatGuard` |
-| `pet/brain/tool_channel.py` | 工具通道选择：默认 native，端点明确拒绝时逐档降级并缓存结果。 | `ToolChannelState` `default_state()` `is_tool_rejection()` `next_channel()` `replay_args_mode()` `override_for()` |
+| `pet/brain/tool_channel.py` | 工具通道选择：默认 native，端点明确拒绝时逐档降级并缓存。 | `ToolChannelState` `default_state()` `is_tool_rejection()` `next_channel()` `replay_args_mode()` `override_for()` |
 | `pet/brain/tool_loop.py` | 工具轮次：执行 LLM 请求的工具并循环，直到模型不再请求工具。 | `ToolSession` `run_tool_loop()` |
 | `pet/brain/win_detector.py` | Win32 窗口枚举 | `is_window_alive()` `get_window_rect()` `is_window_occluded()` `get_visible_windows()` |
 | `pet/brain/window_detector.py` | 窗口枚举 — 根据平台分发到 Win32 / Quartz / X11 后端 |  |
@@ -72,7 +72,7 @@
 | `pet/config.py` | 配置系统：`_KEY_META` 是所有配置项的唯一真源，`settings.json` 存用户覆盖（路径见 `pet/settings.py`）。 | `Config` |
 | `pet/crash_reporter.py` | 崩溃信息收集与持久化 | `CrashReporter` `get_guard()` `install()` `mark_started()` `clear_marker()` |
 | `pet/db.py` | 数据库路径管理 — 集中管理 pet.db 路径与统一连接配置。 | `get_db_path()` `get_conn()` |
-| `pet/file_intake/__init__.py` | 拖入文件的纯逻辑：类型嗅探、解码链、截断与额度、图片闸门、拒绝名单、目录摘要。 |  |
+| `pet/file_intake/__init__.py` | 拖入文件的纯逻辑：类型嗅探、解码链、截断与额度、图片闸门、拒绝名单、目录摘要；不依赖 Qt。 |  |
 | `pet/file_intake/image.py` | 图片读取：先 draft 后判像素闸门，通过后再解码与缩放。 | `load_image()` `load_image_with_reason()` |
 | `pet/file_intake/paths.py` | 桌面与文档目录解析、写入路径白名单校验 | `special_folder()` `allowed_roots()` `desktop_dir()` `check_write_path()` |
 | `pet/file_intake/sniff.py` | 类型嗅探、解码链、拒绝名单与目录摘要。 | `read_head()` `decode_bytes()` `sniff()` `match_deny()` `dir_summary()` `make_ref()` |
@@ -83,10 +83,10 @@
 | `pet/game/__init__.py` | 游戏层 — 五个回合制小游戏的导出与整包注册。 | `register_all()` |
 | `pet/game/gamebase.py` | 游戏对局基类与全局对局容器 GAME。 | `Game` `GameBase` |
 | `pet/game/guess_number.py` | 猜数字游戏 — 1-100 随机目标，7 次内猜中算赢。 | `GuessNumberGame` |
-| `pet/game/higher_lower.py` | 猜高低对赌游戏 — 0-9 十张牌，双方各押「高/低」，按赔率计分，先得 6 分者获胜。 | `side_counts()` `odds()` `judge()` `HigherLowerGame` |
-| `pet/game/rps.py` | 猜拳游戏 — 石头剪刀布，三局两胜。 | `RockPaperScissorsGame` |
-| `pet/game/tic_tac_toe.py` | 井字棋游戏 — 3x3 棋盘，开局随机决定先后手（X 先手）。 | `TicTacToeGame` |
-| `pet/game/twenty_questions.py` | 二十问游戏 — 用户心想一个东西，桌宠通过最多 20 个是/否问题猜出它。 | `TwentyQuestionsGame` |
+| `pet/game/higher_lower.py` | 猜高低对赌游戏：0-9 十张牌，双方各押高或低，按赔率计分，先得 6 分获胜。 | `side_counts()` `odds()` `judge()` `HigherLowerGame` |
+| `pet/game/rps.py` | 猜拳游戏：石头剪刀布，三局两胜。 | `RockPaperScissorsGame` |
+| `pet/game/tic_tac_toe.py` | 井字棋游戏：3x3 棋盘，双方随机执子，执 X 者先手。 | `TicTacToeGame` |
+| `pet/game/twenty_questions.py` | 二十问游戏：桌宠用最多 20 个是/否问题猜出用户心想的东西。 | `TwentyQuestionsGame` |
 | `pet/pulse/__init__.py` | Pulse 层 — 生理与心理状态引擎：vitals(饱食度/精力)、mood(好感/愉悦/理智)，含数值衰减与 SQLite 持久化。 |  |
 | `pet/pulse/mood.py` | 情绪 — 心理数值引擎：好感度、愉悦度、理智值 | `MoodThresholds` `MoodDecayConfig` `Mood` |
 | `pet/pulse/vitals.py` | 体征 — 生理数值引擎：饱食度、精力 | `Thresholds` `Vitals` |
@@ -101,18 +101,18 @@
 | `pet/terminal/policy.py` | 终端命令策略：档位、免确认命令、危险模式、程序解析与工作目录根。 | `Verdict` `desktop_dir()` `sandbox_root()` `effective_root()` `parse_allow_entry()` `program_key()` |
 | `pet/terminal/runner.py` | TerminalRunner：模型命令与用户终端共用的执行编排 | `failure()` `Prepared` `TerminalRunner` `platform_name()` `get_runner()` |
 | `pet/theme.py` | 古明地恋手绘风样式令牌：色板、圆角、描边、投影与字体链。 | `rgba()` `radius_for()` `ui_font_stack()` `mono_font_stack()` |
-| `pet/tools/__init__.py` | 工具加载器 — 自动发现 + 自动安装依赖 + 配置选择性加载。 | `load_tools()` |
-| `pet/tools/bilibili/__init__.py` | bili 工具 — 刷 B 站：搜索、读字幕、点赞投币评论、给主人发私信。 | `register()` |
-| `pet/tools/bilibili/core.py` | B 站接口客户端：wbi 签名、请求、解析、写操作。 | `credential_path()` `invalid_mark_path()` `mark_credential_invalid()` `clear_credential_invalid()` `credential_invalid()` `is_bvid()` |
+| `pet/tools/__init__.py` | 工具加载器：发现 tools/<tool_name>/，按 TOOL_NAME 与 register() 注册并安装私有依赖。 | `load_tools()` |
+| `pet/tools/bilibili/__init__.py` | bili 工具：刷 B 站；写操作受 config.json 开关与每日额度约束，默认关闭。 | `register()` |
+| `pet/tools/bilibili/core.py` | B 站接口客户端：凭证取浏览器 Cookie，写操作带 csrf，请求串行并间隔 interval 秒。 | `credential_path()` `invalid_mark_path()` `mark_credential_invalid()` `clear_credential_invalid()` `credential_invalid()` `is_bvid()` |
 | `pet/tools/bilibili/duty.py` | 一轮刷 B 站：搜索、判重、读字幕，随机取几条返回给模型。 | `load_config()` `update_config()` `normalize_keywords()` `parse_keywords()` `set_keywords()` `set_dm_uid()` |
-| `pet/tools/bilibili/filters.py` | 评论与私信内容过滤。 | `describe()` `normalize()` `similarity()` `check_text()` |
-| `pet/tools/bilibili/login.py` | B 站扫码登录：生成二维码、轮询状态、提取凭证。 | `generate()` `poll()` |
-| `pet/tools/bilibili/panel.py` | B 站账号面板：扫码登录、功能开关、搜索关键词、私信 UID、退出登录。 | `_QrLabel` `_LoginWorker` `AccountPanel` `show_panel()` |
+| `pet/tools/bilibili/filters.py` | 评论与私信内容过滤：只拒绝不改写，拒绝原因是稳定 code。 | `describe()` `normalize()` `similarity()` `check_text()` |
+| `pet/tools/bilibili/login.py` | B 站扫码登录：生成二维码、轮询状态、提取凭证；落盘由调用方负责。 | `generate()` `poll()` |
+| `pet/tools/bilibili/panel.py` | B 站账号面板；只在主线程做 UI，网络请求与轮询在子线程。 | `_QrLabel` `_LoginWorker` `AccountPanel` `show_panel()` |
 | `pet/tools/bilibili/schedule.py` | 定时提醒：到点给模型一个念头，由提示词决定用什么工具。 | `parse_window()` `parse_pause_windows()` `invalid_pause_parts()` `in_window()` `is_paused()` `next_out_of_pause()` |
 | `pet/tools/bilibili/storage.py` | B 站工具的持久化层：判重表、每日轮次、写操作台账。 | `BiliStorage` |
 | `pet/tools/bilibili/style.py` | B 站面板样式：只引用令牌，选择器留在工具内。 |  |
 | `pet/tools/browser/__init__.py` | （模块未提供 docstring） | `register()` |
-| `pet/tools/browser/core.py` | 浏览器工具：每次调用冷启动 Chromium，用完即关。 | `BrowserTool` |
+| `pet/tools/browser/core.py` | 浏览器工具：每次调用冷启动 Chromium，用完即关；_lock 串行化访问。 | `BrowserTool` |
 | `pet/tools/context.py` | 工具上下文 — 暴露宠物能力供工具主动调用。 | `ToolContext` |
 | `pet/tools/executor.py` | 工具执行器 — 解析 LLM 输出中的 Tool JSON，路由执行，返回结果。 | `ToolCall` `ToolResult` `ToolExecutor` |
 | `pet/tools/file_ops/__init__.py` | （模块未提供 docstring） | `register()` |
@@ -128,7 +128,7 @@
 | `pet/tools/pixel_art/core.py` | 像素画工具核心：画布缓存、revision 校验与十一个方法的 handler。 | `_Store` `_Bootstrap` `reset_store()` `create()` `open_canvas()` `list_canvases()` |
 | `pet/tools/pixel_art/export.py` | 像素画导出：PNG / SVG / JSON / RLE 渲染与落点处理。 | `default_scale()` `to_png_bytes()` `to_svg()` `to_json()` `to_rle()` `resolve_path()` |
 | `pet/tools/pixel_art/ops.py` | 像素画算子：图元栅格化、过程式填充与后处理。 | `apply_op()` `apply_mirror_x()` `mirror_op()` `apply_postprocess()` |
-| `pet/tools/pixel_art/panel.py` | 像素画只读面板：跟随每次落笔刷新，展示画布内容与 revision。 | `CanvasView` `PixelArtPanel` `_ViewBridge` `push_view()` |
+| `pet/tools/pixel_art/panel.py` | 像素画只读面板：跟随每次落笔刷新，展示画布内容与 revision，不提供编辑操作。 | `CanvasView` `PixelArtPanel` `_ViewBridge` `push_view()` |
 | `pet/tools/pixel_art/storage.py` | 画布持久化：pixel_canvases 表的读写。 | `PixelArtStorage` |
 | `pet/tools/pixel_art/style.py` | 像素画面板样式：选择器留在工具内，取值集中在本模块。 |  |
 | `pet/tools/registry.py` | 工具注册表 — 自动发现、注册、描述可用工具，并聚合工具登记的终端命令。 | `ToolMethod` `ToolDef` `ToolCommand` `ToolRegistry` `food_tool_available()` |
@@ -137,7 +137,7 @@
 | `pet/tools/timer/__init__.py` | timer 工具 — 倒计时定时器，到时间宠物主动提醒。支持持久化重启后恢复。 | `parse_duration()` `register_commands()` `register()` |
 | `pet/tools/timer/core.py` | 定时器核心 — 基于 Scheduler 的倒计时提醒，重启后可恢复。 | `TimerTool` |
 | `pet/tools/timer/storage.py` | 定时器持久化 — SQLite 存储，重启后可恢复未完成的定时器。 | `TimerStorage` |
-| `pet/tools/todo/__init__.py` | todo 工具 — 极简单代办事项管理。 | `register_commands()` `register()` |
+| `pet/tools/todo/__init__.py` | todo 工具：待办事项的增删查改。 | `register_commands()` `register()` |
 | `pet/tools/todo/core.py` | TodoList 核心处理逻辑 — LLM 可见方法实现。 | `TodoListTool` |
 | `pet/tools/todo/panel.py` | Todo 管理面板 | `TodoPanel` `show_panel()` |
 | `pet/tools/todo/storage.py` | Todo 持久化存储 — SQLite 数据层。 | `TodoStorage` |
@@ -147,7 +147,7 @@
 | `pet/tools/weather/core.py` | 通过 Open-Meteo 免费 API 获取实时天气和预报。 | `get_current()` `get_forecast()` |
 | `pet/tools/web_search/__init__.py` | 支持 SearXNG（自建）、DeepSeek 搜索 API、Tavily 和 Bing Web Search API。 | `register()` |
 | `pet/tools/web_search/core.py` | 支持 SearXNG（自建）、DeepSeek 搜索 API、Tavily 和 Bing Web Search API 四种后端。 | `_PinnedHTTPSAdapter` `check_connectivity()` `search()` `fetch()` |
-| `pet/ui/__init__.py` | UI 层 — pet_window 宠物主窗口，speech_bubble/chat_bubble/feed_bubble/file_bubble 气泡组件，file_drop_handler 拖放判定， |  |
+| `pet/ui/__init__.py` | （模块未提供 docstring） |  |
 | `pet/ui/base_window.py` | （模块未提供 docstring） | `TransparentWindow` |
 | `pet/ui/chat_bubble.py` | 桌宠聊天交互组件 | `ChatBubble` |
 | `pet/ui/chat_history.py` | 对话历史窗口 — 以对话气泡形式展示用户与桌宠的对话记录。 | `ChatBubbleDelegate` `ChatHistoryWindow` |
@@ -155,14 +155,14 @@
 | `pet/ui/confirm_card.py` | 命令确认卡片：队列展示、倒计时、允许与拒绝。 | `card_position()` `_CountdownBar` `ConfirmCard` |
 | `pet/ui/debounce.py` | 按钮与提交的防抖：一次物理操作只产生一次请求。 | `Debounce` |
 | `pet/ui/debug_window.py` | 调试面板 | `DebugWindow` |
-| `pet/ui/edge_dock.py` | 屏幕边缘贴边的纯几何与策略计算。 | `pick_dock_side()` `dock_x()` `edge_mask_rect()` |
+| `pet/ui/edge_dock.py` | 贴边几何计算，坐标均为 Qt 逻辑像素，右侧约定与 GravitySystem 一致。 | `pick_dock_side()` `dock_x()` `edge_mask_rect()` |
 | `pet/ui/emotion.py` | 桌宠情绪气泡显示 emoji 表情 | `known_emotions()` `emotion_to_emoji()` `EmotionBubble` |
 | `pet/ui/feed_bubble.py` | 桌宠喂食交互组件 | `FeedBubble` |
 | `pet/ui/file_bubble.py` | 文件气泡 - 拖入文件后显示摘要与动作按钮，单例复用。 | `describe_ref()` `FileBubble` |
-| `pet/ui/file_drop_handler.py` | 拖放判定层：悬停与放下两层的判定、回调分发。 | `paths_from_mime()` `busy_event_text()` `FileDropHandler` |
+| `pet/ui/file_drop_handler.py` | 拖放判定层：悬停与放下两层的判定与回调分发，状态与出口由装配层注入。 | `paths_from_mime()` `busy_event_text()` `FileDropHandler` |
 | `pet/ui/food_window.py` | 觅食的食物悬浮窗 — 纯展示组件，生命周期由 FoodManager 管理。 | `FoodWindow` |
 | `pet/ui/frame.py` | 窗口级圆角墨框与硬投影。 | `paint_ink_frame()` |
-| `pet/ui/game_panel.py` | 游戏面板基类 — 通用无边框窗口框架 + 统一渲染入口 + 用户手动收场。 | `GamePanelBase` |
+| `pet/ui/game_panel.py` | 游戏面板基类：无边框窗口框架、统一渲染入口与用户手动收场。 | `GamePanelBase` |
 | `pet/ui/higher_lower_panel.py` | 猜高低面板 — 继承 GamePanelBase，负责牌堆展示与下注提交。 | `HigherLowerPanel` |
 | `pet/ui/icons.py` | 单色图标：把灰阶 PNG 染成墨色并缓存。 | `tinted_icon()` |
 | `pet/ui/ink_button.py` | 带墨色硬投影与按压反馈的按钮：外层画影，内层按钮沿用 QSS 呈现。 | `paint_ink_shadow()` `_InnerButton` `InkButton` |
@@ -171,7 +171,7 @@
 | `pet/ui/memory_window.py` | 记忆管理窗口 | `MemoryWindow` |
 | `pet/ui/music_bubble.py` | 桌宠音乐控制气泡 - 操控系统媒体播放 | `MusicBubble` |
 | `pet/ui/particle.py` | 桌宠粒子特效 | `Particle` `_SpiralGlyph` `ParticleWidget` |
-| `pet/ui/pet_animations.py` | 桌宠帧动画模块 —— 基于 JSON 配置的帧序列播放。 | `PetAnimator` |
+| `pet/ui/pet_animations.py` | 按动作名播放 assets/actions/<action>/<action>.json 描述的帧序列。 | `PetAnimator` |
 | `pet/ui/pet_window.py` | 扁平圆角菜单基类 — Windows 下自绘圆角背景，macOS 走原生。 | `_FlatMenuBase` `StickyMenu` `_SpriteLabel` `PetWindow` |
 | `pet/ui/qss.py` | 由令牌拼装的公共控件样式。 | `bubble_button_qss()` `chip_qss()` `ui_font()` `app_stylesheet()` |
 | `pet/ui/rps_panel.py` | 猜拳面板 — 继承 GamePanelBase，负责出拳展示与点击提交。 | `RpsPanel` |
@@ -190,10 +190,10 @@
 | `pet/ui/terminal_view.py` | 终端回显视图：只读文档、块渲染与按 run_id 归属的事件状态机 | `same_path()` `TerminalView` |
 | `pet/ui/terminal_window.py` | 终端窗口：装配回显视图、输入控制器、状态点与执行线程的信号桥。 | `resolve_initial_cwd()` `cd_target()` `drive_target()` `_WindowControl` `_Combo` `TerminalWindow` |
 | `pet/ui/tic_tac_toe_panel.py` | 井字棋棋盘面板 — 继承 GamePanelBase，负责棋盘渲染与点击落子。 | `TicTacToePanel` |
-| `pet/ui/twenty_questions_panel.py` | 二十问面板 — 桌宠提问猜东西，用户在面板点击"是/否/不确定"作答， | `TwentyQuestionsPanel` |
+| `pet/ui/twenty_questions_panel.py` | 二十问面板：桌宠提问猜物，用户点击「是 / 否 / 不确定」作答。 | `TwentyQuestionsPanel` |
 | `pet/ui/widgets.py` | 通用控件。 | `NoWheelComboBox` `make_icon_badge()` |
 | `pet/version_check.py` | 启动时版本检查 | `get_local_version()` `_CheckWorker` `UpdateChecker` |
-| `pet/version_utils.py` | 版本号解析与比较的纯逻辑。 | `strip_v()` `ver_newer()` |
+| `pet/version_utils.py` | 版本号解析与比较的纯逻辑，不依赖 Qt。 | `strip_v()` `ver_newer()` |
 | `pet/voice/__init__.py` | 语音层 — 全局热键、麦克风采集与讯飞听写编排。 |  |
 | `pet/voice/hotkey_manager.py` | 全局热键管理器，使用 pynput 监听按键。 | `HotkeyManager` |
 | `pet/voice/mic_capture.py` | 麦克风 PCM 采集模块 | `MicCapture` |

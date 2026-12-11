@@ -1,8 +1,4 @@
-"""供应商边界：对话协议、能力声明与连接参数。
-
-嵌入与模型列表是可选的通道能力，由 Capabilities 声明，调用方先看声明再调方法；
-协议只保留所有通道都必须实现的对话方法。
-"""
+"""供应商边界：对话协议、工具调用与连接参数。"""
 
 from dataclasses import dataclass
 from typing import Iterator, Optional, Protocol, runtime_checkable

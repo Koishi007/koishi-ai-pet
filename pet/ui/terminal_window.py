@@ -1,8 +1,4 @@
-"""终端窗口：装配回显视图、输入控制器、状态点与执行线程的信号桥。
-
-文档块渲染在 pet/ui/terminal_view.py，输入交互在 pet/ui/terminal_input.py；
-这里只保留布局、状态点、提交分发与跨线程信号。
-"""
+"""终端窗口：装配回显视图、输入控制器、状态点与执行线程的信号桥。"""
 
 from __future__ import annotations
 

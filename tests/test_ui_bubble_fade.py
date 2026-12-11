@@ -1,8 +1,4 @@
-"""气泡复用时被打断的淡出：chat / feed / music / file 四处共一套 show/hide 结构。
-
-只构造气泡本身，宿主窗口用几何桩替代；断言「再次显示后透明度与跟随定时器复原」，
-不依赖真实桌面。
-"""
+"""气泡复用时被打断的淡出：四处共一套 show/hide 结构，窗口用几何桩。"""
 
 import time
 from types import SimpleNamespace

@@ -169,11 +169,7 @@ class ActionQueue(QObject):
 
     @staticmethod
     def _anim_timeout_ms(kwargs: dict) -> int:
-        """动画超时兜底：动作自带 duration 时按它放宽。
-
-        sleep/bathing 允许的时长（最长 216s / 270s）本来就超过默认 90s，
-        不放宽它们会在超时点被强行打断。
-        """
+        """动画超时兜底：动作自带 duration 时按 duration 加 2s 放宽。"""
         base = max(1000, int(getattr(config, "ACTION_TIMEOUT_MS", 15000)))
         duration = (kwargs or {}).get("duration")
         if isinstance(duration, (int, float)) and duration > 0:

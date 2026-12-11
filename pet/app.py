@@ -178,7 +178,7 @@ def main():
     )
     # 根 logger 降到 DEBUG，让各级 handler 自己过滤（GUI 热切换依赖这个）
     logging.getLogger().setLevel(logging.DEBUG)
-    # basicConfig 的 StreamHandler 默认 NOTSET，会继承 root level → 显式设为 LOG_LEVEL
+    # basicConfig 生成的 StreamHandler 级别为 NOTSET，按 LOG_LEVEL 显式设定
     _console_level = getattr(logging, config.LOG_LEVEL, logging.INFO)
     for h in logging.getLogger().handlers:
         if isinstance(h, logging.StreamHandler) and h.level == logging.NOTSET:
@@ -210,7 +210,7 @@ def main():
         if _guard.is_locked_by_other():
             _warn_already_running()
             sys.exit(1)
-        # 锁机制不可用（权限/未知错误）：放行并告警，避免误伤
+        # 单实例锁建立失败时放行并告警，不阻断启动
         logger.warning("[Main] 无法建立单实例锁(%s)，本次启动不受单实例限制", _guard.error())
     else:
         # 正常退出由 aboutToQuit 释放；此处兜底覆盖初始化中途异常等场景

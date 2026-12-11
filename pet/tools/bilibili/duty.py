@@ -1,7 +1,4 @@
-"""一轮刷 B 站：搜索、判重、读字幕，随机取几条返回给模型。
-
-写操作先占台账再发请求，超时后重复调用按有效记录数与 limit 拦住。
-"""
+"""一轮刷 B 站：搜索、判重、读字幕，随机取几条返回给模型。"""
 
 from __future__ import annotations
 
@@ -141,10 +138,7 @@ def update_config(patch: dict) -> dict:
 
 
 def normalize_keywords(values: object) -> list[str]:
-    """清洗关键词列表：去不可打印字符、去空、去重，单条上限 50 字，最多 20 个。
-
-    BV 号固定 12 位，与普通关键词走同一套清洗，不做额外限制。
-    """
+    """清洗关键词列表：去不可打印字符与空值、去重，单条 50 字、最多 20 个；BV 号同规则。"""
     if not isinstance(values, list):
         return []
     words: list[str] = []
@@ -242,10 +236,7 @@ def _add_candidate(client: BiliClient, candidates: list[dict], skipped: dict,
 def _search_keyword(client: BiliClient, cfg: dict, storage: BiliStorage,
                     keyword: str, order: str, pages: int,
                     needed: int) -> tuple[list[str], int]:
-    """搜一个关键词，返回 (bvid 顺序, 其中已看过的数量)。
-
-    未看过的排在前面；已看过的不丢弃，作为候选不足时的补位。
-    """
+    """搜一个关键词，返回 (bvid 顺序, 已看过数量)，未看过的排在前面。"""
     videos: dict[str, dict] = {}
     for page in range(1, pages + 1):
         items = client.search(keyword, order=order, page=page)
@@ -490,10 +481,7 @@ def _pick_chosen(candidates: list[dict], bv_targets: list[str],
 
 
 def run_round(storage: BiliStorage, keyword: str = "") -> dict:
-    """跑一轮：搜索、读字幕，随机取几条连同字幕交给演绎模型。
-
-    keyword 可以是指定关键词或 BV 号，不受配置里的关键词列表限制。
-    """
+    """跑一轮：搜索、读字幕，随机取几条交给演绎模型；keyword 可直接给 BV 号。"""
     cfg = load_config()
     if not cfg["allow_browse"]:
         return {"error": "刷视频已在面板里关闭", "code": "disabled"}

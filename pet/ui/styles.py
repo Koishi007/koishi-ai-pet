@@ -71,11 +71,7 @@ BUBBLE_HINT_INDENT_LEFT = 42
 
 
 def bubble_column_y(pet_top: int, row_offset: int, height: int, geo) -> int:
-    """按钮列中单个气泡的纵坐标。
-
-    列底按 BUBBLE_ROW_MUSIC + 收起态气泡高度估算，超出可用区时整列共用同一上移量，
-    气泡展开与收起不改变纵坐标。本气泡自身超屏时再夹回，只影响展开后的高面板。
-    """
+    """按钮列中单个气泡的纵坐标；整列共用同一上移量，超屏时再夹回可用区。"""
     y = pet_top + row_offset
     if geo is None:
         return y
@@ -167,10 +163,7 @@ def make_close_button(window, on_close=None, size: int = 34) -> InkButton:
 
 
 def ensure_taskbar_icon(window):
-    """强制无边框顶层窗口在 Windows 任务栏显示图标。
-
-    需要在窗口 show() 之后调用（通常在 showEvent 中）。
-    """
+    """强制无边框顶层窗口在 Windows 任务栏显示图标，须在 show() 之后调用。"""
     if sys.platform != "win32":
         return
     try:

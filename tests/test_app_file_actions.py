@@ -1,8 +1,4 @@
-"""装配层文件动作的冒烟测试。
-
-pet/app.py 只在进程入口被导入，此前没有测试覆盖；这里用桩 dispatcher 触发两条动作分支，
-断言后台线程能启动、正文能送达，不构造 QApplication 与 PetWindow。
-"""
+"""装配层文件动作冒烟测试：桩 dispatcher 触发动作分支，断言后台线程启动与正文送达。"""
 
 import logging
 import threading

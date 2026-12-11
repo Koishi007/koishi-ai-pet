@@ -1,10 +1,4 @@
-"""二十问游戏 — 用户心想一个东西，桌宠通过最多 20 个是/否问题猜出它。
-
-桌宠每次 game__play 传 tq_question（一个能用是/否回答的问题）提问，
-用户在面板上点击"是/否/不确定"作答；也可以随时传 tq_guess 给出最终猜测，
-用户点击"猜对了/猜错了"确认。问题用完仍未猜中算桌宠输。
-等待用户作答时阻塞脑线程（event.wait），主线程 UI 不受影响。
-"""
+"""二十问游戏：桌宠用最多 20 个是/否问题猜出用户心想的东西。"""
 
 import logging
 import random
@@ -285,3 +279,4 @@ class TwentyQuestionsGame(Game):
 
     def forfeit_speech(self) -> str | None:
         return random.choice(self._FORFEIT_SPEECH)
+

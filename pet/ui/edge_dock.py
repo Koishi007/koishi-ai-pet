@@ -1,8 +1,4 @@
-"""屏幕边缘贴边的纯几何与策略计算。
-
-窗口坐标与屏幕可用区坐标均为 Qt 逻辑像素；右侧约定与 `GravitySystem` 的
-`right_lim = availableGeometry().right() - width` 一致。
-"""
+"""贴边几何计算，坐标均为 Qt 逻辑像素，右侧约定与 GravitySystem 一致。"""
 
 # 贴边后保留的可交互宽度占比；
 EDGE_VISIBLE_RATIO = 0.70

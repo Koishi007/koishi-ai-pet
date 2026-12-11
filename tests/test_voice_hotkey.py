@@ -1,7 +1,4 @@
-"""语音热键：两种触发模式的状态机。
-
-用假按键对象驱动 HotkeyManager 的回调，不起真实监听线程，也不依赖键盘。
-"""
+"""语音热键两种触发模式的状态机，用假按键对象驱动回调。"""
 
 import pytest
 from PySide6.QtCore import QObject

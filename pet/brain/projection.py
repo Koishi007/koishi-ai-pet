@@ -76,10 +76,7 @@ class _Group:
 
     @property
     def cost_text(self) -> str:
-        """记账文本：调用参数与结果正文，与渲染出的消息同量级。
-
-        aside 由 `replay_args` 一并带出，不单独重复计入。
-        """
+        """记账文本：调用参数与结果正文，aside 由 `replay_args` 一并带出。"""
         parts = []
         for call in self.calls:
             parts.append(replay_args(call))
@@ -254,11 +251,7 @@ def format_event_time(ts: float, now: float = 0.0) -> str:
 
 
 def format_relative_time(ts: float, now: float = 0.0) -> str:
-    """距今多久：刚刚 / N 分钟前 / N 小时前 / 昨天 22:10 / 前天 09:12 / 10-20 22:10。
-
-    分钟与小时只取整，提示词里的 5 分钟、30 分钟阈值可直接比较。
-    now 为 0 时退化为时钟，供未设时间的调试路径使用。
-    """
+    """距今多久：刚刚 / N 分钟前 / N 小时前 / 昨天 22:10 / 前天 09:12 / 10-20 22:10。"""
     if not now:
         return format_event_time(ts, 0)
     ref = datetime.fromtimestamp(ts)
@@ -347,11 +340,7 @@ def _call_id(event) -> str:
 
 
 def summary_candidates(events: list, include_tools: bool = False) -> list[tuple[str, str, int]]:
-    """未被摘要覆盖的对话文本，按 seq 升序返回 (角色, 正文, seq)。
-
-    summary 事件不算候选，避免压出摘要的摘要。`include_tools` 时把工具回执按调用名折成
-    一行，同一 call 后写的回执覆盖先写的，与投影取最后一条结果一致。
-    """
+    """未被摘要覆盖的对话文本，按 seq 升序返回 (角色, 正文, seq)，summary 事件不算候选。"""
     names: dict[str, str] = {}
     if include_tools:
         for event in events:
@@ -385,7 +374,6 @@ def summary_candidates(events: list, include_tools: bool = False) -> list[tuple[
 
 def _build_items(events: list, snapshot: Optional[Event],
                  ranges: list[tuple[int, int]], stats: dict) -> list[_Item]:
-    # 第一遍先建组，第二遍按事件顺序插入组 item
     groups: dict[str, _Group] = {}
     by_call: dict[str, str] = {}
     for event in events:
@@ -636,8 +624,7 @@ def _render_group(group: _Group, profile: Profile) -> list[dict]:
                 row["thought_signature"] = signature
             message["tool_calls"].append(row)
         out = [message]
-        # 结果必须按 calls 的顺序输出：Gemini 的 function_response 按顺序与
-        # function_call 配对，同名并行调用只能靠此顺序区分
+        # 结果必须按 calls 的顺序输出：Gemini 的 function_response 按顺序与 function_call 配对
         for call in group.calls:
             result = group.result_for(call)
             out.append({

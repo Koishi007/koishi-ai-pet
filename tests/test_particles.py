@@ -156,7 +156,7 @@ class TestParticleWidgetCleanup:
         canvas = QImage(widget.size(), QImage.Format.Format_ARGB32)
         canvas.fill(QColor(255, 0, 0))
         widget.render(canvas)
-        # eraseRect 填的是不透明白，隐藏后会闪出一块白；清屏结果必须是真透明
+        # 清屏结果必须真透明，eraseRect 的填充会留下不透明白
         alphas = {canvas.pixelColor(x, y).alpha()
                   for x in range(0, 80, 8) for y in range(0, 80, 8)}
         assert alphas == {0}

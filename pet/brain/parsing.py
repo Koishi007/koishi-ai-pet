@@ -1,7 +1,4 @@
-"""LLM 输出解析：把文本行 / 流式 chunk 收敛成 BehaviorOutput。
-
-流式与非流式共用同一套行标签、字段解析与动作校验：改解析规则只需动这里。
-"""
+"""LLM 输出解析：把文本行 / 流式 chunk 收敛成 BehaviorOutput。"""
 
 import json
 import queue
@@ -31,7 +28,7 @@ _TAGS: dict[str, re.Pattern] = {
 # 行首最多缓冲多少字符：超过仍未命中标签就按未知行处理，不再等标签
 _TAG_SCAN_LIMIT = 8
 
-# 思考正文上报的节流：攒够字符或过了间隔就发一次增量，调试面板据此边想边刷
+# 思考正文上报的节流：字符数或时间间隔任一达到即发送一次增量
 _REASONING_FLUSH_CHARS = 200
 _REASONING_FLUSH_MS = 200
 
@@ -93,10 +90,7 @@ def parse_vitals_line(raw: str) -> Optional[dict]:
 
 
 def parse_action_line(raw: str, resolve=ACTION_NAMES.__contains__) -> Optional[ActionStep]:
-    """解析 Action 行；动作名不在白名单里返回 None。
-
-    resolve 决定白名单来源（默认 ACTION_NAMES），便于按当前注册表校验。
-    """
+    """解析 Action 行；动作名不在白名单里返回 None，resolve 决定白名单来源。"""
     parts = raw.split()
     if not parts:
         return None
@@ -128,11 +122,7 @@ def parse_action_line(raw: str, resolve=ACTION_NAMES.__contains__) -> Optional[A
 
 
 class InlineTagNormalizer:
-    """把同一行内嵌的字段标签切成独立行，之后复用同一套按行解析。
-
-    结尾可能构成标签的字符先攒在 hold 里，等后续字符证明不是标签再放行；
-    单个 token 最长 8 字符，hold 也因此有界。
-    """
+    """把同一行内嵌的字段标签切成独立行，之后复用同一套按行解析。"""
 
     def __init__(self):
         self._hold = ""
@@ -192,11 +182,7 @@ class InlineTagNormalizer:
 
 
 class LineTagger:
-    """行标签状态机，两种用法共用同一套标签规则。
-
-    - `feed()` 逐字符判行首（流式实时），返回的文字增量由调用方按 chunk 合并回调；
-    - `finish()` 判整行（非流式与流式收尾），再由 `raw_value()` 取值。
-    """
+    """行标签状态机：feed() 逐字符判行首，finish() 判整行。"""
 
     def __init__(self, on_stream_end=None):
         self._on_stream_end = on_stream_end
@@ -220,10 +206,7 @@ class LineTagger:
         return self._buffer
 
     def feed(self, char: str) -> str:
-        """喂入一个字符，返回本字符产出的语音增量（无产出返回空串）。
-
-        调用方把同一 chunk 内的增量合并后回调一次，气泡的流式回调与 chunk 对齐。
-        """
+        """喂入一个字符，返回本字符产出的语音增量；无产出返回空串。"""
         self._buffer += char
         if self._tag is None:
             return self._scan()
@@ -249,11 +232,7 @@ class LineTagger:
         return self._tag
 
     def raw_value(self, line: str) -> str:
-        """取标签后的值：按当前标签的正则切分整行，再去掉一个分隔空格。
-
-        标签正则不吃空白，`Speech: 你好` 切出 `' 你好'`，去掉首个空格即值本身；
-        值里多出来的空格保留原样。
-        """
+        """取标签后的值：按当前标签的正则切分整行，再去掉一个分隔空格。"""
         pattern = _TAGS.get(self._tag or "")
         if pattern is None:
             return ""
@@ -299,10 +278,7 @@ class BehaviorParser:
         self._resolve = resolve
 
     def parse_behavior(self, content: str, action_fallback: bool = True) -> BehaviorOutput:
-        """整段解析。
-
-        action_fallback 为真时，没有任何动作就补 sit 5s；流式收尾由调用方决定是否补。
-        """
+        """整段解析；action_fallback 为真且没有动作时补 sit 5s。"""
         acc = _new_acc()
         tagger = LineTagger()
         normalizer = InlineTagNormalizer()
@@ -356,11 +332,7 @@ class BehaviorParser:
                        cancel_check: Optional[Callable[[], bool]] = None,
                        on_chunk=None, on_stream_end=None,
                        action_fallback: bool = True) -> tuple[str, dict]:
-        """消费流，返回 (还原后的原始输出文本, tool_calls 表)。
-
-        语音片段按 chunk 合并后交给 on_chunk；同一轮里再次出现 `Speech:` 时
-        触发 on_stream_end（让气泡分行显示）。action_fallback=False 时不补 sit。
-        """
+        """消费流，返回 (还原后的原始输出文本, tool_calls 表)；action_fallback=False 时不补 sit。"""
         t0 = time.perf_counter()
         tagger = LineTagger(on_stream_end=on_stream_end)
         normalizer = InlineTagNormalizer()
@@ -441,7 +413,6 @@ class BehaviorParser:
                     if delta.thought_signature:
                         tool_calls_map[idx]["thought_signature"] = delta.thought_signature
                     if delta.arguments:
-                        # complete 为真表示该序号已完整到达，替换而不是追加
                         if delta.complete:
                             tool_calls_map[idx]["arguments"] = delta.arguments
                         else:
@@ -493,11 +464,7 @@ class BehaviorParser:
 
     def iter_stream_with_timeout(self, stream, total_timeout: float,
                                  cancel_check: Optional[Callable[[], bool]] = None):
-        """读流并逐 chunk 产出；总超时到点或取消时抛错。
-
-        迭代放在单独线程里：SDK 的读超时只覆盖单次 recv，
-        服务端持续发心跳时整体仍可能无限拖长。
-        """
+        """读流并逐 chunk 产出；总超时到点或取消时抛错。"""
         chunk_queue: queue.Queue = queue.Queue()
         stop_event = threading.Event()
         exception_holder: list = [None]

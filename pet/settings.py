@@ -10,12 +10,7 @@ logger = logging.getLogger(__name__)
 
 
 def app_dir() -> str:
-    """跨平台应用数据目录，与 settings.json 同目录。
-
-    Windows: %APPDATA%/KoishiAI
-    macOS:   ~/Library/Application Support/KoishiAI
-    Linux:   ~/.config/KoishiAI
-    """
+    """跨平台应用数据目录，与 settings.json 同目录。"""
     if sys.platform == "win32":
         base = os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))
     elif sys.platform == "darwin":

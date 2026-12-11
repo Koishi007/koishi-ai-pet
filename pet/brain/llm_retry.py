@@ -1,7 +1,4 @@
-"""LLM 调用重试与异常分类。
-
-分类只针对中性错误族，不依赖任何供应商 SDK 的异常类型。
-"""
+"""LLM 调用重试与异常分类；分类只针对中性错误族，不依赖供应商 SDK 异常类型。"""
 
 import logging
 import queue
@@ -49,10 +46,7 @@ def _notify_retry(on_retry, tag: str, exc: BaseException | None):
 
 
 def retryer_for(tag: str = "LLM", on_retry=None):
-    """构造非流式重试器；每次重试前用 on_retry 通知调用方。
-
-    直接调用（不经过装饰器）的路径用这个显式传回调。
-    """
+    """构造非流式重试器；直接调用（不经过装饰器）的路径用这个显式传回调。"""
     def _before_sleep(retry_state):
         before_sleep_log(logger, logging.WARNING)(retry_state)
         exc = retry_state.outcome.exception() if retry_state.outcome else None
@@ -126,7 +120,7 @@ def _create_with_watchdog(create_stream_fn, timeout: float):
         kind, payload = result_q.get(timeout=timeout)
     except queue.Empty:
         abandoned.set()
-        # 竞态：create() 可能在 abandoned 置位前刚入队，补收后关闭
+        # create() 可能已在置位前完成入队，补收后关闭
         try:
             kind, payload = result_q.get_nowait()
         except queue.Empty:
@@ -145,11 +139,7 @@ def _create_with_watchdog(create_stream_fn, timeout: float):
 def llm_stream_with_retry(create_stream_fn, tag: str = "LLM",
                           create_timeout: float | None = None,
                           on_retry=None):
-    """流式调用的重试包装。
-
-    on_retry(exc) 在每次重试前调用（含建流看门狗超时），返回 True 表示
-    已切换到备选方案；仅在切换成功时才允许对建流超时进行重试。
-    """
+    """流式调用的重试包装；建流超时只在 on_retry 切换成功后才重试。"""
     import time
 
     last_exception = None

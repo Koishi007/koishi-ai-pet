@@ -1,9 +1,4 @@
-"""气泡队列：多轮工具调用下「一句一泡、不丢句、不叠句」。
-
-这几个回归点不看成品 UI 也能判定：句子是否独立成泡、句子之间的过渡期是否会被抢占、
-抢占时已输出的内容是否保留。宿主窗口用几何桩替代，不依赖真实桌面；
-播放进度由测试手动驱动（打字、收尾、过渡定时器），不依赖真实时钟与事件循环调度。
-"""
+"""气泡队列：多轮工具调用下句子独立成泡、不被抢占、已输出内容保留。"""
 
 import pytest
 from PySide6.QtCore import QPoint
@@ -60,11 +55,7 @@ def _finished_sentences(bubble, monkeypatch) -> list:
 
 
 def test_missing_start_stream_starts_a_new_bubble(bubble, monkeypatch):
-    """调用方漏发 start（工具轮次之间常见）时，新句子必须另起一个气泡。
-
-    修之前这里会变成一句：「第一轮的话第二轮的话」——下一轮的 chunk 直接
-    续进了上一句的缓冲区。
-    """
+    """调用方漏发 start_stream 时，新句子另起一个气泡。"""
     seen = _finished_sentences(bubble, monkeypatch)
 
     bubble.start_stream(_PARENT_POS)
@@ -81,7 +72,7 @@ def test_missing_start_stream_starts_a_new_bubble(bubble, monkeypatch):
 
 
 def test_append_alone_shows_and_then_hides(bubble):
-    """完全没有 start_stream 时也能显示一句话（调用方忘发首帧也不丢输出）。"""
+    """完全没有 start_stream 时也能显示一句话。"""
     bubble.append_stream("单独一句")
     bubble.end_stream(10)
 
@@ -93,11 +84,7 @@ def test_append_alone_shows_and_then_hides(bubble):
 
 
 def test_queued_sentence_is_not_preempted(bubble, monkeypatch):
-    """句子之间的过渡期也算占用：晚到的句子不许插到队首。
-
-    修之前这里会变成「第一句 → 第三句 → 第二句」：第三句在 300ms 的空档里
-    以为气泡空闲而直接开播，随后排定的第二句又把它整体顶掉。
-    """
+    """句子之间的过渡期也算占用：晚到的句子不许插到队首。"""
     played: list = []
     original = bubble._play_text
 

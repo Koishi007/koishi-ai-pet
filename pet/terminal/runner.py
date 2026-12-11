@@ -120,11 +120,7 @@ class TerminalRunner:
         self._cwd_source = provider
 
     def shutdown(self) -> int:
-        """应用退出：终止仍在运行的子进程并注销全部回调。
-
-        返回被终止的进程数。子进程只在超时路径自动终止，正常退出时若不处理
-        会随应用一起变成孤儿进程。
-        """
+        """应用退出时终止仍在运行的子进程并注销全部回调，返回被终止的进程数。"""
         with self._proc_lock:
             pid, self._active_pid = self._active_pid, None
         terminated = 0

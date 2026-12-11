@@ -1,9 +1,4 @@
-"""LLM 输出解析测试：文本行 → 行为结构。
-
-解析器是「模型意图 → 实际行为」的唯一通道，回归会导致桌宠发呆或做错事，
-因此覆盖各字段的解析分支、容错与默认回落；流式与非流式两条路径共用
-`pet/brain/parsing.py` 的同一套规则，末尾用对照用例守住它们不漂移。
-"""
+"""LLM 输出解析：各字段分支、容错与默认回落，流式与非流式共用一套规则。"""
 
 from dataclasses import dataclass
 from typing import Optional

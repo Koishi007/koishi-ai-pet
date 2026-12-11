@@ -1,8 +1,4 @@
-"""猜高低对赌游戏 — 0-9 十张牌，双方各押「高/低」，按赔率计分，先得 6 分者获胜。
-
-桌宠经 game__play 传 hl_choice 先下注，用户在面板点击下注；抽牌在双方下注完成后发生，
-双方都无法预知结果。等待用户下注时阻塞脑线程（event.wait），主线程 UI 不受影响。
-"""
+"""猜高低对赌游戏：0-9 十张牌，双方各押高或低，按赔率计分，先得 6 分获胜。"""
 
 import logging
 import math
@@ -292,3 +288,4 @@ class HigherLowerGame(Game):
 
     def forfeit_speech(self) -> str | None:
         return random.choice(self._FORFEIT_SPEECH)
+

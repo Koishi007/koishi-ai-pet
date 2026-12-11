@@ -26,15 +26,7 @@ from pet.tools.registry import food_tool_available
 
 
 class ContextBuilder:
-    """构建 LLM 请求所需的完整 messages 列表。
-
-    四个公开方法对应四种任务：
-      build_autonomous_decide — 自主决策（视觉 / 非视觉自动选择）
-      build_chat_decide          — 用户对话
-      build_analyze_decide       — 分析用户交付的文本或图片
-      build_interact          — 即时交互（抓取、释放等）
-      build_tool_result_message — 工具多轮调用中的结果消息（单条 dict）
-    """
+    """构建 LLM 请求所需的完整 messages 列表。"""
 
     def __init__(self, memory_store=None, screen_reader=None, vitals=None, mood=None,
                  brain_mixin=None, recent_events_fn=None, once_events_fn=None,
@@ -50,8 +42,6 @@ class ContextBuilder:
         self._active_needs: dict[str, float] = {}  # 未满足需求: key → 起始时间戳
         self._recent_event_ids: set[int] = set()   # 上一轮注入的旧事 id，避免连续复读
 
-    # 公开接口
-
     def build_autonomous_decide(self, window_context: str, screenshot: bool = True) -> list[dict]:
         """自主决策模式的 messages（视觉／非视觉自动选择）"""
         base64_img = self._prepare_image() if screenshot else None
@@ -65,10 +55,7 @@ class ContextBuilder:
     def build_chat_decide(self, user_message: str, window_context: str, screenshot: bool = True,
                           attachment_text: str | None = None,
                           attachment_image=None) -> list[dict]:
-        """对话模式的 messages（视觉／非视觉自动选择）。
-
-        有附件图片时不再附加截图，同一轮只留一张图；附件正文只进本轮 user 消息。
-        """
+        """对话模式的 messages；有附件图片时不再附加截图，附件正文只进本轮 user 消息。"""
         base64_img = self._encode_attachment(attachment_image)
         if base64_img is None:
             base64_img = self._prepare_image() if screenshot else None
@@ -81,10 +68,7 @@ class ContextBuilder:
     def build_analyze_decide(self, user_message: str, window_context: str, screenshot: bool = False,
                              attachment_text: str | None = None,
                              attachment_image=None) -> list[dict]:
-        """分析模式的 messages：用户交付一份文本或图片，产出要点与判断。
-
-        默认不附屏幕截图：这一轮要看的是交付物本身；图片只在附件通道里进上下文。
-        """
+        """分析模式的 messages；默认不附屏幕截图，图片只从附件通道进上下文。"""
         base64_img = self._encode_attachment(attachment_image)
         if base64_img is None:
             base64_img = self._prepare_image() if screenshot else None
@@ -139,7 +123,7 @@ class ContextBuilder:
     }
     _MAX_EVENT_LINES = 5  # 每次最多注入的最近事件条数
 
-    # 判定阈值须与 _build_feeling 的描述档位保持一致（>=60 两处都是中性档）
+    # 与 _build_feeling 的档位一致，60 在两处都是中性档
     _NEED_THRESHOLD = 60
 
     _NEED_LABELS = {
@@ -175,11 +159,7 @@ class ContextBuilder:
     @staticmethod
     def build_window_context(pet_x: int, pet_y: int, pet_hwnd: int = 0,
                              dpr: float = 1.0, screen_h: int = 1080) -> str:
-        """探测屏幕窗口，生成供 LLM 使用的窗口上下文文本。
-
-        dpr 与 screen_h 由调用方在主线程从桌宠所在屏幕取好：Win32 窗口矩形是物理像素，
-        换算与跳跃阈值都依赖该屏，QScreen 不能跨线程访问。
-        """
+        """探测屏幕窗口并生成窗口上下文文本；dpr 与 screen_h 须在主线程取自桌宠所在屏幕。"""
         try:
             from pet.brain.window_detector import get_visible_windows, is_window_occluded
             windows = get_visible_windows()
@@ -192,7 +172,6 @@ class ContextBuilder:
         _jump_ok = int(screen_h * 0.60)       # ≤60% 屏高 → 可跳
         _jump_hard = int(screen_h * 0.80)    # ≤80% 屏高 → 勉强可跳
 
-        # 收集有效窗口并打分
         scored = []
         for win in windows:
             left, top, right, bottom = tuple(v / dpr for v in win["rect"])
@@ -212,7 +191,6 @@ class ContextBuilder:
             dist = int(round(abs(dx_walk)))
             jump_px = int(round(abs(dy_top)))
 
-            # 打分：距离近 + 尺寸大 + 可跳跃 = 高优先级
             dist_score = 1000.0 / (dist + 1.0)
             size_score = min(w * h / 100000.0, 5.0)
             if jump_px <= _jump_ok:
@@ -234,7 +212,6 @@ class ContextBuilder:
             scored.append((total, title, left, top, right, bottom, w, h,
                           direction, dist, jump_px, reachable))
 
-        # 按分降序，取前 N
         scored.sort(key=lambda x: x[0], reverse=True)
         top = scored[:ContextBuilder._MAX_WINDOWS]
 
@@ -352,13 +329,7 @@ class ContextBuilder:
         return f"{history_note()}\n\n{prompt}"
 
     def _merge_system_history(self, system: str, history_msgs: list[dict]) -> list[dict]:
-        """把历史中的 system 类消息（历史摘要等）并入主 system prompt。
-
-        部分后端模板（如 ollama 的 qwen3 系列）强制要求 system 消息唯一且位于
-        首位，历史中穿插的 system 消息会触发 500 (Jinja Exception)。
-        合并后消息列表以单条 system 开头，其余对话按时间顺序保留。
-        `system_note` 是否走到这里取决于投影形态：合并档渲染成 system，提醒档渲染成 user。
-        """
+        """把历史中的 system 消息并入主 system prompt，使消息列表只以一条 system 开头。"""
         notes = [m["content"] for m in history_msgs if m.get("role") == "system"]
         dialog = [m for m in history_msgs if m.get("role") != "system"]
         if notes:
@@ -408,11 +379,7 @@ class ContextBuilder:
         )
 
     def _build_needs_note(self) -> str:
-        """维护并输出「你惦记着的事」——未满足需求的持续张力。
-
-        低于阈值的需求首次出现时记录起始时间，恢复后移除；注入时带上已持续时长
-        和自己心里那点念头，让桌宠对自己的需求是「惦记」而非每轮刷新出的新状态。
-        """
+        """输出未满足需求及其已持续时长，需求恢复后移除。"""
         if not self._vitals or not self._mood:
             return ""
         try:
@@ -483,10 +450,7 @@ class ContextBuilder:
         return ContextBuilder._NEED_HINTS.get(key, "")
 
     def _memory_event_note(self) -> str:
-        """随机取几条 event 类记忆，作为「忽然想起来的旧事」注入同一章节。
-
-        上一轮注入过的优先跳过，避免连续复读同一件旧事；候选被排空时允许重复。
-        """
+        """随机取几条 event 类记忆，跳过上一轮已注入的旧事。"""
         if not self._memory_store:
             return ""
         limit = config.MEMORY_EVENT_RECALL_COUNT
@@ -521,8 +485,6 @@ class ContextBuilder:
     def _dock_note(self, task: str) -> str:
         """贴边状态说明；文案在 prompts.dock_note。"""
         return dock_note(self._dock_side(), task)
-
-    # 内部实现
 
     def _build_system(self, mode: str, task: str, user_message: str = "") -> str:
         """拼装 system prompt：感受描述 + 静态模板 + 记忆。"""

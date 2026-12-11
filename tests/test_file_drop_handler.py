@@ -1,7 +1,4 @@
-"""拖放判定层的单元测试。
-
-只构造 QMimeData 与临时文件，不构造 PetWindow；三个出口用记录列表断言调用序列。
-"""
+"""拖放判定层：只构造 QMimeData 与临时文件，用记录列表断言调用序列。"""
 
 from pathlib import Path
 

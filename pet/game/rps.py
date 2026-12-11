@@ -1,9 +1,4 @@
-"""猜拳游戏 — 石头剪刀布，三局两胜。
-
-桌宠通过 game__play 传 rps_move 先出拳，用户在猜拳面板上点击出拳；
-平局重新出拳；超过 MOVE_TIMEOUT 秒未出拳则结束本局，不算胜负。
-等待用户出拳时阻塞脑线程（event.wait），主线程 UI 不受影响。
-"""
+"""猜拳游戏：石头剪刀布，三局两胜。"""
 
 import logging
 import random
@@ -74,7 +69,6 @@ class RockPaperScissorsGame(Game):
                 "pet_move": pet_move,
             }
 
-        # 阶段：桌宠出拳 → 等待用户出拳
         self._emit_panel(state, waiting=True, pet_move=None,
                          message="我已出拳，轮到你出拳")
         move = self._wait_for_move(state)
@@ -225,3 +219,4 @@ class RockPaperScissorsGame(Game):
 
     def forfeit_speech(self) -> str | None:
         return random.choice(self._FORFEIT_SPEECH)
+

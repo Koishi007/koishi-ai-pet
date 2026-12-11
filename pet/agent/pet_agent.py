@@ -116,11 +116,7 @@ class PetAgent(QObject):
     _ONCE_EVENT_MAX = 16  # 一次性事件积压上限（正常会在下一轮被消费掉，纯防御）
 
     def note_event(self, kind: str, text: str = ""):
-        """记录一次事件，供上下文「最近发生了什么」注入。
-
-        kind: 事件类型，展示层按它去重（同类型只留最近一次）；
-        text: 展示文案，留空则由 ContextBuilder 查内置文案表。
-        """
+        """记录一次事件供上下文注入；text 留空由 ContextBuilder 查内置文案表。"""
         self._recent_events.append((kind, time.time(), text))
         if len(self._recent_events) > self._RECENT_EVENT_MAX:
             del self._recent_events[: len(self._recent_events) - self._RECENT_EVENT_MAX]
@@ -130,10 +126,7 @@ class PetAgent(QObject):
         return list(self._recent_events)
 
     def note_once_event(self, kind: str, text: str = ""):
-        """记录一个只注入一轮的事件，被上下文消费一次后即消失。
-
-        text 留空则由 ContextBuilder 查内置文案表。
-        """
+        """记录一个只注入一轮的事件，被上下文消费一次后即消失。"""
         self._once_events.append((kind, time.time(), text))
         if len(self._once_events) > self._ONCE_EVENT_MAX:
             del self._once_events[: len(self._once_events) - self._ONCE_EVENT_MAX]
@@ -163,10 +156,7 @@ class PetAgent(QObject):
         return self._dock_side
 
     def status_snapshot(self) -> dict:
-        """恋恋状态快照：状态机、当前动作、贴边、生理、心理与记忆条数。
-
-        只读，可从工具线程调用；窗口尚未装配或读取失败时动作按空处理。
-        """
+        """恋恋状态快照；只读，可从工具线程调用。"""
         state = self.state_machine.state
         action = ""
         window = self._pet_window
@@ -308,10 +298,7 @@ class PetAgent(QObject):
         self.action_requested.emit(name, tuple(arg_list), kw)
 
     def window_snapshot(self) -> tuple[int, float, int]:
-        """在 GUI 线程取桌宠窗口快照：(句柄, 所在屏 DPR, 屏可用高度)。
-
-        QWidget 只能在 GUI 线程访问，脑线程要用的是纯数值。
-        """
+        """在 GUI 线程取桌宠窗口快照，返回 (句柄, 所在屏 DPR, 屏可用高度)。"""
         if not self._pet_window:
             return 0, 1.0, 1080
         hwnd = int(self._pet_window.winId())
@@ -798,11 +785,7 @@ class PetAgent(QObject):
             self._worker = None
 
     def _retire(self, thread, worker):
-        """回收旧脑线程：已结束则立即延迟删除；仍在运行则等自然结束后再回收。
-
-        绝不析构运行中的 QThread（~QThread 会触发 qFatal abort），
-        必须持有 Python 引用直至线程结束，避免 GC 触发同样的析构。
-        """
+        """回收旧脑线程，不得析构运行中的 QThread。"""
         if thread is None:
             return
         try:
@@ -847,10 +830,7 @@ class PetAgent(QObject):
 
     def apply_speech_and_emotion(self, speech, speech_parts=None,
                                  speech_streamed: bool = False, emotion: str = "") -> None:
-        """播放台词并发射表情，同时记一笔对话历史。
-
-        只接受输出内容本身：不读状态机、不读线程状态，因此桌面路径与游戏会话可以共用。
-        """
+        """播放台词并发射表情，同时记一笔对话历史。"""
         if speech:
             if not speech_streamed:
                 parts = speech_parts if speech_parts else [speech]

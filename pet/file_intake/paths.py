@@ -32,10 +32,7 @@ def desktop_dir() -> str:
 
 
 def check_write_path(path: str) -> str:
-    """解析并校验写入路径，只允许桌面与文档目录内。
-
-    解析失败或越界抛 PermissionError：调用方据此返回可读的拒绝原因。
-    """
+    """解析并校验写入路径，只允许桌面与文档目录内；越界抛 PermissionError。"""
     expanded = os.path.expanduser(path)
     try:
         abs_path = os.path.realpath(expanded)

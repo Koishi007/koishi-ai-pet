@@ -28,10 +28,7 @@ BUILTIN_SPECS = (
 
 
 def usage(name: str, detail: str = "", command=None) -> LocalResult:
-    """该命令的用法错误提示；command 为空时只查内建表。
-
-    catalog 传入完整的 LocalCommand（含工具登记的命令），builtins 只传名字。
-    """
+    """该命令的用法错误提示；command 为空时只查内建表。"""
     rows = getattr(command, "rows", None)
     if rows is None:
         spec = next((item for item in BUILTIN_SPECS
