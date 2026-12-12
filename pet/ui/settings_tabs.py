@@ -181,9 +181,10 @@ class SettingsTabs:
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         form.addRow("每轮注入上下文数量上限:",
                     f.line("CONTEXT_HISTORY_ENTRIES", "15", QIntValidator(1, 50)))
-        note_mode = f.combo("CONTEXT_SYSTEM_NOTE_MODE", ["reminder", "merge"])
-        note_mode.setItemText(0, "包装为特殊用户消息")
-        note_mode.setItemText(1, "合并到系统提示词")
+        note_mode = f.combo_with_data("CONTEXT_SYSTEM_NOTE_MODE", [
+            ("包装为特殊用户消息", "reminder"),
+            ("合并到系统提示词", "merge"),
+        ])
         form.addRow("历史中的系统消息和摘要:", note_mode)
         return group
 

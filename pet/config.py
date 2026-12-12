@@ -244,13 +244,20 @@ class Config:
         data = load_user_settings()
         self._user_settings = data
         for key, value in data.items():
-            if key not in _KEY_META:
+            meta = _KEY_META.get(key)
+            if meta is None:
                 continue
-            type_name = _KEY_META[key]["type"]
             try:
-                setattr(self, key, _convert(value, type_name))
+                converted = _convert(value, meta["type"])
             except (ValueError, TypeError):
-                pass  # 跳过类型转换失败的条目
+                continue  # 跳过类型转换失败的条目
+            allowed = meta.get("enum")
+            if allowed is not None and converted not in allowed:
+                logger.warning(
+                    f"[Config] settings.json 的 {key} 取值 {converted!r} 不在 {allowed} 内，"
+                    f"按默认值 {meta['default']!r} 生效；改成上述允许值之一后重新保存")
+                continue
+            setattr(self, key, converted)
 
     def _sync_pet_size(self):
         """按挡位推导窗口宽高；PET_WIDTH / PET_HEIGHT 是派生属性。"""
