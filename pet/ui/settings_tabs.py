@@ -137,8 +137,7 @@ class SettingsTabs:
         w.generate_block = self._generate_block()
         inner.addWidget(w.generate_block)
 
-        w.context_block = self._context_block()
-        inner.addWidget(w.context_block)
+        inner.addWidget(self._context_block())
 
         profile_group = QGroupBox("模型方案")
         switch_layout = QVBoxLayout(profile_group)
