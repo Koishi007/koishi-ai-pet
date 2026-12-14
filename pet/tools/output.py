@@ -46,6 +46,9 @@ class ToolOutputDefinition:
     renderer: Optional[Callable] = None
 
 
+HEADLINE_SCHEMA = {"type": "string", "x-role": "headline",
+                   "description": "一句话结论，进历史记录"}
+
 PAGINATION_SCHEMA = {
     "type": "object",
     "x-role": "pagination",

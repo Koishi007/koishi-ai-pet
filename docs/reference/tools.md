@@ -493,7 +493,7 @@ _（未解析到 add_method 调用）_
 | `headline` | string | 是 | headline | 网页标题与字符数 |
 | `body` | string | 否 | body | 正文纯文本 |
 
-## 元工具（注册在 `pet/tools/registry.py`）
+## 元工具（注册在 `pet/tools/meta/`）
 
 元工具由系统内置，不可禁用，也不出现在工具管理列表中。
 

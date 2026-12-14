@@ -478,6 +478,8 @@ def rule_arch003(scanner: Scanner):
     tools_dir = PET / "tools"
     tracked = _git_tracked("pet/tools")
     for pkg in sorted(d for d in tools_dir.iterdir() if (d / "__init__.py").is_file()):
+        if pkg.name == "meta":
+            continue  # 内置元工具包，由注册表直接装配，不走插件加载器
         init = pkg / "__init__.py"
         rel = scanner.rel(init)
         assigned, funcs = {}, {}

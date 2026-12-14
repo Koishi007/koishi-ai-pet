@@ -128,6 +128,12 @@
 | `pet/tools/mcp/client.py` | MCP 协议客户端：JSON-RPC 核心、stdio 与 streamable HTTP 两种传输。 | `McpError` `SessionExpiredError` `StdioTransport` `HttpTransport` `McpClient` |
 | `pet/tools/mcp/config.py` | MCP server 配置读取与校验：非法条目跳过并保留失败原因。 | `ServerConfig` `parse_servers()` `static_tool_names()` `load_config()` |
 | `pet/tools/mcp/schema.py` | MCP 工具定义与结果的翻译：名字归一化、参数 spec、规范输出。 | `normalize_method_name()` `args_spec()` `result_output()` |
+| `pet/tools/meta/__init__.py` | 内置元工具：随桌宠出厂、始终可用，不走插件加载器。 | `register_all()` |
+| `pet/tools/meta/food.py` | food 元工具：桌面觅食。 | `register()` |
+| `pet/tools/meta/game.py` | game 元工具：回合制小游戏。 | `register()` |
+| `pet/tools/meta/recall.py` | recall 元工具：长期记忆检索。 | `register()` |
+| `pet/tools/meta/terminal.py` | terminal 元工具：系统命令执行。 | `register()` |
+| `pet/tools/meta/tool_search.py` | tool_search 元工具：工具分组浏览与关键词搜索。 | `register()` |
 | `pet/tools/output.py` | 工具输出的声明与投影：schema 约束规范值，render 产出内部内容块，由编码层压平成 wire 格式。 | `TextBlock` `ImageBlock` `ToolOutputDefinition` `validate()` `render_turn()` `render_text()` |
 | `pet/tools/pixel_art/__init__.py` | pixel_art 工具 — 点阵绘画：有限色板、矩阵与算子落笔、落库与导出 | `guarded()` `register()` |
 | `pet/tools/pixel_art/canvas.py` | 像素画数据模型：色板、矩阵解析、RLE 编解码、文本预览。 | `PixelArtError` `Canvas` `new_index()` `rgb_of()` `hex_of()` `parse_hex()` |
@@ -206,4 +212,4 @@
 | `pet/voice/voice_session.py` | 语音会话编排：麦克风采集 → 讯飞识别 | `VoiceSession` |
 | `pet/voice/xunfei_stt.py` | 讯飞语音听写 (iat) WebSocket API 封装 | `XunfeiSTT` |
 
-共 198 个模块。
+共 204 个模块。

@@ -222,7 +222,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 | `pet/action/` | 动作系统：动作定义与注册、帧动画播放队列、重力与站立、动作产出 | `registry.py`、`action.py`、`action_queue.py`、`gravity.py` |
 | `pet/pulse/` | 数值引擎：生理（饱食/精力）与心理（好感/愉悦/理智），含衰减、阈值与落库 | `vitals.py`、`mood.py` |
 | `pet/file_intake/` | 拖入文件的纯逻辑：类型嗅探、解码链、截断与额度、图片闸门与缩放、拒绝名单、目录摘要；桌面与文档目录解析及写入白名单 | `sniff.py`、`text.py`、`image.py`、`paths.py` |
-| `pet/tools/` | 工具层：注册表（含终端命令登记）、执行器、上下文、输出契约、加载器，以及各工具子包 | `registry.py`、`executor.py`、`context.py`、`output.py` |
+| `pet/tools/` | 工具层：注册表（含终端命令登记）、执行器、上下文、输出契约、加载器、内置元工具 `meta/`，以及各工具子包 | `registry.py`、`executor.py`、`context.py`、`output.py`、`meta/` |
 | `pet/terminal/` | 终端能力：命令解析与内建路由、执行核心、策略与沙箱、两个入口共用的 `TerminalRunner`，不依赖 Qt | `core.py`、`policy.py`、`runner.py`、`confirm.py` |
 | `pet/cli/` | 终端本地命令：冒号前缀分发、内建命令、输出排版与帮助；工具命令来自注册表登记，不写死具体工具，不依赖 Qt | `__init__.py`、`catalog.py`、`dispatch.py`、`builtins.py`、`format.py`、`types.py` |
 | `pet/ui/` | 界面层：宠物窗口、各类气泡、表情、粒子、拖拽惯性钟摆、贴边几何、设置/调试/记忆面板、托盘、终端窗口与命令确认卡片 | `pet_window.py`、`particle.py`、`swing.py`、`edge_dock.py`、`settings_window.py`、`terminal_window.py`、`confirm_card.py` |
@@ -305,7 +305,8 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
    页签归属是界面代码手写的，和 `category` 不是一回事。通道专属键另在
    `pet/brain/providers/registry.py` 的 `PROVIDER_SPECS` 登记归属，两张表的一致性由用例守住。
 8. **工具目录约定**：`pet/tools/<name>/__init__.py` 必须定义 `TOOL_NAME`、`TOOL_DESCRIPTION`、`register()`；
-   `TOOL_GROUP`、`requirements.txt`、`config.example.json` 可选。
+   `TOOL_GROUP`、`requirements.txt`、`config.example.json` 可选。`pet/tools/meta/` 是内置元工具包，
+   由注册表直接装配，不走插件加载器，不受此约定约束。
 9. **素材成对**：`assets/actions/<name>/` 里的帧文件排序即播放顺序，`<name>.json` 缺失则该动作不加载。
 10. **数值只在主线程改**：脑线程只回传 delta，落库在定时器里做。
 11. **文档与代码同步**：改动配置/动作/工具/特效/提示词块后运行 `python scripts/gen_docs.py`，

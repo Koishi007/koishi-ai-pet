@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from pet.tools import executor as executor_mod
-from pet.tools import registry as registry_module
-from pet.tools.context import ToolContext
+from pet.tools.meta import terminal as terminal_meta
+from pet.tools.context import TOOL_CTX, ToolContext
 from pet.tools.executor import ToolCall, ToolExecutor
 from pet.tools.output import ToolOutputDefinition
 from pet.tools.registry import ToolRegistry
@@ -127,61 +127,61 @@ class TestToolSearch:
         return [line for line in result["body"].splitlines() if line.strip()]
 
     def test_single_keyword_matches_description(self, registry):
-        result = registry._tool_search_search("演示")
+        result = registry.get_method("tool_search__search").handler("演示")
         assert "demo__echo" in result["body"]
         assert result["groups"] == ["test"]
         assert result["hint"]
 
     def test_full_method_name_is_searchable(self, registry):
         # 模型常直接拿 demo__echo 去搜，整串必须命中
-        result = registry._tool_search_search("demo__echo")
+        result = registry.get_method("tool_search__search").handler("demo__echo")
         assert "demo__echo" in result["body"]
 
     def test_all_terms_must_hit(self, registry):
         registry.register("bili", "B 站：点赞、投币、评论", group="info")
-        result = registry._tool_search_search("点赞 评论")
+        result = registry.get_method("tool_search__search").handler("点赞 评论")
         assert "bili" in result["body"]
         assert result["groups"] == ["info"]
 
     def test_partial_terms_fall_back_to_any_term(self, registry):
         registry.register("bili", "B 站：点赞、投币、评论", group="info")
-        result = registry._tool_search_search("点赞 天气")
+        result = registry.get_method("tool_search__search").handler("点赞 天气")
         assert "bili" in result["body"]
         assert result["groups"] == ["info"]
 
     def test_separators_split_keywords(self, registry):
         registry.register("bili", "B 站：点赞、投币、评论", group="info")
-        result = registry._tool_search_search("点赞、评论")
+        result = registry.get_method("tool_search__search").handler("点赞、评论")
         assert "bili" in result["body"]
 
     def test_whitespace_difference_ignored(self, registry):
         registry.register("bili", "B 站：点赞", group="info")
-        result = registry._tool_search_search("B站")
+        result = registry.get_method("tool_search__search").handler("B站")
         assert "bili" in result["body"]
 
     def test_method_description_is_searchable(self, registry):
-        result = registry._tool_search_search("回显")
+        result = registry.get_method("tool_search__search").handler("回显")
         assert "demo__echo" in result["body"]
 
     def test_no_match_returns_group_catalog(self, registry):
         registry.register("bili", "B 站：点赞、投币、评论", group="info")
-        result = registry._tool_search_search("查无此工具")
+        result = registry.get_method("tool_search__search").handler("查无此工具")
         assert result["groups"] == []
         assert "[test]" in result["body"] and "[info]" in result["body"]
 
     def test_results_capped_per_search(self, registry):
         for i in range(8):
             registry.register(f"t{i}", "天气 查询", group="info")
-        result = registry._tool_search_search("天气")
+        result = registry.get_method("tool_search__search").handler("天气")
         assert len(self._body_lines(result)) == 5
         assert result["hint"]
 
     def test_default_group_never_returned(self, registry):
-        assert "tool_search" not in registry._tool_search_search("工具")["body"]
+        assert "tool_search" not in registry.get_method("tool_search__search").handler("工具")["body"]
 
     def test_disabled_tool_reported_as_closed(self, registry):
         registry.set_enabled("demo", False)
-        result = registry._tool_search_search("演示")
+        result = registry.get_method("tool_search__search").handler("演示")
         assert result["groups"] == []
         assert "demo" in result["body"]
         assert "demo" in result["hint"]
@@ -190,7 +190,7 @@ class TestToolSearch:
         for name in ("alpha", "beta", "gamma", "delta"):
             registry.register(name, f"{name} 冷门功能", group="info")
             registry.set_enabled(name, False)
-        result = registry._tool_search_search("冷门")
+        result = registry.get_method("tool_search__search").handler("冷门")
         lines = [line for line in result["body"].splitlines() if line.strip()]
         assert len(lines) == 3
         assert len(result["headline"].split("：")[-1].split("、")) == 3
@@ -216,19 +216,19 @@ class TestRecallOutput:
     def _patch(monkeypatch, rows):
         monkeypatch.setattr("pet.brain.memory.get_memory_store",
                             lambda: TestRecallOutput._store(rows))
-        monkeypatch.setattr(registry_module.TOOL_CTX, "speech_random",
+        monkeypatch.setattr(TOOL_CTX, "speech_random",
                             lambda *args, **kwargs: None)
 
     def test_search_returns_body_lines(self, registry, monkeypatch):
         rows = [{"content": "喜欢猫", "level": "L2", "created_at": "2026-10-01"}]
         self._patch(monkeypatch, rows)
-        result = registry._recall_search("猫")
+        result = registry.get_method("recall__search").handler("猫")
         assert result["body"] == "[2026-10-01]（L2）喜欢猫"
 
     def test_browse_returns_body_and_pagination(self, registry, monkeypatch):
         rows = [{"content": "喜欢猫", "level": "L2", "created_at": "2026-10-01"}]
         self._patch(monkeypatch, rows)
-        result = registry._recall_browse(page=1)
+        result = registry.get_method("recall__browse").handler(page=1)
         assert result["body"] == "[2026-10-01]（L2）喜欢猫"
         assert result["pagination"]["total_items"] == 1
         assert result["pagination"]["has_next"] is False
@@ -444,34 +444,34 @@ class TestBuiltinToolActionFrames:
     @pytest.fixture(autouse=True)
     def _record(self, monkeypatch):
         self.frames: list[str] = []
-        monkeypatch.setattr(registry_module.TOOL_CTX, "play_action_frame",
+        monkeypatch.setattr(TOOL_CTX, "play_action_frame",
                             lambda name, index=0: self.frames.append(name))
 
     def test_tool_search_reads(self, registry):
-        registry._tool_search_list_groups()
-        registry._tool_search_search("天气")
+        registry.get_method("tool_search__list_groups").handler()
+        registry.get_method("tool_search__search").handler("天气")
         assert self.frames == ["read", "read"]
 
     def test_food(self, registry, monkeypatch):
         food = SimpleNamespace(spawn=lambda *a, **k: {}, status=lambda *a, **k: {})
         monkeypatch.setattr("pet.food.food.FOOD", food)
-        registry._food_spawn()
-        registry._food_status()
+        registry.get_method("food__spawn").handler()
+        registry.get_method("food__status").handler()
         assert self.frames == ["operate", "read"]
 
     def test_game(self, registry, monkeypatch):
         game = SimpleNamespace(list_games=lambda: {}, init=lambda n: {},
                                stop=lambda n: {})
         monkeypatch.setattr("pet.game.gamebase.GAME", game)
-        registry._game_list()
-        registry._game_init("x")
-        registry._game_stop("x")
+        registry.get_method("game__list").handler()
+        registry.get_method("game__init").handler("x")
+        registry.get_method("game__stop").handler("x")
         assert self.frames == ["read", "operate", "operate"]
 
     def test_recall(self, registry, monkeypatch):
         TestRecallOutput._patch(monkeypatch, [])
-        registry._recall_search("猫")
-        registry._recall_browse()
+        registry.get_method("recall__search").handler("猫")
+        registry.get_method("recall__browse").handler()
         assert self.frames == ["read", "read"]
 
     def test_terminal(self, monkeypatch):
@@ -481,7 +481,7 @@ class TestBuiltinToolActionFrames:
         fake_runner = SimpleNamespace(set_confirm=lambda fn: None,
                                       run=lambda **kw: {}, list=lambda: {},
                                       method_timeout=60)
-        monkeypatch.setattr(registry_module, "get_runner", lambda: fake_runner)
+        monkeypatch.setattr(terminal_meta, "get_runner", lambda: fake_runner)
         reg = ToolRegistry()
         reg.get_method("terminal__run").handler(command="echo hi")
         reg.get_method("terminal__list").handler()

@@ -215,11 +215,14 @@ def load_tools() -> dict:
                 elif target == "TOOL_GROUP" and isinstance(node.value, ast.Constant):
                     info["group"] = str(node.value.value)
         info["methods"] = _collect_methods(tree)
-        tools.append(info)
+        if info["name"]:
+            tools.append(info)
 
-    # 元工具（tool_search / food / game / recall）直接注册在 registry.py 里
-    meta_tree = ast.parse(_read(pet_path("tools", "registry.py")))
-    meta_tools = _collect_registrations(meta_tree)
+    # 元工具注册在 pet/tools/meta/ 下，顺序与 register_all 一致
+    meta_tools = []
+    for name in ("tool_search", "food", "game", "recall", "terminal"):
+        meta_tree = ast.parse(_read(pet_path("tools", "meta", f"{name}.py")))
+        meta_tools.extend(_collect_registrations(meta_tree))
 
     return {"tools": tools, "meta_tools": meta_tools}
 
@@ -245,7 +248,7 @@ def _collect_methods(tree: ast.AST) -> list[dict]:
 
 
 def _collect_registrations(tree: ast.AST) -> list[dict]:
-    """从 registry.py 收集 register()/add_method() 的字面量声明。"""
+    """从元工具模块收集 register()/add_method() 的字面量声明。"""
     by_name: dict[str, dict] = {}
     consts = {**_shared_consts(), **_collect_const_dicts(tree)}
     env = _const_env(tree)
@@ -809,7 +812,7 @@ def render_tools(data: dict) -> str:
         lines += _render_tool_body(tool["methods"])
 
     lines += [
-        "## 元工具（注册在 `pet/tools/registry.py`）",
+        "## 元工具（注册在 `pet/tools/meta/`）",
         "",
         "元工具由系统内置，不可禁用，也不出现在工具管理列表中。",
         "",

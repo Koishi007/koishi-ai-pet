@@ -199,7 +199,7 @@ class TestDeclaredTools:
         assert render_turn(definition, value)[-1].role == "data"
 
     def test_tool_search_hint_role(self):
-        from pet.tools.registry import SEARCH_OUTPUT
+        from pet.tools.meta.tool_search import SEARCH_OUTPUT
 
         definition = ToolOutputDefinition(schema=SEARCH_OUTPUT)
         value = {"headline": "搜到 1 个：weather",
