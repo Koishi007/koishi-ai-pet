@@ -36,7 +36,9 @@ class ConfirmRequest(_BaseRequest):
         self.meta = self._meta_text()
         self.hint, self.hint_level = self._hint()
         danger = bool(self.matched_patterns)
-        self.level = "danger" if danger else "warn" if self.untrusted else ""
+        warn = self.untrusted or bool(self.shell_mode) \
+            or self.reason == "cmd_meta"
+        self.level = "danger" if danger else "warn" if warn else ""
         self.allow_text = ALLOW_DANGER_TEXT if danger else ""
         self.enter_allow = not (
             danger or self.untrusted or self.shell_mode
