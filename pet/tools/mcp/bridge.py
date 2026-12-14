@@ -91,7 +91,7 @@ def register_servers(registry, configs: list[ServerConfig]) -> list[ServerRuntim
     registry.register("mcp", "外部 MCP server 工具的接入状态",
                       group="mcp", meta=True)
     registry.add_method(
-        "mcp", "list_servers", "列出已配置的 MCP server 与连接状态",
+        "mcp", "list_servers", "列出已配置的 MCP server 与连接状态。MCP 工具调用失败、或想确认某个 server 是否可用时先调用此方法看状态与失败原因。",
         handler=lambda: _list_servers(runtimes), args={}, timeout=10.0,
         output=ToolOutputDefinition(schema=_LIST_OUTPUT))
     for runtime in runtimes:
