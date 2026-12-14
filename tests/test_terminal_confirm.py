@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from pet.agent.pet_agent import PetAgent
-from pet.terminal.confirm import ConfirmRequest
+from pet.terminal.terminal_confirm import ConfirmRequest
 from pet.tools.context import TOOL_CTX
 
 _CONTEXT_FILE = Path(__file__).resolve().parent.parent / "pet" / "tools" / "context.py"

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from pet.config import config
 from pet.terminal import core, policy
-from pet.terminal.confirm import ConfirmRequest
+from pet.terminal.terminal_confirm import ConfirmRequest
 from pet.terminal.events import CommandSource, EventKind, Phase, TerminalEvent
 
 logger = logging.getLogger(__name__)

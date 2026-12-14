@@ -96,11 +96,11 @@
 | `pet/settings.py` | 用户设置持久化 — JSON 文件读写。 | `app_dir()` `settings_path()` `load_user_settings()` `save_user_setting()` `delete_user_settings()` |
 | `pet/single_instance.py` | 单实例限制 — 防止桌宠被重复启动导致状态/数据库冲突。 | `SingleInstanceGuard` |
 | `pet/terminal/__init__.py` | 终端能力：命令解析、策略、执行核心与 Runner，不依赖 Qt。 |  |
-| `pet/terminal/confirm.py` | 命令确认请求：命令字段与展示字段推导，展示契约见 pet.confirm。 | `ConfirmRequest` |
 | `pet/terminal/core.py` | 命令执行核心：解析、内建命令路由、进程树终止、解码与截断。 | `Parsed` `RunResult` `parse_command()` `shell_argv()` `shell_choices()` `quotes_paired()` |
 | `pet/terminal/events.py` | 终端编排层 → 界面层的事件协议 | `_ValueEnum` `EventKind` `Phase` `CommandSource` `Decision` `TerminalEvent` |
 | `pet/terminal/policy.py` | 终端命令策略：档位、免确认命令、危险模式、程序解析与工作目录根。 | `Verdict` `desktop_dir()` `sandbox_root()` `effective_root()` `parse_allow_entry()` `program_key()` |
 | `pet/terminal/runner.py` | TerminalRunner：模型命令与用户终端共用的执行编排 | `failure()` `Prepared` `TerminalRunner` `platform_name()` `get_runner()` |
+| `pet/terminal/terminal_confirm.py` | 命令确认请求：命令字段与展示字段推导，展示契约见 pet.confirm。 | `ConfirmRequest` |
 | `pet/theme.py` | 古明地恋手绘风样式令牌：色板、圆角、描边、投影与字体链。 | `rgba()` `radius_for()` `ui_font_stack()` `mono_font_stack()` |
 | `pet/tools/__init__.py` | 工具加载器：发现 tools/<tool_name>/，按 TOOL_NAME 与 register() 注册并安装私有依赖。 | `load_tools()` |
 | `pet/tools/bilibili/__init__.py` | bili 工具：刷 B 站；写操作受 config.json 开关与每日额度约束，默认关闭。 | `register()` |

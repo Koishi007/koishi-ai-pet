@@ -7,7 +7,7 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
 from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication
 
-from pet.terminal.confirm import ALLOW_DANGER_TEXT, ConfirmRequest
+from pet.terminal.terminal_confirm import ALLOW_DANGER_TEXT, ConfirmRequest
 from pet.ui import confirm_card
 from pet.ui.confirm_card import ConfirmCard, card_position
 
