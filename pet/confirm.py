@@ -11,6 +11,8 @@ class ConfirmRequest:
 
     title: str = ""
     body: str = ""
+    # body_html 非空时优先于 body 渲染，转义由生产方负责
+    body_html: str = ""
     body_mono: bool = False
     meta: str = ""
     hint: str = ""

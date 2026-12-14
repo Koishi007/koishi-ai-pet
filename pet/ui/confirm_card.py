@@ -263,7 +263,8 @@ class ConfirmCard(QWidget):
         self._body.setFont(
             terminal_mono_font(10) if request.body_mono
             else terminal_ui_font(10))
-        self._body.setText(escape(request.body).replace("\n", "<br/>"))
+        self._body.setText(request.body_html
+                           or escape(request.body).replace("\n", "<br/>"))
         self._meta.setText(request.meta)
         self._apply_hint(request)
         self._strip.setStyleSheet(

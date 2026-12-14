@@ -1,7 +1,9 @@
 """命令确认请求：命令字段与展示字段推导，展示契约见 pet.confirm。"""
 
 from dataclasses import dataclass, field
+from html import escape
 
+from pet import theme
 from pet.confirm import ConfirmRequest as _BaseRequest
 from pet.terminal import core
 
@@ -25,7 +27,11 @@ class ConfirmRequest(_BaseRequest):
 
     def __post_init__(self):
         self.title = "恋恋想执行一条命令"
-        self.body = "$ " + core.display_argv(self.routed or self.argv)
+        command = core.display_argv(self.routed or self.argv)
+        self.body = "$ " + command
+        self.body_html = (
+            f'<span style="color:{theme.PRIMARY_DEEP};font-weight:700">$</span> '
+            + escape(command).replace("\n", "<br/>"))
         self.body_mono = True
         self.meta = self._meta_text()
         self.hint, self.hint_level = self._hint()
