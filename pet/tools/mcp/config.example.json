@@ -1,0 +1,1 @@
+{"_comment":"servers 里填 MCP server，格式与 mcpServers 常用写法一致。stdio 用 command/args/env，streamable HTTP 用 url/headers，env 与 headers 的值支持 ${VAR} 展开。timeout_s 是单次调用总时长上限，connect_timeout_s 是连接超时，confirm 可选 annotations/always/never。server 工具不受终端策略约束，确认卡是唯一闸门，只接入可信 server。TOOLS_ENABLED 收窄为白名单时名单须包含 mcp。","servers":{}}

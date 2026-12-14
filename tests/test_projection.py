@@ -79,6 +79,37 @@ class TestSummaryCoverage:
         joined = " ".join(m["content"] for m in project(events, budget=Budget(now=T0 + 1000)))
         assert "要笑的" not in joined
 
+    def test_final_receipt_wins_over_later_placeholder(self):
+        events = [
+            ev(1, "tool_call", {"name": "mcp__run", "args": "{}"},
+               group="g1", refs={"tool_call_id": "c1"}),
+            ev(2, "tool_result", {"ok": True, "brief": "真实结果", "final": True},
+               refs={"tool_call_id": "c1"}),
+            ev(3, "tool_result", {"ok": True, "brief": "已开始执行"},
+               group="g1", refs={"tool_call_id": "c1", "parent_seq": 1}),
+        ]
+        assert superseded_results(events) == {3}
+        messages = project(events, Profile(), Budget(now=T0 + 1000))
+        tool_messages = [m for m in messages if m["role"] == "tool"]
+        assert tool_messages == [
+            {"role": "tool", "tool_call_id": "c1", "content": "真实结果"}]
+
+    def test_final_receipt_before_tool_call_still_groups(self):
+        events = [
+            ev(1, "tool_result", {"ok": True, "brief": "真实结果", "final": True},
+               refs={"tool_call_id": "c1"}),
+            ev(2, "tool_call", {"name": "mcp__run", "args": "{}"},
+               group="g1", refs={"tool_call_id": "c1"}),
+            ev(3, "tool_result", {"ok": True, "brief": "已开始执行"},
+               group="g1", refs={"tool_call_id": "c1", "parent_seq": 2}),
+        ]
+        messages = project(events, Profile(), Budget(now=T0 + 1000))
+        tool_messages = [m for m in messages if m["role"] == "tool"]
+        assert tool_messages == [
+            {"role": "tool", "tool_call_id": "c1", "content": "真实结果"}]
+        assert all("已开始执行" not in str(m.get("content", ""))
+                   for m in messages)
+
     def test_snapshot_hides_earlier_events(self):
         events = [
             dialogue("远古", 1),

@@ -47,8 +47,10 @@ class ToolContext:
             logger.warning("[ToolContext] 事件日志不可用，完成回执未落库")
             return None
         try:
-            return store.append("tool_result", {"ok": bool(ok), "brief": brief},
-                                refs={"tool_call_id": tool_call_id})
+            return store.append(
+                "tool_result",
+                {"ok": bool(ok), "brief": brief, "final": True},
+                refs={"tool_call_id": tool_call_id})
         except Exception:
             logger.exception("[ToolContext] complete_async failed")
             return None

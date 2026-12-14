@@ -14,6 +14,7 @@
 | `file` | `file_ops` |
 | `info` | `bilibili`、`system_monitor`、`weather` |
 | `knowledge` | `knowledge` |
+| `mcp` | `mcp` |
 | `productivity` | `timer`、`todo` |
 | `web` | `browser`、`web_search` |
 
@@ -201,6 +202,14 @@
 | `headline` | string | 是 | headline | 知识库总量与分页概况 |
 | `body` | string | 否 | body | 每条一行：编号与标题 |
 | `pagination` | object | 否 | pagination | 分页信息 |
+
+### `mcp`
+
+- 目录：`pet/tools/mcp/`
+- 分组：`mcp`
+- 说明：外部 MCP server 工具的接入状态
+
+_（未解析到 add_method 调用）_
 
 ### `pixel_art`
 

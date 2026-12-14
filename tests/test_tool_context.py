@@ -37,7 +37,8 @@ class TestCompleteAsync:
         ctx, agent = _bound()
         ctx.complete_async("c1", BRIEF)
         assert agent.behavior.events.rows == [
-            ("tool_result", {"ok": True, "brief": BRIEF}, {"tool_call_id": "c1"})]
+            ("tool_result", {"ok": True, "brief": BRIEF, "final": True},
+             {"tool_call_id": "c1"})]
 
     def test_failure_flag_kept(self):
         ctx, agent = _bound()

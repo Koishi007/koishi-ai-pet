@@ -220,18 +220,24 @@ def replay_args(call: Event, mode: str = "minimal") -> str:
     return "{}"
 
 
+def _result_rank(event) -> tuple:
+    """tool_result 胜出顺序：final 回执优先于占位结果，同类取 seq 最大。"""
+    return (bool(event.payload.get("final")), event.seq)
+
+
 def superseded_results(events: list) -> set:
-    """同一 `tool_call_id` 只认最后一条 `tool_result`；返回更早那些的 seq。"""
-    latest: dict = {}
+    """同一 `tool_call_id` 只认一条 `tool_result`；返回落选那些的 seq。"""
+    winners: dict = {}
     for event in events:
         if event.type != "tool_result":
             continue
         call_id = event.refs.get("tool_call_id")
-        if call_id:
-            latest[call_id] = max(latest.get(call_id, 0), event.seq)
+        if call_id and (call_id not in winners
+                        or _result_rank(event) > _result_rank(winners[call_id])):
+            winners[call_id] = event
     return {event.seq for event in events
             if event.type == "tool_result" and event.refs.get("tool_call_id")
-            and event.seq != latest[event.refs["tool_call_id"]]}
+            and event is not winners[event.refs["tool_call_id"]]}
 
 
 def format_event_time(ts: float, now: float = 0.0) -> str:
@@ -376,13 +382,21 @@ def _build_items(events: list, snapshot: Optional[Event],
                  ranges: list[tuple[int, int]], stats: dict) -> list[_Item]:
     groups: dict[str, _Group] = {}
     by_call: dict[str, str] = {}
+    # 完成回执可能早于 tool_call 落库，先扫一遍建立 call_id 到组的映射
+    for event in events:
+        if event.type == "tool_call" and event.group_id \
+                and not _hidden(event.seq, ranges):
+            call_id = event.refs.get("tool_call_id") \
+                or event.payload.get("tool_call_id") or ""
+            if call_id:
+                by_call[call_id] = event.group_id
     for event in events:
         if event.type not in ("tool_call", "tool_result"):
             continue
         if _hidden(event.seq, ranges):
             continue
         call_id = event.refs.get("tool_call_id") or event.payload.get("tool_call_id") or ""
-        # 完成回执不带 group_id，按调用 id 归回原组；同 id 后写的结果覆盖先写的
+        # 完成回执不带 group_id，按调用 id 归回原组；同 id 结果按 final 优先、seq 最大胜出
         gid = event.group_id or by_call.get(call_id) or f"orphan-{event.seq}"
         group = groups.get(gid)
         if group is None:
@@ -395,7 +409,9 @@ def _build_items(events: list, snapshot: Optional[Event],
             if call_id:
                 by_call[call_id] = gid
         else:
-            group.results[call_id] = event
+            current = group.results.get(call_id)
+            if current is None or _result_rank(event) > _result_rank(current):
+                group.results[call_id] = event
 
     items: list[_Item] = []
     if snapshot is not None:
