@@ -11,7 +11,7 @@ class ConfirmRequest:
 
     title: str = ""
     body: str = ""
-    # body_html 非空时优先于 body 渲染，转义由生产方负责
+    # body_html 非空时优先于 body 渲染，数据转义由生产方负责，卡片侧去掉 img 与 a 标签
     body_html: str = ""
     body_mono: bool = False
     meta: str = ""
@@ -19,7 +19,6 @@ class ConfirmRequest:
     # hint_level 与 level 取值：空串、warn、danger；前者定提示条配色，后者定卡片顶条配色
     hint_level: str = ""
     level: str = ""
-    danger: bool = False
     allow_text: str = ""
     enter_allow: bool = False
     timeout_s: float = 0.0

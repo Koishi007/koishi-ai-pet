@@ -1,6 +1,7 @@
 """确认卡片：队列展示、倒计时、允许与拒绝。展示内容由请求字段决定。"""
 
 import logging
+import re
 import time
 from html import escape
 
@@ -25,6 +26,9 @@ _AMBER_SECONDS = 10
 _ENTER_GUARD_S = 0.8
 # 卡片宽度上限，避免超长正文把窗口撑出屏幕
 CARD_MAX_WIDTH = 560
+
+# 正文不加载图片与链接，生产方 HTML 渲染前去掉这两类标签
+_UNSAFE_TAG_RE = re.compile(r"</?\s*(?:img|a)\b[^>]*>", re.IGNORECASE)
 
 ALLOW_TEXT = "允许"
 DENY_TEXT = "拒绝"
@@ -257,13 +261,13 @@ class ConfirmCard(QWidget):
         self._request = request
         elapsed = time.monotonic() - request.shown_at if request.shown_at else 0.0
         self._remaining = max(1, int(float(request.timeout_s) - elapsed))
-        self._danger = bool(request.danger)
+        self._danger = request.level == "danger"
         self._title.setText(request.title)
         self._counter.setText(f"{request.sequence}/{request.total}")
         self._body.setFont(
             terminal_mono_font(10) if request.body_mono
             else terminal_ui_font(10))
-        self._body.setText(request.body_html
+        self._body.setText(_UNSAFE_TAG_RE.sub("", request.body_html)
                            or escape(request.body).replace("\n", "<br/>"))
         self._meta.setText(request.meta)
         self._apply_hint(request)

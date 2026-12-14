@@ -35,11 +35,11 @@ class ConfirmRequest(_BaseRequest):
         self.body_mono = True
         self.meta = self._meta_text()
         self.hint, self.hint_level = self._hint()
-        self.danger = bool(self.matched_patterns)
-        self.level = "danger" if self.danger else "warn" if self.untrusted else ""
-        self.allow_text = ALLOW_DANGER_TEXT if self.danger else ""
+        danger = bool(self.matched_patterns)
+        self.level = "danger" if danger else "warn" if self.untrusted else ""
+        self.allow_text = ALLOW_DANGER_TEXT if danger else ""
         self.enter_allow = not (
-            self.danger or self.untrusted or self.shell_mode
+            danger or self.untrusted or self.shell_mode
             or self.reason == "cmd_meta")
 
     def _meta_text(self) -> str:
