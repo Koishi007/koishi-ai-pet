@@ -43,6 +43,7 @@ def register(registry):
             "游戏结束（ended=True）或返回『未开始/已结束』后，需要再次调用 game__init 才能开新局。"
         ),
         handler=_init,
+        dynamic_args=_init_args,
         args={
             "game_name": {
                 "type": "str",
@@ -63,6 +64,7 @@ def register(registry):
             "你可以在一次输出里连续调用多次 game__play，根据每次返回结果继续，直到某次返回 ended=True。"
         ),
         handler=_play,
+        dynamic_args=_play_args,
         output=ToolOutputDefinition(schema=GAME_OUTPUT),
     )
     registry.add_method(

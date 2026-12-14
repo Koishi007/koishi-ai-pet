@@ -1,6 +1,6 @@
 # MCP 客户端接入设计
 
-> 在 `pet/tools/mcp/` 新增一个工具插件，把外部 MCP server 的工具翻译注册进现有工具系统：stdio 与 streamable HTTP 两种传输、一个 `mcp` 分组、确认策略由工具 annotations 驱动。registry 与 executor 不改；context 与 projection 各一处小改动，支撑异步回执的排序保证。
+> 在 `pet/tools/mcp/` 新增一个工具插件，把外部 MCP server 的工具翻译注册进现有工具系统：stdio 与 streamable HTTP 两种传输、一个 `mcp` 分组、确认策略由工具 annotations 驱动。executor 不改；context 与 projection 各一处小改动，支撑异步回执的排序保证。同分支另含元工具拆分（见 §6 末尾说明）。
 
 ## §0 现状
 
@@ -252,8 +252,8 @@ annotations 是 server 自报的提示，不构成安全保证。`confirm: never
 
 ## §5 与既有设计的边界
 
-- 工具系统：新增插件目录，不改 registry、executor、output 与加载器。锚点工具 `mcp` 满足加载器对 `TOOL_NAME` 的要求，分组覆盖只作用于锚点，其余工具经 `register(group="mcp")` 入组。
-- 异步回执排序：context 与 projection 各一处小改动（§4.7），是本设计唯一触及既有模块的部分。final 标记对其他生产方同样适用：占位结果可被后续回执覆盖，不依赖写入顺序。
+- 工具系统：新增插件目录，不改 executor 与加载器。锚点工具 `mcp` 满足加载器对 `TOOL_NAME` 的要求，分组覆盖只作用于锚点，其余工具经 `register(group="mcp")` 入组；锚点注册为 meta=True，不进右键菜单工具列表与提示词工具清单，各 server 仍是可开关的普通工具。
+- 异步回执排序：context 与 projection 各一处小改动（§4.7），是 MCP 接入本身触及既有模块的部分。final 标记对其他生产方同样适用：占位结果可被后续回执覆盖，不依赖写入顺序。
 - 确认通道：复用通用确认卡与队列，MCP 是继终端之后的第二个生产方。队列不区分来源，终端与 MCP 的请求按到达顺序排队。
 - 终端工具：两者能力重叠时由模型选择。MCP server 能执行的命令不受终端策略约束，确认卡是唯一闸门，这一点在 config.example.json 的注释中写明。
 - 打包分发：插件零新依赖，PyInstaller 打包后行为不变；stdio server 依赖用户机器上的外部命令，与源码安装一致。
@@ -275,9 +275,12 @@ annotations 是 server 自报的提示，不构成安全保证。`confirm: never
 | `tests/test_mcp_client.py` | 新增，假 stdio server 与 HTTP 帧处理 |
 | `tests/test_mcp_bridge.py` | 新增，注册、确认判定、异步回执、per-server 锁 |
 | `tests/test_projection.py` | 补 final 优先于占位的用例，文件不存在时新建 |
-| `docs/reference/modules.md` | gen_docs 重新生成 |
+| `docs/reference/modules.md`、`docs/reference/tools.md` | gen_docs 重新生成 |
+| `docs/README.md` | 索引补本设计文档 |
 
-不改动：`pet/tools/registry.py`、`pet/tools/executor.py`、`pet/tools/__init__.py`、`pet/ui/`。
+不改动：`pet/tools/executor.py`、`pet/tools/__init__.py`、`pet/ui/`。
+
+同分支附带改动（与 MCP 接入无关，按需求并入本分支）：元工具拆分 - tool_search/food/game/recall/terminal 从 `pet/tools/registry.py` 拆入 `pet/tools/meta/`，registry 只留注册表核心；`add_method` 增加 `dynamic_args` 契约承载 game 的动态参数 schema；`pet/tools/output.py` 新增 `HEADLINE_SCHEMA` 共享片段；`scripts/gen_docs.py` 元工具改解析 `meta/*.py`；架构契约 ARCH003 对 meta 包豁免，`docs/architecture.md` 同步。
 
 ## §7 测试计划
 

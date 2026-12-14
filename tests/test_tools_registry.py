@@ -249,6 +249,22 @@ class TestToolSpecs:
         assert all("type" not in t or t["type"] == "object" for t in tools)
         assert all("function" not in t for t in tools)
 
+    def test_game_dynamic_args_in_specs(self, registry, monkeypatch):
+        game = SimpleNamespace(
+            names=lambda: ["猜数字"],
+            play_args_schema=lambda: {
+                "game_name": {"type": "str", "required": True,
+                              "enum": ["猜数字"]},
+                "guess": {"type": "int", "required": True},
+            })
+        monkeypatch.setitem(TOOL_CTX._providers, "game", lambda: game)
+        by_name = {t["name"]: t
+                   for t in registry.to_tool_specs(groups={"default"})}
+        play = by_name["game__play"]["parameters"]["properties"]
+        assert play["guess"]["type"] == "integer"
+        init = by_name["game__init"]["parameters"]["properties"]
+        assert init["game_name"]["enum"] == ["猜数字"]
+
     def test_default_and_enum_preserved(self, registry):
         tools = registry.to_tool_specs(groups={"test"})
         by_name = {t["name"]: t for t in tools}
