@@ -1,0 +1,306 @@
+# MCP 客户端接入设计
+
+> 在 `pet/tools/mcp/` 新增一个工具插件，把外部 MCP server 的工具翻译注册进现有工具系统：stdio 与 streamable HTTP 两种传输、一个 `mcp` 分组、确认策略由工具 annotations 驱动。registry 与 executor 不改；context 与 projection 各一处小改动，支撑异步回执的排序保证。
+
+## §0 现状
+
+| 项 | 现状 | 位置 |
+|---|---|---|
+| 工具加载 | 后台线程按目录名排序扫描 `pet/tools/` 子目录，导入模块，校验 `TOOL_NAME` 与启用名单后调用 `register(registry)`；单工具失败只记日志跳过 | `pet/tools/__init__.py` |
+| 私有配置与依赖 | 子目录有 `config.example.json` 时自动复制为 `config.json`；`requirements.txt` 自动安装，`sys.frozen` 时跳过 | `pet/tools/__init__.py` |
+| 注册契约 | `register(tool_name, description, group, meta, side_effect, serial)`，同名直接覆盖；`add_method(tool_name, method_name, description, handler, args, timeout, output=...)`，output 必填 | `pet/tools/registry.py` |
+| 调用名 | `工具__方法`，`get_method` 按第一个 `__` 切分；分组缺省 `default`，其余分组经 `tool_search` 按需激活 | `pet/tools/registry.py` |
+| 参数校验 | args spec 逐参数声明 type/required/default/enum/desc，执行器校验与强制转换，`None` 按缺参处理，未声明参数透传给 handler | `pet/tools/executor.py` |
+| 执行模型 | handler 在子线程同步执行，执行器以方法超时 join；超时返回错误，子线程继续运行。确认等待发生在 handler 内，同样计入方法超时 | `pet/tools/executor.py` |
+| 批次派发 | 批内任一调用为 serial 时整批串行，否则并行；serial 只约束单个批次，跨批跨轮不互斥 | `pet/brain/tool_batch.py` |
+| 方法超时口径 | 终端工具把排队、确认倒计时、执行与收尾全部算进 method_timeout | `pet/terminal/runner.py` |
+| 输出契约 | handler 返回规范 dict，output schema 以 x-role 标注 headline/body/data/images 等角色，框架负责投影渲染 | `pet/tools/output.py` |
+| 确认通道 | `TOOL_CTX.confirm(request)` 入队等待用户决定，卡片倒计时缺省 60s、排队宽限 10s；请求展示字段由生产方填充 | `pet/tools/context.py`、`pet/confirm.py`、`pet/config.py` |
+| 异步回执 | `TOOL_CTX.complete_async(tool_call_id, brief, ok)` 把完成结果落成同 id 的 tool_result 事件；投影对同 id 只认 seq 最大的一条；尚无生产工具使用 | `pet/tools/context.py`、`pet/brain/projection.py` |
+| 批次落库 | 占位 tool_result 由 tool_batch 在整批执行完后写入，晚于 handler 返回 | `pet/brain/tool_batch.py` |
+| Windows 命令解析 | 终端用 `shutil.which` 解析程序，`.bat/.cmd` 经 cmd 解释，子进程带 `CREATE_NO_WINDOW` | `pet/terminal/policy.py`、`pet/terminal/core.py` |
+| HTTP 客户端 | httpx 为直接依赖，同步客户端已在 provider 与 bilibili 工具中使用 | `pyproject.toml` |
+
+现状的限制：工具只能来自仓库内代码。外部 MCP server 生态（文件系统、浏览器、数据库等现成 server）没有接入入口，用户想扩展能力只能等项目内新增工具。
+
+## §1 目标
+
+- 用户在 `pet/tools/mcp/config.json` 配置 server，启动后其工具出现在 `mcp` 分组，模型经 `tool_search` 发现并调用，调用链与内置工具一致。
+- stdio 与 streamable HTTP 两种传输都支持，共用一套 JSON-RPC 核心。
+- 配置格式对齐 `mcpServers` 的常用写法，用户可粘贴其他客户端的现成配置。
+- 确认策略由 MCP annotations 驱动，配置可按 server 覆盖；确认等待计入方法超时预算。
+- 长耗时调用不以超时错误收尾：超过内联窗口后转异步回执，真实结果不被占位结果覆盖。
+- 单个 server 配置错误、连接失败、进程崩溃不影响其他工具与桌宠启动；连接并行进行，阻塞加载器的时间有上界（见 §4.4）。
+
+## §2 非目标
+
+- 不做 resources、prompts、sampling、elicitation、roots。客户端 capabilities 声明为空，server 发起这些请求时回 method not found。
+- 不做 server 的发现、安装与市场。command 指向的程序由用户自行准备，`npx`、`uvx` 等启动器只按命令执行。
+- 不做设置界面。v1 只读配置文件，改配置后重启生效。
+- 不做 OAuth 授权流程。HTTP server 只支持静态 headers 认证。
+- 不处理 audio 内容块，出现时在 body 中以占位文本说明。
+- 不把动态注册的 MCP 工具写入 `docs/reference/tools.md`。生成文档只收录静态工具。
+
+## §3 决策
+
+| 问题 | 决策 | 依据 |
+|---|---|---|
+| 传输范围 | stdio 与 streamable HTTP 一起做 | 本地 server 以 stdio 为主，远程 server 以 streamable HTTP 为主，只做一种覆盖面缺一半 |
+| 协议实现 | 手写 JSON-RPC 核心加两种传输，不引入官方 SDK | 执行模型是同步多线程，官方 SDK 为 asyncio，需事件循环线程桥接；两种传输的帧格式简单，手写约数百行，零新依赖 |
+| 确认策略 | annotations 驱动，配置可覆盖 | server 对自身工具的读写性质最清楚；annotations 缺失时按需确认处理，不裸奔 |
+| 分组 | 全部 server 进一个 `mcp` 分组 | 分组是按需激活单位，server 数量由用户配置决定，逐 server 分组会让分组列表随配置膨胀 |
+| server 工具映射 | 每 server 一个工具、每 MCP 工具一个方法 | 调用名 `filesystem__read_file` 与现有格式一致，tool_search 的搜索文本天然包含 server 与方法描述 |
+| 串行保证 | per-server 锁，方法不标 serial | serial 只约束单批次且会让整批失去并行；同 server 的互斥与重启安全由锁保证，跨 server 调用保持并行 |
+| 回执排序 | 回执事件带 final 标记，投影优先认 final | 占位结果落库晚于 handler 返回，靠写入顺序无法保证；final 语义与写入顺序无关 |
+
+## §4 设计
+
+### §4.1 模块布局
+
+```
+pet/tools/mcp/
+├── __init__.py          # TOOL_NAME / TOOL_GROUP / register()
+├── config.py            # 读取并校验 config.json，产出 ServerConfig 列表
+├── client.py            # JSON-RPC 核心、StdioTransport、HttpTransport、McpClient
+├── schema.py            # inputSchema 转 args spec，调用结果转规范输出，名字归一化
+├── bridge.py            # 注册桥接、handler 工厂、确认判定、异步回执、per-server 锁
+└── config.example.json
+```
+
+模块只依赖标准库、httpx 与 `pet.tools.context`、`pet.tools.output`、`pet.confirm`。不依赖 Qt，不依赖 brain。Windows 命令解析在 client.py 内实现，规则与终端一致，不跨层引用 `pet.terminal`。
+
+### §4.2 配置
+
+`config.json` 结构：
+
+```json
+{
+  "servers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/docs"],
+      "env": {},
+      "enabled": true
+    },
+    "remote": {
+      "url": "https://example.com/mcp",
+      "headers": {"Authorization": "Bearer ${MCP_TOKEN}"},
+      "enabled": true,
+      "timeout_s": 60,
+      "confirm": "annotations"
+    }
+  }
+}
+```
+
+| 字段 | 适用传输 | 说明 |
+|---|---|---|
+| `command` / `args` / `env` | stdio | 子进程命令、参数与附加环境变量 |
+| `url` / `headers` | streamable HTTP | 端点地址与附加请求头 |
+| `enabled` | 两者 | 缺省 true |
+| `timeout_s` | 两者 | 单次 MCP 调用的总时长上限，缺省 30 |
+| `connect_timeout_s` | 两者 | 连接与取工具列表的超时，缺省 30，首次经启动器下载安装时可调大 |
+| `confirm` | 两者 | `annotations` 缺省；`always` 全部确认；`never` 全部免确认 |
+
+校验规则，违反任一条的 server 记日志并跳过，状态保留在锚点工具中（见 §4.4），不影响其他 server：
+
+- server 名只允许字母、数字、下划线与连字符，不包含连续下划线 `__`，长度不超过 32。
+- server 名不与既有工具名重名。校验集合为 `pet/tools/` 下全部子目录名与注册表已注册名的并集：目录名覆盖排在 mcp 之后注册的插件（加载器按目录名排序，只查已注册表会漏掉它们），已注册名覆盖不占目录的内置元工具（tool_search、food、game、recall、terminal）。同名注册是直接覆盖，任一集合命中都跳过该 server。保留名 `mcp` 同样不可用。
+- `command` 与 `url` 恰好出现一个。
+- `env` 与 `headers` 的值支持 `${VAR}` 展开，变量未定义时按空串处理并记日志。
+- 配置文件不存在或 JSON 解析失败时按无 server 处理，工具照常加载。
+
+用户把 `TOOLS_ENABLED` 收窄为白名单时，名单必须包含 `mcp`，否则整个插件不加载。config.example.json 的注释中写明这一点。
+
+### §4.3 协议核心
+
+`client.py` 分三层：
+
+- JSON-RPC 核心：请求 id 分配、响应按 id 配对、错误对象转异常。同步阻塞调用，调用方线程等待响应。入站消息分三类处理：response 交给等待方；request 必须回响应，`ping` 回空 result，其余回 method not found（-32601）；notification 只记日志，`notifications/tools/list_changed` 额外注明需重启才可见。
+- `StdioTransport`：子进程 stdin/stdout 逐行 JSON，读线程分发入站消息。stderr 逐行进日志，带 server 名前缀。进程退出时所有等待方收到连接关闭异常。
+- `HttpTransport`：httpx 同步客户端 POST JSON-RPC 消息，请求头带 `Accept: application/json, text/event-stream`。响应为 JSON 时直接解析；为 `text/event-stream` 时逐事件解析，事件中的入站 request 按上条回响应（以独立 POST 发回），取 id 匹配的响应为本次结果。保存 `Mcp-Session-Id` 响应头并在后续请求带上。通知类消息收到 202 按成功处理。
+
+`McpClient` 在传输之上提供三个方法：
+
+| 方法 | 协议消息 | 说明 |
+|---|---|---|
+| `connect()` | `initialize` 后发 `notifications/initialized` | 见下方版本协商 |
+| `list_tools()` | `tools/list` | 跟随 cursor 分页取全 |
+| `call_tool(name, arguments)` | `tools/call` | 返回原始 result dict，错误对象抛异常 |
+
+版本协商：客户端声明 protocolVersion `2025-06-18`。server 返回的版本在接受集合内才继续，集合按传输区分：
+
+| 传输 | 接受版本 | 说明 |
+|---|---|---|
+| stdio | `2024-11-05`、`2025-03-26`、`2025-06-18` | 三个版本 stdio 帧格式一致 |
+| streamable HTTP | `2025-03-26`、`2025-06-18` | `2024-11-05` 的 HTTP 传输是旧的双端点 SSE，不实现；server 只支持该版本时断开并记日志 |
+
+协商版本为 `2025-06-18` 时，HTTP 请求带 `MCP-Protocol-Version` 头。server 返回接受集合之外的版本，包括更新的版本，一律断开并记日志：未验证的协议版本不接，升级时改 client.py 的版本表。
+
+HTTP session 过期返回 404 时，清除 session id 并重新 initialize。幂等请求（initialize、tools/list）重发一次；tools/call 不重发，直接返回会话失效错误，避免有副作用的工具被执行两次。
+
+超时口径统一如下，§4.7 与 §8 引用同一组定义：
+
+| 量 | 定义 |
+|---|---|
+| 调用总时长 | `timeout_s`，约束单次 tools/call 从发起至结果到达，含异步阶段。httpx 读超时与 stdio 等待都取此值 |
+| 内联窗口 | `min(20, timeout_s)` 秒，handler 同步等待的上限，含锁等待。`timeout_s` 不超过 20 时窗口等于调用总时长，异步分支只在超时边界触发；需要异步回执的长任务应把 `timeout_s` 设到 20 以上 |
+| 确认预算 | `TOOL_CTX.confirm` 先等卡片显示（上限倒计时加排队宽限），显示后再等结果（上限倒计时），最坏为 `2 × TERMINAL_CONFIRM_TIMEOUT_S + TERMINAL_QUEUE_WAIT_S`，缺省 130s，与终端 method_timeout 的口径一致 |
+| 方法超时 | 确认预算 + 内联窗口 + 5s 余量，缺省 155s，注册时写入 add_method。免确认的工具同口径，不单独计算。锁等待不占方法超时，见 §4.7 |
+| 连接超时 | `connect_timeout_s`，只约束 connect 与 list_tools |
+
+### §4.4 注册桥接
+
+`register(registry)` 在加载器后台线程执行：
+
+1. 读配置。启用的 server 并行连接（线程池上限 4），各自受 `connect_timeout_s` 约束；连接结果按配置顺序收集，注册顺序确定。加载器在同一线程顺序调用各插件的 register()，mcp 返回之前排在它后面的插件不开始注册；并行连接把这段阻塞压到最坏约 `ceil(N/4) × connect_timeout_s`，N 为启用的 server 数。
+2. 注册锚点工具 `mcp`，含方法 `list_servers`，返回每个配置 server 的名称、传输类型、连接状态、失败原因与工具数，含校验未通过与连接失败的 server。锚点是 `TOOL_NAME` 对应工具，加载器据此把分组设为 `mcp`。
+3. 连接成功的 server 各注册一个工具：工具名为 server 名，描述取 initialize 返回的 serverInfo 名称与版本，`group="mcp"`，`side_effect=True`，`serial=False`。
+4. 每 MCP 工具注册一个方法：方法名为归一化后的工具名（见 §4.5），描述取其 description，args 由 §4.5 转换，timeout 为 §4.3 的方法超时，output 为 §4.6 的通用契约，handler 由 bridge 工厂生成并闭包捕获 server、原始工具名与 annotations。
+
+注册完成后 server 工具集固定，运行期 server 新增工具需重启桌宠才可见。
+
+### §4.5 名字归一化与参数翻译
+
+调用名最终进入 OpenAI 兼容端的 function name，字符集与长度按 `^[a-zA-Z0-9_-]{1,64}$` 约束：
+
+- server 名已由 §4.2 校验保证合规。
+- MCP 工具名逐字归一化：不在 `[A-Za-z0-9_-]` 内的字符替换为 `_`。归一化后为空、或与同 server 已注册方法重名的工具跳过并记日志。handler 闭包保存原始工具名，调用时用原始名。
+- `server__method` 总长超过 64 的工具跳过并记日志。
+
+inputSchema 是 JSON Schema，逐 property 转 args spec：
+
+| JSON Schema | args spec |
+|---|---|
+| `string` | `str` |
+| `integer` | `int` |
+| `number` | `float` |
+| `boolean` | `bool` |
+| `array` | `list` |
+| `object` | `dict` |
+| 联合类型含 `null` | 取非 null 的一支 |
+| `anyOf` / `oneOf` / 无法解析的 `$ref` | `any`，desc 注明按 JSON 传入 |
+| 本地 `$ref`（`#/$defs/`、`#/definitions/`） | 解析一层后按目标类型转换 |
+
+`required`、`default`、`enum`、`description` 直接搬运，description 缺失时用参数名。嵌套 object 不展开，整体按 dict 传入，desc 附带该 property 的 JSON Schema 摘要供模型构造。handler 收到的 kwargs 原样作为 arguments 转发，未声明参数由执行器透传，同样转发。
+
+### §4.6 输出映射
+
+全部 MCP 方法共用一份输出契约：
+
+```python
+MCP_OUTPUT = {
+    "type": "object",
+    "required": ["headline"],
+    "properties": {
+        "headline": {"type": "string", "x-role": "headline"},
+        "body": {"type": "string", "x-role": "body"},
+        "data": {"type": "object", "x-role": "data"},
+        "images": IMAGES_SCHEMA,
+    },
+}
+```
+
+tools/call 结果按 content block 类型映射：
+
+| content 类型 | 映射 |
+|---|---|
+| `text` | 依序拼入 body，块间空行分隔 |
+| `image` | `{base64: data, mime: mimeType}` 追加到 images |
+| `resource` | 文本资源拼入 body；二进制资源以占位文本说明 uri 与 mimeType |
+| `resource_link` | 占位文本说明名称与 uri |
+| `audio` | 占位文本说明 mimeType |
+| 未知类型 | 占位文本说明类型名 |
+
+`structuredContent` 为 dict 时原样放入 data；非 dict 时序列化为 JSON 文本拼入 body，不进 data，避免触发输出契约校验失败。headline 写 `server__tool` 与成败。结果 `isError` 为真时 handler 返回 `{"error": body 文本}`，走执行器既有的错误通道；协议层错误（JSON-RPC error、连接关闭、HTTP 非 2xx）抛异常，由执行器转 handler_error。
+
+### §4.7 调用与异步回执
+
+handler 的执行顺序：确认（§4.8）→ 启动子线程 → 内联窗口内等待子线程结果 → 返回或转异步。per-server 锁只在子线程内获取，handler 不取锁；内联窗口覆盖锁等待与调用，窗口到点 handler 必返回。确认等待与内联窗口都在 §4.3 的方法超时预算内，执行器不会先于 handler 返回超时。
+
+1. 捕获 `TOOL_CTX.current_call_id`。确认通过后启动子线程，子线程获取 per-server 锁后发起 `call_tool`。锁等待与调用合计受 `timeout_s` 约束：子线程以调用发起时刻为起点计算剩余预算，锁在预算内未获取到时按失败处理，同步阶段返回错误、异步阶段以 ok=False 回执排队超时，不无限等待。
+2. 内联窗口内返回：按 §4.6 映射后同步返回，结构化输出完整。
+3. 内联窗口内未返回：handler 返回 headline 说明已开始执行、完成后汇报。子线程继续持锁等待，结果到达后调 `TOOL_CTX.complete_async(call_id, brief, ok)`，brief 为 headline 与 body 的纯文本拼接，超长截断；调用失败或超过 `timeout_s` 时以 ok=False 回执失败原因。
+4. 异步完成时是否主动触发交互由配置决定，v1 固定不触发，只落事件。
+
+排序保证：占位 tool_result 由 tool_batch 在整批执行完后写入，可能晚于回执事件落库，投影按 seq 取最后一条会让占位覆盖真实结果。解法是给回执事件加 final 标记，投影优先认 final，与写入顺序无关：
+
+- `pet/tools/context.py`：`complete_async` 的 payload 增加 `"final": True`。
+- `pet/brain/projection.py`：同 call_id 的胜出规则改为有 final 时取 seq 最大的 final，无 final 时取 seq 最大的一条；`superseded_results` 与 `_build_items` 的结果归组共用同一规则。
+
+### §4.8 确认策略
+
+判定顺序：server 配置 `confirm` 为 `always` 或 `never` 时直接按配置；为 `annotations` 时按下表，destructive 优先于 readOnly，冲突时按 danger 处理：
+
+| annotations | 判定 | 卡片 level |
+|---|---|---|
+| `destructiveHint` 为真 | 确认 | `danger` |
+| `readOnlyHint` 为真 | 免确认 | 不弹卡 |
+| 其余，含 annotations 缺失 | 确认 | `warn` |
+
+确认请求用基类 `pet.confirm.ConfirmRequest` 填充：title 写明 server 与工具名，body 为参数的 JSON 文本（超长截断），body_mono 为真，meta 写 server 名与传输类型，hint 按判定来源说明，enter_allow 为假，timeout_s 与 queue_grace_s 与终端确认取同值。用户拒绝或确认超时时 handler 返回 `{"error": "用户拒绝了这次调用"}`，不启动子线程，不发起 MCP 调用。
+
+annotations 是 server 自报的提示，不构成安全保证。`confirm: never` 只应配置给用户完全信任的 server，config.example.json 中不出现该值。
+
+### §4.9 并发与生命周期
+
+- 每 server 一把锁，只在子线程内获取，覆盖调用全程与进程重启。异步在途调用持锁至回执落库，期间同 server 的新调用在各自子线程内排队，等待受 `timeout_s` 约束（见 §4.7），不占用 handler 与方法超时；确认在启动子线程之前完成，排队不占用确认卡。锁的获取顺序不保证与调用发起顺序一致。
+- stdio server 子进程随注册拉起。调用取锁后检查进程存活，已退出时按原配置重启并重新 initialize，重启失败返回错误。在途异步调用期间进程崩溃，该调用以连接关闭异常回执失败，下一次调用触发重启。
+- Windows 命令解析：`shutil.which` 解析 command，解析结果为 `.bat/.cmd` 时经 `cmd /c` 执行，子进程带 `CREATE_NO_WINDOW`。解析失败按连接失败处理，状态记入锚点工具。非 Windows 平台直接执行 command。
+- HTTP server 无进程管理，连接失败按调用错误返回，不做重试，session 过期的重连见 §4.3。
+- 退出清理用 `atexit.register` 注册，terminate 全部 stdio 子进程，与 browser、timer 工具的既有做法一致。
+
+## §5 与既有设计的边界
+
+- 工具系统：新增插件目录，不改 registry、executor、output 与加载器。锚点工具 `mcp` 满足加载器对 `TOOL_NAME` 的要求，分组覆盖只作用于锚点，其余工具经 `register(group="mcp")` 入组。
+- 异步回执排序：context 与 projection 各一处小改动（§4.7），是本设计唯一触及既有模块的部分。final 标记对其他生产方同样适用：占位结果可被后续回执覆盖，不依赖写入顺序。
+- 确认通道：复用通用确认卡与队列，MCP 是继终端之后的第二个生产方。队列不区分来源，终端与 MCP 的请求按到达顺序排队。
+- 终端工具：两者能力重叠时由模型选择。MCP server 能执行的命令不受终端策略约束，确认卡是唯一闸门，这一点在 config.example.json 的注释中写明。
+- 打包分发：插件零新依赖，PyInstaller 打包后行为不变；stdio server 依赖用户机器上的外部命令，与源码安装一致。
+
+## §6 改动清单
+
+| 文件 | 改动 |
+|---|---|
+| `pet/tools/mcp/__init__.py` | 新增，TOOL_NAME、TOOL_GROUP、register 入口 |
+| `pet/tools/mcp/config.py` | 新增，配置读取与校验 |
+| `pet/tools/mcp/client.py` | 新增，JSON-RPC 核心、两种传输、Windows 命令解析 |
+| `pet/tools/mcp/schema.py` | 新增，名字归一化、参数与结果翻译 |
+| `pet/tools/mcp/bridge.py` | 新增，注册桥接、handler、per-server 锁 |
+| `pet/tools/mcp/config.example.json` | 新增，示例配置，servers 为空对象 |
+| `pet/tools/context.py` | complete_async 的 payload 增加 final 标记 |
+| `pet/brain/projection.py` | 同 call_id 胜出规则优先 final |
+| `tests/test_mcp_config.py` | 新增，配置校验 |
+| `tests/test_mcp_schema.py` | 新增，名字归一化、参数翻译与结果映射 |
+| `tests/test_mcp_client.py` | 新增，假 stdio server 与 HTTP 帧处理 |
+| `tests/test_mcp_bridge.py` | 新增，注册、确认判定、异步回执、per-server 锁 |
+| `tests/test_projection.py` | 补 final 优先于占位的用例，文件不存在时新建 |
+| `docs/reference/modules.md` | gen_docs 重新生成 |
+
+不改动：`pet/tools/registry.py`、`pet/tools/executor.py`、`pet/tools/__init__.py`、`pet/ui/`。
+
+## §7 测试计划
+
+只测核心逻辑，假 server 用测试内起的 Python 子进程脚本与 httpx MockTransport，不连真实外部 server。
+
+| 范围 | 用例 |
+|---|---|
+| 配置校验 | command/url 二选一、server 名含 `__`、与插件目录同名、与内置元工具同名、`${VAR}` 展开、文件缺失与 JSON 损坏 |
+| 名字归一化 | 点号等非法字符替换、归一化后重名跳过、调用名总长超 64 跳过 |
+| 参数翻译 | 基本类型、联合 null、enum/default/required 搬运、嵌套 object 降级、本地 $ref |
+| 结果映射 | text 拼接、image 进 images、structuredContent 为 dict 进 data、非 dict 进 body、isError 转错误通道、未知 content 占位 |
+| stdio 传输 | initialize 握手、tools/list 分页、call 往返、入站 ping 回响应、入站未知请求回 method not found、进程退出时等待方收到异常 |
+| HTTP 传输 | JSON 响应、SSE 响应、Accept 头、session id 保存与回带、404 后幂等请求重发且 tools/call 不重发、非 2xx 抛错 |
+| 注册桥接 | 假 server 工具注册为 `server__tool`、连接失败状态保留在 list_servers、并行连接总时长不累加 |
+| 确认判定 | destructive 优先于 readOnly、readOnly 免确认、annotations 缺失弹 warn、配置 always/never 覆盖、拒绝不发起调用 |
+| 方法超时 | add_method 的 timeout 等于 2 倍倒计时加排队宽限加内联窗口加余量 |
+| 异步回执 | 内联窗口内同步返回、超时转 complete_async、回执先于占位落库时投影仍认回执 |
+| 并发 | 同 server 两次调用串行、锁等待超过 timeout_s 回执排队超时、异步在途时重启不并发、跨 server 调用并行 |
+
+## §8 风险
+
+- annotations 由 server 自报，恶意或写错的 server 可把写操作标成 readOnly 绕过确认。缓解：destructive 优先判定，annotations 缺失默认确认，`confirm: always` 可逐 server 收紧；文档与示例配置写明只接入可信 server。
+- stdio server 是用户配置的任意命令，启动即执行，权限与桌宠相同。缓解：示例配置 servers 为空，不预置任何 server；配置文件的存在本身即用户授权。
+- HTTP server 返回的 SSE 流可能长时间不结束。缓解：httpx 读超时取 `timeout_s`，单次调用总时长以此为上限，异步阶段不延长。
+- 工具数量失控：单个 server 可暴露上百工具，激活 mcp 分组后全部进入模型上下文。缓解：v1 不做截断，list_servers 报告工具数；截断策略等真实使用数据再定。
+- 协议版本演进：手写实现需跟随 MCP 规范变更，server 返回未接受的版本会被断开。缓解：版本协商接受已知集合，新版本发布时只改 client.py 的版本表与帧处理。
