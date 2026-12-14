@@ -1,4 +1,4 @@
-"""命令确认卡片：队列展示、倒计时、允许与拒绝。"""
+"""确认卡片：队列展示、倒计时、允许与拒绝。展示内容由请求字段决定。"""
 
 import logging
 import time
@@ -11,7 +11,6 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from pet.ui.ink_button import InkButton
 
-from pet.terminal import core
 from pet import theme
 from pet.ui.frame import paint_ink_frame
 from pet.ui.qss import chip_qss
@@ -24,11 +23,10 @@ _MARGIN = 24
 _AMBER_SECONDS = 10
 # 点开卡片后的一小段时间内忽略回车，避免点一下顺手回车就放行
 _ENTER_GUARD_S = 0.8
-# 卡片宽度上限，避免超长命令把窗口撑出屏幕
+# 卡片宽度上限，避免超长正文把窗口撑出屏幕
 CARD_MAX_WIDTH = 560
 
 ALLOW_TEXT = "允许"
-ALLOW_DANGER_TEXT = "仍要执行"
 DENY_TEXT = "拒绝"
 DENY_ALL_TEXT = "全部拒绝"
 
@@ -115,7 +113,7 @@ class ConfirmCard(QWidget):
         self._shown_at = 0.0
         self._drag_offset: QPoint | None = None
 
-        self.setWindowTitle("命令确认")
+        self.setWindowTitle("确认")
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.Tool
@@ -134,7 +132,7 @@ class ConfirmCard(QWidget):
         self._strip = QWidget()
         self._strip.setFixedHeight(3)
 
-        self._title = QLabel("恋恋想执行一条命令")
+        self._title = QLabel("")
         self._title.setFont(terminal_ui_font(11, bold=True))
         self._title.setStyleSheet(f"color:{theme.INK};")
         self._counter = QLabel("1/1")
@@ -153,11 +151,11 @@ class ConfirmCard(QWidget):
         title_row.addStretch()
         title_row.addWidget(self._counter)
 
-        self._command = QLabel()
-        self._command.setWordWrap(True)
-        self._command.setMaximumHeight(84)
-        self._command.setFont(terminal_mono_font(10))
-        self._command.setStyleSheet(
+        self._body = QLabel()
+        self._body.setWordWrap(True)
+        self._body.setMaximumHeight(84)
+        self._body.setFont(terminal_mono_font(10))
+        self._body.setStyleSheet(
             f"background:{theme.PAPER_DEEP}; color:{theme.INK};"
             f" border:{theme.BORDER}px solid {theme.INK}; border-radius:{theme.RADIUS_SM}px;"
             " padding:10px;"
@@ -229,7 +227,7 @@ class ConfirmCard(QWidget):
         root.setSpacing(9)
         root.addWidget(self._strip)
         root.addLayout(title_row)
-        root.addWidget(self._command)
+        root.addWidget(self._body)
         root.addWidget(self._meta)
         root.addWidget(self._hint)
         root.addLayout(auto_row)
@@ -254,27 +252,27 @@ class ConfirmCard(QWidget):
     def show_request(self, request) -> None:
         """展示一条请求；同一实例更新内容，不反复建窗。"""
         if request.event.is_set():
-            # 排队期间已经被拒绝或撤销，不能把一条点了也没用的命令摆出来
+            # 排队期间已经被拒绝或撤销，不能把一条点了也没用的请求摆出来
             return
         self._request = request
         elapsed = time.monotonic() - request.shown_at if request.shown_at else 0.0
         self._remaining = max(1, int(float(request.timeout_s) - elapsed))
-        self._danger = bool(request.matched_patterns)
-        self._title.setText("恋恋想执行一条命令")
+        self._danger = bool(request.danger)
+        self._title.setText(request.title)
         self._counter.setText(f"{request.sequence}/{request.total}")
-        command = escape(core.display_argv(request.routed or request.argv))
-        self._command.setText(
-            f'<span style="color:{theme.PRIMARY_DEEP};font-weight:700">$</span> '
-            + command.replace("\n", "<br/>"))
-        self._meta.setText(self._meta_text(request))
+        self._body.setFont(
+            terminal_mono_font(10) if request.body_mono
+            else terminal_ui_font(10))
+        self._body.setText(escape(request.body).replace("\n", "<br/>"))
+        self._meta.setText(request.meta)
         self._apply_hint(request)
         self._strip.setStyleSheet(
             "background:"
-            + (theme.DANGER if self._danger
-               else theme.ACCENT_DEEP if request.untrusted
+            + (theme.DANGER if request.level == "danger"
+               else theme.ACCENT_DEEP if request.level == "warn"
                else theme.PRIMARY)
             + "; border-radius: 2px;")
-        self._allow_btn.setText(ALLOW_DANGER_TEXT if self._danger else ALLOW_TEXT)
+        self._allow_btn.setText(request.allow_text or ALLOW_TEXT)
         self._allow_btn.setStyleSheet(self._allow_style(self._danger))
         self._seconds.setText(f"{self._remaining}s")
         self._countdown.set_progress(1.0, False)
@@ -284,32 +282,14 @@ class ConfirmCard(QWidget):
         self.raise_()
         self._reposition()
 
-    def _meta_text(self, request) -> str:
-        parts = ["恋恋" if request.source == "model" else "用户"]
-        if request.cwd:
-            parts.append(request.cwd)
-        parts.append(f"超时 {int(request.timeout_s)}s")
-        if request.builtin:
-            parts.append(f"内建 {request.builtin}")
-        if request.shell_mode:
-            parts.append(f"整条交给 shell（{request.shell_mode}）")
-        return " · ".join(parts)
-
     def _apply_hint(self, request) -> None:
-        if request.matched_patterns:
-            text, color = "命中危险规则：" + "、".join(request.matched_patterns), theme.DANGER
-            background = theme.DANGER_SOFT
-        elif request.untrusted:
-            text, color = "程序来自可写目录", theme.ACCENT_DEEP
-            background = theme.ACCENT_SOFT
-        elif request.shell_mode:
-            text, color = "整条命令交给 shell，不做程序解析", theme.ACCENT_DEEP
-            background = theme.ACCENT_SOFT
-        elif request.reason == "cmd_meta":
-            text, color = "参数含 shell 元字符，可能执行第二条命令", theme.ACCENT_DEEP
-            background = theme.ACCENT_SOFT
+        if request.hint_level == "danger":
+            color, background = theme.DANGER, theme.DANGER_SOFT
+        elif request.hint_level == "warn":
+            color, background = theme.ACCENT_DEEP, theme.ACCENT_SOFT
         else:
-            text, color, background = "", theme.INK_MUTED, theme.PAPER_DEEP
+            color, background = theme.INK_MUTED, theme.PAPER_DEEP
+        text = request.hint
         self._hint.setText(text)
         self._hint.setStyleSheet(
             f"color:{theme.INK}; background:{background}; padding:8px;"
@@ -344,7 +324,7 @@ class ConfirmCard(QWidget):
 
     def _allow(self) -> None:
         if self._request is not None and self._danger:
-            logger.info("[ConfirmCard] 危险命令被显式允许")
+            logger.info("[ConfirmCard] 危险请求被显式允许")
         self.finish(True)
 
     def _deny(self) -> None:
@@ -412,13 +392,9 @@ class ConfirmCard(QWidget):
         super().keyPressEvent(event)
 
     def _enter_allows(self) -> bool:
-        """回车放行条件：非危险、非不可信、非 shell、非 cmd 元字符，且已展示超过守卫时间。"""
+        """回车放行条件：请求允许回车放行，且已展示超过守卫时间。"""
         request = self._request
-        if request is None:
-            return False
-        if self._danger or request.untrusted or request.shell_mode:
-            return False
-        if request.reason == "cmd_meta":
+        if request is None or not request.enter_allow:
             return False
         return time.monotonic() - self._shown_at >= _ENTER_GUARD_S
 

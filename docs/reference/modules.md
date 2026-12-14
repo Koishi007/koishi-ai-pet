@@ -70,6 +70,7 @@
 | `pet/cli/table.py` | 内建命令的纯数据表与用法文本 | `usage()` |
 | `pet/cli/types.py` | 终端本地命令的数据类型与返回码 | `LocalResult` `LocalContext` `LocalCommand` |
 | `pet/config.py` | 配置系统：`_KEY_META` 是所有配置项的唯一真源，`settings.json` 存用户覆盖（路径见 `pet/settings.py`）。 | `Config` |
+| `pet/confirm.py` | 确认请求的数据结构：生产方填充展示字段，界面层只读字段渲染，不依赖 Qt。 | `ConfirmRequest` |
 | `pet/crash_reporter.py` | 崩溃信息收集与持久化 | `CrashReporter` `get_guard()` `install()` `mark_started()` `clear_marker()` |
 | `pet/db.py` | 数据库路径管理 — 集中管理 pet.db 路径与统一连接配置。 | `get_db_path()` `get_conn()` |
 | `pet/file_intake/__init__.py` | 拖入文件的纯逻辑：类型嗅探、解码链、截断与额度、图片闸门、拒绝名单、目录摘要；不依赖 Qt。 |  |
@@ -95,7 +96,7 @@
 | `pet/settings.py` | 用户设置持久化 — JSON 文件读写。 | `app_dir()` `settings_path()` `load_user_settings()` `save_user_setting()` `delete_user_settings()` |
 | `pet/single_instance.py` | 单实例限制 — 防止桌宠被重复启动导致状态/数据库冲突。 | `SingleInstanceGuard` |
 | `pet/terminal/__init__.py` | 终端能力：命令解析、策略、执行核心与 Runner，不依赖 Qt。 |  |
-| `pet/terminal/confirm.py` | 确认请求的数据结构：执行层与界面层共用，不依赖 Qt。 | `ConfirmRequest` |
+| `pet/terminal/confirm.py` | 命令确认请求：命令字段与展示字段推导，展示契约见 pet.confirm。 | `ConfirmRequest` |
 | `pet/terminal/core.py` | 命令执行核心：解析、内建命令路由、进程树终止、解码与截断。 | `Parsed` `RunResult` `parse_command()` `shell_argv()` `shell_choices()` `quotes_paired()` |
 | `pet/terminal/events.py` | 终端编排层 → 界面层的事件协议 | `_ValueEnum` `EventKind` `Phase` `CommandSource` `Decision` `TerminalEvent` |
 | `pet/terminal/policy.py` | 终端命令策略：档位、免确认命令、危险模式、程序解析与工作目录根。 | `Verdict` `desktop_dir()` `sandbox_root()` `effective_root()` `parse_allow_entry()` `program_key()` |
@@ -152,7 +153,7 @@
 | `pet/ui/chat_bubble.py` | 桌宠聊天交互组件 | `ChatBubble` |
 | `pet/ui/chat_history.py` | 对话历史窗口 — 以对话气泡形式展示用户与桌宠的对话记录。 | `ChatBubbleDelegate` `ChatHistoryWindow` |
 | `pet/ui/completion.py` | 终端输入补全的纯逻辑：候选来源、公共前缀、引号与大小写策略。 | `Completion` `CompletionContext` `complete()` `token_start()` `first_word()` `has_path_sep()` |
-| `pet/ui/confirm_card.py` | 命令确认卡片：队列展示、倒计时、允许与拒绝。 | `card_position()` `_CountdownBar` `ConfirmCard` |
+| `pet/ui/confirm_card.py` | 确认卡片：队列展示、倒计时、允许与拒绝。展示内容由请求字段决定。 | `card_position()` `_CountdownBar` `ConfirmCard` |
 | `pet/ui/debounce.py` | 按钮与提交的防抖：一次物理操作只产生一次请求。 | `Debounce` |
 | `pet/ui/debug_window.py` | 调试面板 | `DebugWindow` |
 | `pet/ui/edge_dock.py` | 贴边几何计算，坐标均为 Qt 逻辑像素，右侧约定与 GravitySystem 一致。 | `pick_dock_side()` `dock_x()` `edge_mask_rect()` |
@@ -200,4 +201,4 @@
 | `pet/voice/voice_session.py` | 语音会话编排：麦克风采集 → 讯飞识别 | `VoiceSession` |
 | `pet/voice/xunfei_stt.py` | 讯飞语音听写 (iat) WebSocket API 封装 | `XunfeiSTT` |
 
-共 192 个模块。
+共 193 个模块。
