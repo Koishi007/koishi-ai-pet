@@ -88,7 +88,8 @@ def register_servers(registry, configs: list[ServerConfig]) -> list[ServerRuntim
                 max_workers=_CONNECT_WORKERS) as pool:
             list(pool.map(_connect, pending))
 
-    registry.register("mcp", "外部 MCP server 工具的接入状态", group="mcp")
+    registry.register("mcp", "外部 MCP server 工具的接入状态",
+                      group="mcp", meta=True)
     registry.add_method(
         "mcp", "list_servers", "列出已配置的 MCP server 与连接状态",
         handler=lambda: _list_servers(runtimes), args={}, timeout=10.0,

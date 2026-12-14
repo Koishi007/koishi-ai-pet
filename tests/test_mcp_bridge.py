@@ -78,6 +78,7 @@ class TestRegister:
         assert registry.get_tool("fake").side_effect is True
         assert method.timeout == method_timeout(_cfg())
         assert registry.get_method("mcp__list_servers") is not None
+        assert registry.get_tool("mcp").meta is True
 
     def test_failed_server_kept_in_list(self):
         _FakeClient.fail_connect = True
