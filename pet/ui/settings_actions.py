@@ -171,7 +171,7 @@ class SettingsActions(QObject):
             w.label_test.setText("未配置")
             return
 
-        timeout = float(config.LLM_TIMEOUT or 30)
+        timeout = float(config.LLM_NONSTREAM_TIMEOUT or 300)
         w.test_output.clear()
         w.test_output.append(f"测试中...（{profile_name}模型，通道 {provider_name}）")
         w.btn_test.setEnabled(False)
@@ -262,16 +262,16 @@ class SettingsActions(QObject):
             w.label_merge_test.setText("未配置")
             return
 
-        timeout = float(config.LLM_TIMEOUT or 30)
+        timeout = float(config.LLM_NONSTREAM_TIMEOUT or 300)
         w.conn_test_output.clear()
         w.conn_test_output.append(
             "测试中...（汇总连接未填齐，沿用当前启用方案）" if inherited else "测试中...")
         w.btn_merge_test.setEnabled(False)
         w.btn_mem_test.setEnabled(False)
         w.label_merge_test.setText("测试中...")
-        # 汇总只发文本请求，不下发推理强度
+        # 汇总请求在生产中强制开启思考，不下发推理强度
         self.probes.start("merge_test",
-                          LLMTestWorker(url, key, model, timeout, thinking=False,
+                          LLMTestWorker(url, key, model, timeout, thinking=True,
                                         provider=provider_name),
                           self.on_merge_test_result)
 
@@ -449,7 +449,7 @@ class SettingsActions(QObject):
             provider = build_provider(
                 LLMConnection(provider=provider_name, key=api_key, url=base_url,
                               model=_model or ""),
-                config.LLM_TIMEOUT)
+                config.LLM_NONSTREAM_TIMEOUT)
         except ProviderUnavailable as e:
             self._msg("提示", str(e))
             return

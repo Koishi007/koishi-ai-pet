@@ -122,9 +122,11 @@ def _load(module_name: str, class_name: str):
 
 @contextmanager
 def temporary_provider(connection: LLMConnection, timeout: float | None = None,
-                       reasoning_effort: str = ""):
+                       reasoning_effort: str = "", *,
+                       stream_timeout: float | None = None):
     """构建一次性 provider，退出时关闭；调用方不必自己写 try/finally。"""
-    provider = build_provider(connection, timeout, reasoning_effort=reasoning_effort)
+    provider = build_provider(connection, timeout, reasoning_effort=reasoning_effort,
+                              stream_timeout=stream_timeout)
     try:
         yield provider
     finally:
@@ -132,7 +134,8 @@ def temporary_provider(connection: LLMConnection, timeout: float | None = None,
 
 
 def build_provider(connection: LLMConnection, timeout: float | None = None,
-                   reasoning_effort: str = ""):
+                   reasoning_effort: str = "", *,
+                   stream_timeout: float | None = None):
     """按登记表构造 provider；通道未知或依赖缺失时抛 ProviderUnavailable。"""
     name = normalize_provider(connection.provider)
     entry = PROVIDER_SPECS.get(name)
@@ -142,7 +145,8 @@ def build_provider(connection: LLMConnection, timeout: float | None = None,
     module_name, class_name = entry["target"]
     try:
         factory: Callable = _load(module_name, class_name)
-        return factory(connection, timeout, reasoning_effort=reasoning_effort)
+        return factory(connection, timeout, reasoning_effort=reasoning_effort,
+                       stream_timeout=stream_timeout)
     except ImportError as exc:
         deps = ", ".join(entry["optional_deps"]) or "未声明"
         raise ProviderUnavailable(

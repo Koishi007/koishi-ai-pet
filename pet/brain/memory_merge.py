@@ -64,7 +64,7 @@ def _call_llm(messages: list[dict]) -> str:
         raise RuntimeError("未配置可用的模型连接")
     effort = resolve_reasoning_effort(active_llm_profile())
     try:
-        with temporary_provider(connection, config.LLM_TIMEOUT,
+        with temporary_provider(connection, config.LLM_NONSTREAM_TIMEOUT,
                                 reasoning_effort=effort) as provider:
             return provider.complete(messages, max_tokens=_MAX_TOKENS, thinking=True,
                                      temperature=_TEMPERATURE).content or ""

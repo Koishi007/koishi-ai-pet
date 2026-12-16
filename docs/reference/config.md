@@ -168,12 +168,13 @@
 | `LLM_CACHE_PROMPT` | bool | false | 是 |  | 启用 Prompt 缓存标记：给 system 段加 cache_control，供识别该键的端点使用 |
 | `LLM_CREATE_TIMEOUT` | float | 30 | 是 |  | 建流超时(秒)：等待响应头超过该时长即放弃，避免服务端无响应时卡死 |
 | `LLM_MAX_RETRIES` | int | 2 | 是 |  | LLM 最大重试次数 |
+| `LLM_NONSTREAM_TIMEOUT` | float | 300 | 是 |  | 非流式调用总超时(秒) |
 | `LLM_REASONING_EFFORTS` | str | `""` | 是 |  | 首选端点支持的推理档位，逗号分隔；留空按模型预设 |
 | `LLM_REASONING_EFFORTS_ALT` | str | `""` | 是 |  | 备选端点支持的推理档位，逗号分隔；留空按模型预设 |
 | `LLM_RETRY_DELAY` | float | 1 | 是 |  | 重试延迟(秒) |
 | `LLM_RETRY_MAX_DELAY` | float | 4 | 是 |  | 最大重试延迟(秒) |
-| `LLM_STREAM_TIMEOUT` | float | 120 | 是 |  | 流式调用总超时(秒)，超过后降级到本地决策 |
-| `LLM_TIMEOUT` | float | 20 | 是 |  | LLM 请求超时(秒) |
+| `LLM_STREAM_IDLE_TIMEOUT` | float | 20 | 是 |  | 流式调用中两次收到数据的最大间隔(秒) |
+| `LLM_STREAM_TIMEOUT` | float | 300 | 是 |  | 流式调用总超时(秒)，超过后降级到本地决策 |
 | `LLM_TOOL_PARALLEL` | bool | true | 是 |  | LLM 工具并行调用 |
 | `LLM_TOOL_ROLE_MODE` | str | `"auto"` | 是 |  | 历史工具记录通道：auto 默认 native，端点明确拒绝时逐档降级（可选：auto / native / user-note / system-note / minimal） |
 | `LLM_TOOL_ROLE_OVERRIDE` | str | `""` | 是 |  | 按模型前缀强制指定工具通道，形如 qwen2.5=system-note,glm=user-note |
@@ -200,4 +201,4 @@
 - `hidden`：`true` 表示不在界面显示，只能直接编辑 `settings.json`
 - `enum` / `minimum` / `maximum`：取值约束，会写进 `settings-schema.json`
 
-共 137 项（其中 69 项未在界面列出）。
+共 138 项（其中 70 项未在界面列出）。

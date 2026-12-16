@@ -93,7 +93,7 @@ def test_client_passes_configured_effort(monkeypatch):
 
     captured = {}
 
-    def fake_build(connection, timeout, reasoning_effort=""):
+    def fake_build(connection, timeout, reasoning_effort="", stream_timeout=None):
         captured.update(provider=connection.provider, effort=reasoning_effort)
         return object()
 

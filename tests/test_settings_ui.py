@@ -25,8 +25,8 @@ def test_mid_interval_stores_milliseconds():
 
 
 def test_other_keys_keep_units():
-    assert display_value("LLM_TIMEOUT", 20.0) == 20.0
-    assert stored_value("LLM_TIMEOUT", 20.0) == 20.0
+    assert display_value("LLM_STREAM_IDLE_TIMEOUT", 20.0) == 20.0
+    assert stored_value("LLM_STREAM_IDLE_TIMEOUT", 20.0) == 20.0
 
 
 def test_visible_keys_have_controls():

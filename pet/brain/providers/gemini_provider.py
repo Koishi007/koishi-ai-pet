@@ -191,7 +191,7 @@ class GeminiProvider:
     name = "gemini"
 
     def __init__(self, connection: LLMConnection, timeout: float | None = None,
-                 *, reasoning_effort: str = ""):
+                 *, reasoning_effort: str = "", stream_timeout: float | None = None):
         from google import genai
         from google.genai import types
 
@@ -207,12 +207,21 @@ class GeminiProvider:
         # 端点拒绝档位后置位：该模型按默认档位处理
         self._effort_unsupported = False
         # HttpOptions.timeout 的单位是毫秒；base_url 只能给根地址，SDK 会自行追加 /v1
-        http_options = types.HttpOptions(
-            timeout=int((timeout or 60.0) * 1000),
-            base_url=connection.url.strip() or None,
-        )
-        self._client = genai.Client(api_key=connection.key or None,
-                                    http_options=http_options)
+        base_url = connection.url.strip() or None
+        api_key = connection.key or None
+        read_timeout = timeout or 60.0
+        stream_read_timeout = stream_timeout or read_timeout
+        self._client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=int(read_timeout * 1000),
+                                           base_url=base_url))
+        if stream_read_timeout == read_timeout:
+            self._stream_client = self._client
+        else:
+            self._stream_client = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(timeout=int(stream_read_timeout * 1000),
+                                               base_url=base_url))
 
     def _config(self, max_tokens: int, tools: Optional[list],
                 thinking: Optional[bool], temperature: Optional[float]):
@@ -313,7 +322,8 @@ class GeminiProvider:
             config = self._config(max_tokens, tools, thinking, temperature)
             if system:
                 config.system_instruction = system
-            return self._client.models.generate_content_stream(
+            client = getattr(self, "_stream_client", None) or self._client
+            return client.models.generate_content_stream(
                 model=self.model, contents=contents, config=config)
 
         return _GeminiStream(self._create(_call, thinking))
@@ -351,13 +361,17 @@ class GeminiProvider:
         return sorted(out)
 
     def close(self) -> None:
-        close = getattr(self._client, "close", None)
-        if close is None:
-            return
-        try:
-            close()
-        except Exception:
-            logger.debug("[Provider] gemini close failed", exc_info=True)
+        clients = {id(client): client for client in
+                   (getattr(self, "_client", None), getattr(self, "_stream_client", None))
+                   if client is not None}
+        for client in clients.values():
+            close = getattr(client, "close", None)
+            if close is None:
+                continue
+            try:
+                close()
+            except Exception:
+                logger.debug("[Provider] gemini close failed", exc_info=True)
 
 
 def _dumps(value) -> str:

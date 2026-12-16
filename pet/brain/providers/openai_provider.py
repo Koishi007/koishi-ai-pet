@@ -150,13 +150,14 @@ class OpenAIProvider:
     name = "openai"
 
     def __init__(self, connection: LLMConnection, timeout: float | None = None,
-                 *, reasoning_effort: str = ""):
+                 *, reasoning_effort: str = "", stream_timeout: float | None = None):
         self.model = connection.model
         self.capabilities = Capabilities(
             vision=True, native_tools=True, thinking=True,
             embedding=True, model_list=True,
         )
         self._timeout = timeout
+        self._stream_timeout = stream_timeout
         self._effort = normalize(reasoning_effort)
         # 端点拒绝对应字段后置位，只影响本实例
         self._thinking_unsupported = False
@@ -261,6 +262,8 @@ class OpenAIProvider:
         kwargs = self._kwargs(messages, max_tokens, tools, thinking, temperature)
         kwargs["stream"] = True
         kwargs["stream_options"] = {"include_usage": True}
+        kwargs["timeout"] = connection_timeout(
+            self._stream_timeout or self._timeout or 60.0)
         try:
             raw = self._create(kwargs)
         except ProviderError:

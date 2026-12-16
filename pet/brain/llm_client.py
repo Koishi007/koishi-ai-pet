@@ -164,8 +164,9 @@ class LLMClient:
             return None
         connection = resolve_connection(profile)
         try:
-            return build_provider(connection, config.LLM_TIMEOUT,
-                                  reasoning_effort=resolve_reasoning_effort(profile))
+            return build_provider(connection, config.LLM_NONSTREAM_TIMEOUT,
+                                  reasoning_effort=resolve_reasoning_effort(profile),
+                                  stream_timeout=config.LLM_STREAM_IDLE_TIMEOUT)
         except ProviderUnavailable as e:
             logger.warning(f"[LLMClient] {profile} 方案不可用，{e}；该方案退回本地兜底")
             return None
