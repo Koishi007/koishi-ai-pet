@@ -51,7 +51,7 @@ _KEY_META = {
     "OLLAMA_LLM_REASONING_EFFORTS_ALT": {"type": "str", "default": "",          "category": "connection", "needs_restart": False, "hidden": True,  "description": "Ollama 档备选端点支持的档位，逗号分隔；留空按模型预设"},
     "LLM_NONSTREAM_TIMEOUT":      {"type": "float",    "default": 300,           "category": "connection", "needs_restart": False, "hidden": True, "description": "非流式调用总超时(秒)"},
     "LLM_STREAM_TIMEOUT":        {"type": "float",    "default": 300,           "category": "connection", "needs_restart": False, "hidden": True, "description": "流式调用总超时(秒)，超过后降级到本地决策"},
-    "LLM_STREAM_IDLE_TIMEOUT":   {"type": "float",    "default": 20,            "category": "connection", "needs_restart": False, "hidden": True, "description": "流式调用中两次收到数据的最大间隔(秒)"},
+    "LLM_STREAM_IDLE_TIMEOUT":   {"type": "float",    "default": 30,            "category": "connection", "needs_restart": False, "hidden": True, "description": "流式调用中两次收到数据的最大间隔(秒)"},
     "LLM_CREATE_TIMEOUT":        {"type": "float",    "default": 30,            "category": "connection", "needs_restart": False, "hidden": True, "description": "建流超时(秒)：等待响应头超过该时长即放弃，避免服务端无响应时卡死"},
     "LLM_MAX_RETRIES":           {"type": "int",      "default": 2,             "category": "connection", "needs_restart": False, "hidden": True, "description": "LLM 最大重试次数"},
     "LLM_RETRY_DELAY":           {"type": "float",    "default": 1,             "category": "connection", "needs_restart": False, "hidden": True,  "description": "重试延迟(秒)"},

@@ -173,7 +173,7 @@
 | `LLM_REASONING_EFFORTS_ALT` | str | `""` | 是 |  | 备选端点支持的推理档位，逗号分隔；留空按模型预设 |
 | `LLM_RETRY_DELAY` | float | 1 | 是 |  | 重试延迟(秒) |
 | `LLM_RETRY_MAX_DELAY` | float | 4 | 是 |  | 最大重试延迟(秒) |
-| `LLM_STREAM_IDLE_TIMEOUT` | float | 20 | 是 |  | 流式调用中两次收到数据的最大间隔(秒) |
+| `LLM_STREAM_IDLE_TIMEOUT` | float | 30 | 是 |  | 流式调用中两次收到数据的最大间隔(秒) |
 | `LLM_STREAM_TIMEOUT` | float | 300 | 是 |  | 流式调用总超时(秒)，超过后降级到本地决策 |
 | `LLM_TOOL_PARALLEL` | bool | true | 是 |  | LLM 工具并行调用 |
 | `LLM_TOOL_ROLE_MODE` | str | `"auto"` | 是 |  | 历史工具记录通道：auto 默认 native，端点明确拒绝时逐档降级（可选：auto / native / user-note / system-note / minimal） |
