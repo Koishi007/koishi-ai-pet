@@ -1,9 +1,15 @@
-"""钓鱼判定：fishing 动作掷一次骰子，决定收获、文案与特效名。"""
+"""钓鱼：fishing 动作掷骰判定收获，鱼篓表记录每日钓获。"""
 
 import logging
 import random
+import sqlite3
+import threading
+import time
+from datetime import date
+from typing import Optional
 
 from pet.action.outcome import register
+from pet.db import get_conn, get_db_path
 
 logger = logging.getLogger(__name__)
 
@@ -69,11 +75,79 @@ class _FishingOutcome:
             logger.info(f"[Fishing] 判定：未钓到（命中率 {CATCH_RATE:.0%}）")
         else:
             name, rarity = result
+            get_basket().record(name, rarity)
             logger.info(f"[Fishing] 判定：钓到 {name}（{rarity}），特效 {self._effect}")
         return format_result(result)
 
     def effect(self) -> str | None:
         return self._effect
+
+
+class FishBasket:
+    """鱼篓记录表：一条收获一行，汇总时按鱼名计数。"""
+
+    def __init__(self, db_path: Optional[str] = None):
+        self._conn = get_conn(db_path or get_db_path(), timeout=5.0)
+        self._lock = threading.Lock()
+        with self._lock:
+            self._conn.execute("""
+                CREATE TABLE IF NOT EXISTS fish_basket (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    fish_name   TEXT NOT NULL,
+                    rarity      TEXT NOT NULL,
+                    caught_date TEXT NOT NULL,
+                    caught_at   REAL NOT NULL
+                )
+            """)
+            self._conn.commit()
+
+    def record(self, fish_name: str, rarity: str,
+               caught_date: Optional[str] = None) -> None:
+        """记一条收获；写失败只记日志，不影响钓鱼本身。"""
+        try:
+            with self._lock:
+                self._conn.execute(
+                    "INSERT INTO fish_basket (fish_name, rarity, caught_date, caught_at)"
+                    " VALUES (?, ?, ?, ?)",
+                    (fish_name, rarity,
+                     caught_date or date.today().isoformat(), time.time()))
+                self._conn.commit()
+        except sqlite3.Error as e:
+            logger.warning(f"[FishBasket] record failed: {e}")
+
+    def today_summary(self, today: Optional[str] = None) -> list[tuple[str, int]]:
+        """今天钓到的鱼按鱼名计数，顺序为首次钓到的先后。"""
+        try:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT fish_name, COUNT(*) FROM fish_basket"
+                    " WHERE caught_date = ? GROUP BY fish_name"
+                    " ORDER BY MIN(id)",
+                    (today or date.today().isoformat(),)).fetchall()
+            return [(name, count) for name, count in rows]
+        except sqlite3.Error as e:
+            logger.warning(f"[FishBasket] summary failed: {e}")
+            return []
+
+    def today_line(self, today: Optional[str] = None) -> str:
+        """鱼篓状态行；今天没钓到时返回空串，调用方省略。"""
+        summary = self.today_summary(today)
+        if not summary:
+            return ""
+        items = "、".join(f"{name}×{count}" if count > 1 else name
+                          for name, count in summary)
+        return f"鱼篓里有：{items}（今天钓的）"
+
+
+_basket: Optional[FishBasket] = None
+
+
+def get_basket() -> FishBasket:
+    """进程内单例，钓鱼记录与提示词注入共用。"""
+    global _basket
+    if _basket is None:
+        _basket = FishBasket()
+    return _basket
 
 
 _fishing = _FishingOutcome()

@@ -21,6 +21,7 @@ from pet.brain.prompts import (
     dock_note,
     history_note,
 )
+from pet.action.fishing import get_basket
 from pet.config import config
 from pet.tools.registry import food_tool_available
 
@@ -499,6 +500,9 @@ class ContextBuilder:
             status_lines.append(feeling)
         if attention:
             status_lines.append(attention)
+        basket_line = self._fish_basket_line()
+        if basket_line:
+            status_lines.append(basket_line)
         if status_lines:
             blocks.append(f"[你现在的状态]\n" + "\n".join(status_lines))
         if task in self._NEEDS_TASKS:
@@ -521,6 +525,14 @@ class ContextBuilder:
                 content += f"\n\n[你对用户的记忆]\n{memory_text}"
 
         return content
+
+    @staticmethod
+    def _fish_basket_line() -> str:
+        """鱼篓状态行；读不到时省略，不阻断上下文构建。"""
+        try:
+            return get_basket().today_line()
+        except Exception:
+            return ""
 
     def _build_attention_hint(self, task: str) -> str:
         """根据连续未互动轮次生成状态描述（仅自主决策时注入）。"""
