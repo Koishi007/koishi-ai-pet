@@ -548,7 +548,7 @@ class ContextBuilder:
     def _time_prefix(self) -> str:
         """当前时间信息，注入 user prompt 顶部（不放 system prompt 以免破坏缓存）。"""
         now = datetime.now()
-        weekday = "工作日" if now.weekday() < 5 else "周末"
+        weekday = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")[now.weekday()]
         hour = now.hour
         if hour < 6:
             period = "凌晨"
