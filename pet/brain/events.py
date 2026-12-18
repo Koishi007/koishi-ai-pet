@@ -320,11 +320,12 @@ class EventStore:
         """取最早几条可见记录拼成兜底摘要。"""
         parts = []
         for event in events[:5]:
-            text = str(event.payload.get("text") or "")
-            if not text and event.type == "assistant_turn":
+            if event.type == "assistant_turn":
                 fields = [event.payload.get("summary")]
                 fields.extend(event.payload.get("speech_parts") or [])
                 text = "；".join(str(f) for f in fields if f)
+            else:
+                text = str(event.payload.get("text") or "")
             text = " ".join(text.split())
             if text:
                 parts.append(text[:50])

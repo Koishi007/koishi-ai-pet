@@ -345,6 +345,15 @@ def _call_id(event) -> str:
     return event.refs.get("tool_call_id") or event.payload.get("tool_call_id") or ""
 
 
+def _summary_text(event) -> str:
+    """摘要输入文本：assistant 只取 Speech 与 Summary 字段，其余字段不进摘要。"""
+    if event.type == "assistant_turn":
+        parts = [str(p).strip() for p in event.payload.get("speech_parts") or []]
+        summary = str(event.payload.get("summary") or "").strip()
+        return "\n".join([p for p in parts if p] + ([summary] if summary else []))
+    return str(event.payload.get("text") or "").strip()
+
+
 def summary_candidates(events: list, include_tools: bool = False) -> list[tuple[str, str, int]]:
     """未被摘要覆盖的对话文本，按 seq 升序返回 (角色, 正文, seq)，summary 事件不算候选。"""
     names: dict[str, str] = {}
@@ -359,7 +368,7 @@ def summary_candidates(events: list, include_tools: bool = False) -> list[tuple[
     tools: dict[str, tuple[str, str, int]] = {}
     for event in uncovered_events(events):
         role = _SUMMARY_ROLES.get(event.type)
-        text = (event.payload.get("text") or event.payload.get("summary") or "").strip()
+        text = _summary_text(event) if role else ""
         if role and text:
             picked.append((role, text, event.seq))
             continue

@@ -84,6 +84,15 @@ class TestSummaryCovers:
         )
         assert summary_candidates(brain._events.load()) == []
 
+    def test_assistant_candidate_keeps_only_speech_and_summary(self, tmp_path):
+        brain = _brain(tmp_path)
+        brain.add_assistant_turn(
+            {"speech_parts": ["你好呀"], "summary": "打了招呼",
+             "emotion": "happy", "actions": [{"name": "wave"}]},
+            "Speech: 你好呀\nAction: wave\nEmotion: happy\nSummary: 打了招呼")
+        candidates = summary_candidates(brain._events.load())
+        assert candidates == [("assistant", "你好呀\n打了招呼", 1)]
+
 
 class TestCompaction:
     def test_compacted_prefix_projects_as_summary(self, tmp_path):
