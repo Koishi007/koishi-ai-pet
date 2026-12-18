@@ -103,6 +103,16 @@ class TestConfirm:
         assert decide_confirm(_cfg(confirm="always"),
                               {"readOnlyHint": True})[0] is True
 
+    def test_confirm_required_overrides_mode(self):
+        cfg = _cfg(confirm="never", confirm_required=["delete"])
+        need, level, hint = decide_confirm(
+            cfg, {"destructiveHint": True}, "delete")
+        assert need is True and level == "danger" and hint
+        assert decide_confirm(cfg, {"readOnlyHint": True}, "read")[0] is False
+        cfg = _cfg(confirm_required=["read"])
+        need, level, _ = decide_confirm(cfg, {"readOnlyHint": True}, "read")
+        assert need is True and level == "warn"
+
     def test_rejected_call_not_sent(self, monkeypatch):
         monkeypatch.setattr(TOOL_CTX, "confirm", lambda request: False)
         registry = ToolRegistry()

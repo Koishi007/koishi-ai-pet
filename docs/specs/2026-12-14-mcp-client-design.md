@@ -101,6 +101,7 @@ pet/tools/mcp/
 | `timeout_s` | 两者 | 单次 MCP 调用的总时长上限，缺省 30 |
 | `connect_timeout_s` | 两者 | 连接与取工具列表的超时，缺省 30，首次经启动器下载安装时可调大 |
 | `confirm` | 两者 | `annotations` 缺省；`always` 全部确认；`never` 全部免确认 |
+| `confirm_required` | 两者 | 方法名列表，命中者强制确认，优先于 `confirm` 模式；与 `never` 组合即仅列出的方法弹卡 |
 
 校验规则，违反任一条的 server 记日志并跳过，状态保留在锚点工具中（见 §4.4），不影响其他 server：
 
@@ -230,7 +231,7 @@ handler 的执行顺序：确认（§4.8）→ 启动子线程 → 内联窗口�
 
 ### §4.8 确认策略
 
-判定顺序：server 配置 `confirm` 为 `always` 或 `never` 时直接按配置；为 `annotations` 时按下表，destructive 优先于 readOnly，冲突时按 danger 处理：
+判定顺序：方法名命中 `confirm_required` 时强制确认（destructive 时 level 为 danger，其余 warn）；否则 server 配置 `confirm` 为 `always` 或 `never` 时直接按配置；为 `annotations` 时按下表，destructive 优先于 readOnly，冲突时按 danger 处理：
 
 | annotations | 判定 | 卡片 level |
 |---|---|---|

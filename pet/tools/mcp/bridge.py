@@ -58,10 +58,13 @@ def method_timeout(cfg: ServerConfig) -> float:
     return confirm_budget + min(_INLINE_MAX_S, cfg.timeout_s) + 5.0
 
 
-def decide_confirm(cfg: ServerConfig, annotations) -> tuple[bool, str, str]:
-    """确认判定，返回 (是否确认, level, hint)。destructive 优先于 readOnly。"""
+def decide_confirm(cfg: ServerConfig, annotations,
+                   method_name: str = "") -> tuple[bool, str, str]:
+    """确认判定，返回 (是否确认, level, hint)。confirm_required 优先于 confirm 模式。"""
     ann = annotations if isinstance(annotations, dict) else {}
     destructive = bool(ann.get("destructiveHint"))
+    if method_name and method_name in cfg.confirm_required:
+        return True, "danger" if destructive else "warn", "配置要求该操作确认"
     if cfg.confirm == "never":
         return False, "", ""
     if cfg.confirm == "always":
@@ -166,7 +169,8 @@ def _make_handler(runtime: ServerRuntime, tool: dict):
     raw_name = str(tool.get("name") or "")
 
     def handler(**kwargs):
-        need, level, hint = decide_confirm(runtime.cfg, tool.get("annotations"))
+        need, level, hint = decide_confirm(
+            runtime.cfg, tool.get("annotations"), raw_name)
         if need and not _ask_confirm(runtime, raw_name, kwargs, level, hint):
             return {"error": "用户拒绝了这次调用"}
         call_id = TOOL_CTX.current_call_id
