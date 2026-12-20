@@ -342,7 +342,7 @@ class SettingsTabs:
 
         w.tool_pressure_edit = f.line("LLM_TOOL_PRESSURE_TOKENS", "65536",
                                       QIntValidator(16384, 262144))
-        form.addRow("工具调用token上限:", w.tool_pressure_edit)
+        form.addRow("单次输入token上限:", w.tool_pressure_edit)
         return group
 
     def on_mode_changed(self, mode: str) -> None:
