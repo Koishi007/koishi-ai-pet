@@ -4,6 +4,7 @@ import logging
 import re
 from datetime import datetime
 
+from pet.brain.budget import output_budget
 from pet.brain.llm_client import (active_llm_profile, resolve_connection,
                                    resolve_llm_profile, resolve_provider_name,
                                    resolve_reasoning_effort)
@@ -17,8 +18,6 @@ logger = logging.getLogger(__name__)
 
 # 与 prompts.MEMORY_MERGE_PROMPT 里的字数约定保持一致
 _MAX_SUMMARY_CHARS = 400
-# 思考与正文共用：思考约占 1~4k token，正文约 0.5~1.5k
-_MAX_TOKENS = 8192
 _TEMPERATURE = 0.2
 
 _GROUP_RE = re.compile(r"^Group\s*[:：]\s*(.+)$")
@@ -66,7 +65,7 @@ def _call_llm(messages: list[dict]) -> str:
     try:
         with temporary_provider(connection, config.LLM_NONSTREAM_TIMEOUT,
                                 reasoning_effort=effort) as provider:
-            return provider.complete(messages, max_tokens=_MAX_TOKENS, thinking=True,
+            return provider.complete(messages, max_tokens=output_budget(), thinking=True,
                                      temperature=_TEMPERATURE).content or ""
     except ProviderUnavailable as e:
         raise RuntimeError(str(e)) from e

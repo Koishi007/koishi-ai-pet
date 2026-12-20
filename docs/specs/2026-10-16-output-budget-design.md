@@ -11,7 +11,7 @@
 `pet/brain/budget.py`：
 
 - `output_budget()` 返回常量 `_BUDGET = 16384`。
-- 所有请求的 `max_tokens` 取该值：自主、对话、分析、交互、摘要，以及工具循环的每一轮。
+- 所有请求的 `max_tokens` 取该值：自主、对话、分析、交互、摘要、记忆合并，以及工具循环的每一轮。
 - 服务商不为思考与正文分别设限，思考与正文共用额度；端点不响应关闭思考时，思考也从这份额度里出。
 - 数值覆盖常规思考与工具输出；接入新模型时确认服务商允许 `max_tokens` 不小于该值。
 - 上限不提供配置项；`LLM_THINKING_DISABLED` 只控制请求是否带思考。
@@ -56,7 +56,7 @@
 | `pet/brain/budget.py` | 固定输出上限、`thinking_active()`、`output_budget()` |
 | `pet/brain/behavior.py` | 请求取 `output_budget()`；记录 `finish_reason`；`_thinking_for_repair` / `_note_budget_truncation`；非流式解析关闭动作兜底；`_decide_with_repair` 补 `sit 5s` |
 | `pet/brain/parsing.py` | `note_finish_reason` 上报，未解析出字段时输出 content/reasoning/finish_reason 诊断 |
-| `pet/brain/summary.py` | 摘要请求取 `output_budget()` |
+| `pet/brain/summary.py`、`pet/brain/memory_merge.py` | 摘要与记忆合并请求取 `output_budget()` |
 | `pet/brain/tool_budget.py`、`pet/brain/tool_loop.py` | 工具循环压力线只统计输入；工具结果裁剪；轮次与压力停止条件 |
 | `pet/brain/providers/` | OpenAI、Gemini 通道按 `thinking_active()` 注入思考参数 |
 | `tests/test_brain_budget.py` | 固定输出上限与思考开关解析 |
