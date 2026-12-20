@@ -118,7 +118,7 @@ pet/tools/mcp/
 `client.py` 分三层：
 
 - JSON-RPC 核心：请求 id 分配、响应按 id 配对、错误对象转异常。同步阻塞调用，调用方线程等待响应。入站消息分三类处理：response 交给等待方；request 必须回响应，`ping` 回空 result，其余回 method not found（-32601）；notification 只记日志，`notifications/tools/list_changed` 额外注明需重启才可见。
-- `StdioTransport`：子进程 stdin/stdout 逐行 JSON，读线程分发入站消息。stderr 逐行进日志，带 server 名前缀。进程退出时所有等待方收到连接关闭异常。
+- `StdioTransport`：子进程 stdin/stdout 逐行 JSON，读线程分发入站消息。stdio 按 UTF-8 传输，子进程环境默认注入 `PYTHONIOENCODING=utf-8`，配置 `env` 可覆盖。stderr 逐行进日志，带 server 名前缀。进程退出时所有等待方收到连接关闭异常。
 - `HttpTransport`：httpx 同步客户端 POST JSON-RPC 消息，请求头带 `Accept: application/json, text/event-stream`。响应为 JSON 时直接解析；为 `text/event-stream` 时逐事件解析，事件中的入站 request 按上条回响应（以独立 POST 发回），取 id 匹配的响应为本次结果。保存 `Mcp-Session-Id` 响应头并在后续请求带上。通知类消息收到 202 按成功处理。
 
 `McpClient` 在传输之上提供三个方法：

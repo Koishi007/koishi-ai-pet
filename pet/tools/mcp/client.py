@@ -76,7 +76,8 @@ class StdioTransport:
 
     def start(self) -> None:
         argv, flags = self._resolve()
-        env = {**os.environ, **self._env}
+        # stdio 按 UTF-8 传输；Python 子进程默认 locale 编码会误解码，配置 env 可覆盖
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", **self._env}
         try:
             self._proc = subprocess.Popen(
                 argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
