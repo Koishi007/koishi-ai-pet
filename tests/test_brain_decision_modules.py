@@ -993,7 +993,7 @@ class TestEntrypointRetry:
         assert fake.temperatures == [None, repair_module.RETRY_TEMPERATURE]
 
     def test_length_truncation_disables_thinking_on_repair(self, monkeypatch):
-        """finish_reason=length 时修复轮关闭思考，并调低预算。"""
+        """finish_reason=length 时修复轮关闭思考，预算保持不变。"""
         reasons = ["length", None]
 
         def factory(text):
@@ -1004,7 +1004,7 @@ class TestEntrypointRetry:
         out = behavior.chat_decide_stream("在吗", "")
         assert out.speech == "回来了"
         assert fake.thinkings == [None, False]
-        assert fake.max_tokens[1] < fake.max_tokens[0]
+        assert fake.max_tokens[1] == fake.max_tokens[0]
 
 
 class TestEntryUsesUsableProfile:
@@ -1084,7 +1084,7 @@ class TestNonStreamDecide:
         out = behavior.chat_decide("在吗")
         assert out.speech == "回来了"
         assert [thinking for thinking, _ in seen] == [None, False]
-        assert seen[1][1] < seen[0][1]
+        assert seen[1][1] == seen[0][1]
 
     def test_still_empty_falls_back_to_sit(self, monkeypatch):
         behavior, seen = self._behavior(monkeypatch, [
@@ -1096,14 +1096,14 @@ class TestNonStreamDecide:
         assert len(seen) == 2
 
     def test_truncation_retry_disables_thinking(self, monkeypatch):
-        """被预算截断时，重试轮的思考开关必须关掉且输出上限下调。"""
+        """被预算截断时，重试轮的思考开关必须关掉，输出上限不变。"""
         behavior, seen = self._behavior(monkeypatch, [
             _CompletionResponse("", "length"),
             _CompletionResponse("", "length"),
         ])
         behavior.chat_decide("在吗")
         assert [thinking for thinking, _ in seen] == [None, False]
-        assert seen[1][1] < seen[0][1]
+        assert seen[1][1] == seen[0][1]
 
 
 class _ToolCallStream:

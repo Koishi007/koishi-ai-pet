@@ -440,7 +440,7 @@ class Behavior(BrainMixin):
         self.gateway.log_prompt_size(messages, tag)
         try:
             tools_param = self._build_tools_param(enable_tools)
-            max_tokens = output_budget(mode, thinking=thinking, has_tools=bool(tools_param))
+            max_tokens = output_budget()
             resp = self.gateway.complete(messages, max_tokens=max_tokens, tools=tools_param,
                                            thinking=thinking,
                                            temperature=RETRY_TEMPERATURE if repair else None)
@@ -503,7 +503,7 @@ class Behavior(BrainMixin):
             tools_param = self._build_tools_param(enable_tools)
             logger.info(f"[Behavior] {tag} tools={len(tools_param or [])} "
                         f"groups={sorted(self._active_tool_groups)}")
-            max_tokens = output_budget(mode, thinking=thinking, has_tools=bool(tools_param))
+            max_tokens = output_budget()
             stream = self.gateway.stream(messages, max_tokens=max_tokens, tools=tools_param,
                                               thinking=thinking,
                                               temperature=RETRY_TEMPERATURE if repair else None)
@@ -562,7 +562,7 @@ class Behavior(BrainMixin):
             messages, tool_calls_map, first_content, self.tool_session(cancel_check),
             on_chunk=on_chunk, on_stream_end=on_stream_end, tag=tag,
             max_rounds=max_rounds,
-            max_tokens=output_budget(mode, thinking=thinking, has_tools=True),
+            max_tokens=output_budget(),
             speech_streamed=speech_streamed, enable_tools=enable_tools,
             thinking=thinking,
         )

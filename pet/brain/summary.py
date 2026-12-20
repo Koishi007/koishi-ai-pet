@@ -82,7 +82,7 @@ def flush_summaries(hooks: SummaryHooks) -> None:
 
 def summarize_with_llm(messages: list, item_count: int, call_llm: Callable[..., object]) -> Optional[str]:
     """拿一条独立请求把历史条目压成一句摘要；空响应按不可用处理。"""
-    resp = call_llm(messages, max_tokens=output_budget("summary"))
+    resp = call_llm(messages, max_tokens=output_budget())
     raw = resp.content
     result = (raw or "").strip()
     if not result:

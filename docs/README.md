@@ -47,7 +47,7 @@
 | [specs/2026-10-06-file-drop-intake-plan.md](specs/2026-10-06-file-drop-intake-plan.md) | 实施计划 | 手写 | 该改动拆成的七个任务：纯逻辑包、判定层、气泡、事件转发、附件参数、工具扩展点、收尾 | 执行时逐项勾选 |
 | [specs/2026-10-13-higher-lower-design.md](specs/2026-10-13-higher-lower-design.md) | 设计文档 | 手写 | 猜高低对赌：牌堆与赔率、双人下注的回合时序、判定与计分、面板载荷、轮次预算 | 动手前写，落地后补齐结论 |
 | [specs/2026-10-14-grab-swing-design.md](specs/2026-10-14-grab-swing-design.md) | 设计文档 | 手写 | 拖拽惯性钟摆：阻尼单摆模型、激励估计、渲染接入与裁剪约束 | 动手前写，落地后补齐结论 |
-| [specs/2026-10-16-output-budget-design.md](specs/2026-10-16-output-budget-design.md) | 设计文档 | 手写 | 输出预算与截断处理：三段配额与数值依据、结束原因链路、只在 length 截断时关闭思考 | 动手前写，落地后补齐结论 |
+| [specs/2026-10-16-output-budget-design.md](specs/2026-10-16-output-budget-design.md) | 设计文档 | 手写 | 输出预算与截断处理：统一 16384 上限、结束原因链路、只在 length 截断时关闭思考 | 动手前写，落地后补齐结论 |
 | [specs/2026-10-18-screen-edge-dock-design.md](specs/2026-10-18-screen-edge-dock-design.md) | 设计文档 | 手写 | 屏幕边缘吸附：贴边状态与触发、镜像与点击掩膜、动作本地路由、贴边 user 提示词与觅食工具开关 | 动手前写，落地后补齐结论 |
 | [specs/2026-10-19-memory-event-recall-design.md](specs/2026-10-19-memory-event-recall-design.md) | 设计文档 | 手写 | 事件记忆随机注入的时效处理：整点定时汇总、读取侧取同主题最新、注入文案标注时效；含合并模型连接与记忆面板类别筛选 | 动手前写，落地后补齐结论 |
 | [specs/2026-10-21-bili-video-browse-design.md](specs/2026-10-21-bili-video-browse-design.md) | 设计文档 | 手写 | 独立账号刷 B 站：扫码登录与凭证、wbi 签名、一轮流程、点赞投币评论私信的限额与内容 filter、台账幂等与复核、记忆落点 | 动手前写，落地后补齐结论 |

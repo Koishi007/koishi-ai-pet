@@ -92,12 +92,11 @@ def tools_tokens(tools) -> int:
 
 @dataclass
 class LoopBudget:
-    """压力线约束整条请求：messages、工具声明与输出预留三者之和。"""
+    """压力线约束单次请求的输入：messages 与工具声明之和。"""
 
     max_rounds: int
     pressure_tokens: int = -1
     schema_tokens: int = 0
-    output_reserve: int = 0
     prune_threshold: int = PRUNE_THRESHOLD_CHARS
     rounds_done: int = 0
     pruned: int = 0
@@ -113,7 +112,7 @@ class LoopBudget:
                     config.LLM_TOOL_PRESSURE_TOKENS or CONTEXT_PRESSURE_TOKENS)
             except (AttributeError, TypeError, ValueError):
                 self.pressure_tokens = CONTEXT_PRESSURE_TOKENS
-        # 构造时的取值即抬升硬上限：它代表调用方允许的整条请求规模
+        # 构造时的取值即抬升硬上限：它代表调用方允许的输入规模
         self.ceiling_tokens = max(self.pressure_tokens, CONTEXT_PRESSURE_TOKENS)
 
     def set_schema_tokens(self, tools) -> None:
@@ -121,8 +120,8 @@ class LoopBudget:
         self.schema_tokens = tools_tokens(tools)
 
     def total_tokens(self, messages: list) -> int:
-        """整条请求的占用：messages + 工具声明 + 输出预留。"""
-        return messages_tokens(messages) + self.schema_tokens + self.output_reserve
+        """单次请求的输入占用：messages + 工具声明。"""
+        return messages_tokens(messages) + self.schema_tokens
 
     def apply_floor(self, messages: list) -> None:
         """按基础上下文抬升压力上限，只抬一次，余量取最少轮次折算的 token。"""
@@ -158,7 +157,7 @@ class LoopBudget:
         return self.rounds_done >= self.max_rounds
 
     def pressure_hit(self, messages: list) -> bool:
-        """整条请求是否已到压力上限。"""
+        """单次请求的输入是否已到压力上限。"""
         return self.total_tokens(messages) >= self.pressure_tokens
 
     def note_round(self) -> None:

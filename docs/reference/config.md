@@ -35,7 +35,7 @@
 | `LLM_THINKING_DISABLED` | bool | false |  | 关闭思考模式 |
 | `LLM_TOOLS_ENABLED` | bool | true |  | 是否可使用工具 |
 | `LLM_TOOL_MAX_ROUNDS` | int | 99 |  | 工具调用最大轮次（二十问等长流程游戏需要 ≥22 轮）（≥10, ≤99） |
-| `LLM_TOOL_PRESSURE_TOKENS` | int | 65536 |  | 工具循环的上下文压力上限（估算 token，含系统提示、历史、工具声明与输出预留）（≥16384, ≤262144） |
+| `LLM_TOOL_PRESSURE_TOKENS` | int | 65536 |  | 工具循环的上下文压力上限（估算 token，含系统提示、历史与工具声明）（≥16384, ≤262144） |
 | `LLM_FALLBACK_ENABLED` | bool | true |  | 调用报错或超时重试时自动切换到备选模型 |
 | `CONTEXT_HISTORY_ENTRIES` | int | 15 |  | 每轮注入上下文数量上限(同时也是候选池容量) |
 | `CONTEXT_SYSTEM_NOTE_MODE` | str | `"reminder"` |  | 环境记录与历史摘要进历史的方式：reminder 原位保留为 <system-reminder> 的 user 消息，保住时序；merge 抽出并进主 system 的上下文备注，兼容要求 system 唯一的后端（可选：reminder / merge） |

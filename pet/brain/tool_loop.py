@@ -74,7 +74,7 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
     display_round = 0  # 仅用于日志展示
     used_recall = False  # 整次工具循环里是否用过回忆类工具
     recall_instruction_added = False
-    budget = LoopBudget(max_rounds=max_rounds, output_reserve=max_tokens)
+    budget = LoopBudget(max_rounds=max_rounds)
     budget.set_schema_tokens(session.tools_param(enable_tools))
     budget.apply_floor(current_messages)
     repeat = RepeatGuard()

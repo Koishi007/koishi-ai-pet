@@ -28,7 +28,7 @@
 | `pet/brain/__init__.py` | Brain 包：Behavior 决策与对话编排、LLMClient 封装、提示词、记忆、窗口探测与重试。 |  |
 | `pet/brain/base.py` | 一条上下文记录；`seq` 指向事件日志，仅调试快照使用。 | `ContextEntry` `BrainMixin` |
 | `pet/brain/behavior.py` | 与 AI 通信的一次决策编排：三条管线（自主/对话/交互）的入口、锁与降级。 | `Behavior` `_BehaviorToolSession` |
-| `pet/brain/budget.py` | 单次请求的输出预算：统一硬上限 + 动态配额（基线 / 思考预留 / 工具预留） | `thinking_active()` `output_budget()` |
+| `pet/brain/budget.py` | 单次请求的输出预算：固定上限。 | `thinking_active()` `output_budget()` |
 | `pet/brain/context_builder.py` | LLM 请求上下文的构建 | `ContextBuilder` |
 | `pet/brain/conversation_store.py` | 对话历史持久化存储 — 记录所有 speech 输出和用户 chat 输入，按天切分，至多保存 7 天。 | `ConversationStore` |
 | `pet/brain/embedding_client.py` | 嵌入向量客户端：按 OpenAI 兼容接口构建 provider，对结果做 L2 归一化。 | `EmbeddingError` `EmbeddingClient` |

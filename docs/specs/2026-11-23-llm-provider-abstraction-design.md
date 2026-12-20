@@ -55,7 +55,7 @@
 - 不做能力的运行期自动探测：能力由通道声明，例外交给既有降级路径。
 - 不做第三方 provider 的插件化热加载：新增通道仍需改代码并在 `PROVIDER_SPECS` 登记。
 
-`budget.py` 的边界：配额公式不动，provider 不取配额数值；`thinking_active()` 仍由网关与 provider 共用，见 §5.2。Gemini 的思考长度分布与现有模型不同，是否出现 `length` 要在真实 key 下复测；若复测结论是配额需要调整，那属于独立改动，改的是 `_MODES` 的数值。
+`budget.py` 的边界：预算固定为 16384，provider 不取预算数值；`thinking_active()` 仍由网关与 provider 共用，见 §5.2。Gemini 的思考长度分布与现有模型不同，是否出现 `length` 要在真实 key 下复测；需要调整时修改 `budget._BUDGET`。
 
 ## §4 供应商边界
 
@@ -205,7 +205,7 @@ class ProviderUnavailable(ProviderError)     # 通道名未知或依赖缺失
 
 ### §5.2 思考参数与推理强度
 
-协议签名是 `thinking: bool | None`，只表达两件事：`None` 跟随 `LLM_THINKING_DISABLED`，显式 `True` / `False` 覆盖全局开关；`True` 表示允许思考，`False` 表示关闭思考。判定复用 `pet/brain/budget.py` 的 `thinking_active()`，保证预算与请求参数对「这次带不带思考」的结论一致。
+协议签名是 `thinking: bool | None`，只表达两件事：`None` 跟随 `LLM_THINKING_DISABLED`，显式 `True` / `False` 覆盖全局开关；`True` 表示允许思考，`False` 表示关闭思考。判定复用 `pet/brain/budget.py` 的 `thinking_active()`，各通道对「这次带不带思考」的结论保持一致；预算不读取该判定。
 
 推理强度按方案配置：`LLM_REASONING_EFFORT(S)` 与 `LLM_REASONING_EFFORT(S)_ALT`，存中性档位 `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，空串表示不下发。两套方案各自按自己的通道与模型取值。通道声明、协议值映射与降级阶梯见 [通用推理强度设计](2026-11-25-reasoning-effort-design.md)。
 

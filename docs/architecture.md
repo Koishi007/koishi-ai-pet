@@ -114,8 +114,7 @@ flowchart TB
 2. **上下文组装**：`pet/brain/context_builder.py`。三个入口 `build_autonomous_decide` / `build_chat_decide` /
    `build_interact`，内部按「静态块 + 运行时块 + 记忆」拼装，详见第 5 节。
 3. **LLM 调用**：`pet/brain/behavior.py` 的流式路径 `*_decide_stream`（首选）与非流式 `*_decide`（回退），
-   请求本身经 `pet/brain/llm_gateway.py` 的 `complete()` / `stream()` 发出，输出上限由 `pet/brain/budget.py` 按模式/思考/工具算
-   （基线 + 思考预留 + 工具预留，统一硬上限封顶，用户不参与）。客户端 `pet/brain/llm_client.py`
+   请求本身经 `pet/brain/llm_gateway.py` 的 `complete()` / `stream()` 发出，输出上限由 `pet/brain/budget.py` 固定返回 16384。客户端 `pet/brain/llm_client.py`
    维护首选/备选两套方案，每套方案持有一个 provider；通道的编码、异常映射与思考判据在
    `pet/brain/providers/` 下，见 [provider 抽象设计](specs/2026-11-23-llm-provider-abstraction-design.md)。
    重试与降级策略在 `pet/brain/llm_retry.py`，只针对中性错误族分类。
@@ -134,7 +133,7 @@ flowchart TB
    缺必填字段（`Summary`、`Action`）走修复模式，修复提示点明缺了哪个字段，并按任务给出 Action 数量要求，
    上一轮原文（截断后）作为待修复数据回传，要求保留已符合协议的字段行、只补齐缺失字段；流式与非流式都回传；
    流式重试前先作废已流出的半截台词（`speak_stream_discard` → `SpeechBubble.discard_stream`），避免补写后重复播出；
-   有副作用的工具轮次不重试。只有上一轮 `length`（上限被思考占满）才在修复轮关掉思考，其余失败保持调用方与用户设定。
+   有副作用的工具轮次不重试。只有上一轮 `length`（输出达到 `max_tokens` 上限）才在修复轮关掉思考，其余失败保持调用方与用户设定。
    两次都缺 `Action` 时入口补 `sit 5s`（`Behavior._decide_with_repair`，流式与非流式一致）；
    工具轮的最终解析关掉动作兜底（`action_fallback=False`），缺字段才能被这条重试看见。
 5. **工具轮次**：`pet/brain/tool_loop.py` 循环执行 LLM 请求的工具，最多 `LLM_TOOL_MAX_ROUNDS` 轮；
@@ -241,7 +240,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 | `llm_types.py` | 供应商边界的中性类型：工具调用、用量、补全结果、流式事件 |
 | `llm_errors.py` | 供应商边界的异常族：鉴权、参数、未找到、限流、服务端、超时、连接、通道不可用 |
 | `providers/` | 供应商边界：对话协议与能力声明、通道登记表 `registry.py`、各通道的编码与异常映射 |
-| `budget.py` | 输出预算：按模式/思考/工具算 `max_tokens`，统一封顶（不给用户自定义） |
+| `budget.py` | 输出预算：固定 16384 |
 | `parsing.py` | 输出解析：行标签、字段取值、流式消费（流式与非流式共用一套规则） |
 | `repair.py` | 空响应修复重试：无动作无台词时追加格式修复提示、改写 messages 再跑一次 |
 | `tool_loop.py` | 工具轮次：执行、分组激活、轮次预算与最终行为解析 |
