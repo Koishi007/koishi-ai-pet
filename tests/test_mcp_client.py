@@ -6,12 +6,17 @@ import sys
 import httpx
 import pytest
 
-from pet.tools.mcp.client import HttpTransport, McpClient, McpError
+from pet.tools.mcp import client as mcp_client
+from pet.tools.mcp.client import (HttpTransport, McpClient, McpError,
+                                  StdioTransport)
 from pet.tools.mcp.config import ServerConfig
 
 _FAKE_SERVER = '''
 import json
 import sys
+
+sys.stdin.reconfigure(encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8")
 
 TOOLS = [
     {"name": "echo", "description": "回声",
@@ -77,6 +82,28 @@ class TestStdio:
     def test_call_roundtrip(self, stdio_client):
         result = stdio_client.call_tool("echo", {"text": "你好"}, 5)
         assert result["content"][0]["text"] == "你好"
+
+    def test_child_env_defaults_to_utf8(self, monkeypatch):
+        captured = {}
+
+        class FakeProc:
+            stdout = []
+            stderr = []
+
+            def poll(self):
+                return None
+
+        def fake_popen(argv, **kwargs):
+            captured.update(kwargs)
+            return FakeProc()
+
+        monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+        monkeypatch.setattr(mcp_client.subprocess, "Popen", fake_popen)
+        StdioTransport("fake", "python", [], {}).start()
+        assert captured["env"]["PYTHONIOENCODING"] == "utf-8"
+        StdioTransport("fake", "python", [],
+                       {"PYTHONIOENCODING": "gbk"}).start()
+        assert captured["env"]["PYTHONIOENCODING"] == "gbk"
 
     def test_inbound_ping_answered(self, stdio_client):
         result = stdio_client.call_tool("ask_ping", {}, 5)
