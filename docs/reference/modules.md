@@ -14,7 +14,7 @@
 | `pet/action/action_queue.py` | 行为队列控制器。 | `ActionQueue` |
 | `pet/action/calling.py` | 来电通知：calling 动作开始时给用户弹一条系统通知 | `notify_call()` |
 | `pet/action/fishing.py` | 钓鱼：fishing 动作掷骰判定收获，鱼篓表记录每日钓获。 | `roll_catch()` `format_result()` `_FishingOutcome` `FishBasket` `get_basket()` |
-| `pet/action/gravity.py` | 模拟桌宠受重力下落，可站立在其他窗口上。 | `GravitySystem` |
+| `pet/action/gravity.py` | 模拟桌宠受重力下落，可站立在其他窗口上。 | `DriveStep` `GravitySystem` |
 | `pet/action/outcome.py` | 动作产出（outcome） | `Outcome` `register()` `outcome_for()` `registered_actions()` |
 | `pet/action/registry.py` | 可被 LLM 调用的动作定义。 | `edge_asset()` `target_sequence_duration()` `min_action_count()` `default_duration()` `has_duration()` `duration_range()` |
 | `pet/agent/__init__.py` | Agent 调度层 — PetAgent 编排全流程，Scheduler 三速定时调度，StateMachine 状态机，ScreenReader 截图采集。 |  |

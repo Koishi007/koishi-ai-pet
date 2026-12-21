@@ -1,6 +1,7 @@
 """模拟桌宠受重力下落，可站立在其他窗口上。"""
 
 import logging
+from dataclasses import dataclass
 
 from PySide6.QtCore import QTimer, QObject, Signal, QPropertyAnimation, QPoint
 from PySide6.QtWidgets import QWidget, QApplication
@@ -9,6 +10,15 @@ from pet.brain.window_detector import get_visible_windows, get_window_rect, is_w
 from pet.config import config
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DriveStep:
+    """drive 垂直单步结果；站立丢失时由调用方停 drive 后再发信号。"""
+
+    y: int
+    lost_standing_title: str | None = None
+    clamp_x: int | None = None
 
 
 class GravitySystem(QObject):
@@ -67,10 +77,7 @@ class GravitySystem(QObject):
         self._vy = max(-self._MAX_SPEED, min(scaled_vy, self._MAX_SPEED))
         self._in_flick = True
         self._cached_effective_bottom = None
-        if not self._falling:
-            self._falling = True
-            self.falling_started.emit()
-            self._play_once("falling")
+        self.begin_falling()
         logger.info(f"[Gravity] apply_impulse vx={self._vx:.1f} vy={self._vy:.1f} px/tick")
 
     @property
@@ -114,6 +121,28 @@ class GravitySystem(QObject):
         self._standing_rect = None
         self._last_anim_played = None
 
+    def invalidate_bottom_cache(self):
+        """位置已变化，旧落点缓存失效。"""
+        self._cached_effective_bottom = None
+
+    def begin_falling(self, lost_standing_title: str | None = None):
+        """进入下落状态；站立丢失时先发 standing_lost，再发 falling_started。"""
+        if lost_standing_title is not None:
+            self.standing_lost.emit(lost_standing_title)
+        if not self._falling:
+            self._falling = True
+            self.falling_started.emit()
+            self._play_once("falling")
+
+    def _clear_standing(self) -> str:
+        """清空站立状态与落点缓存，返回原站立窗口标题。"""
+        title = self._standing_title
+        self._standing_hwnd = 0
+        self._standing_title = ""
+        self._standing_rect = None
+        self._cached_effective_bottom = None
+        return title
+
     def _play_once(self, name: str):
         if name != self._last_anim_played:
             self._last_anim_played = name
@@ -129,7 +158,7 @@ class GravitySystem(QObject):
         screen = self._screen()
         return screen.devicePixelRatio() if screen is not None else 1.0
 
-    def _clamp_pos(self, pos):
+    def clamp_pos(self, pos):
         screen = self._screen()
         if not screen:
             return pos
@@ -147,7 +176,10 @@ class GravitySystem(QObject):
         return tuple(v / self._dpr() for v in rect)
 
     def tick(self):
-        """立即执行一次重力步进。"""
+        """立即执行一次重力步进。
+
+        垂直扫描与 drive_step 相似但检查间隔与信号不同，两处需同步演进。
+        """
         if not self._enabled:
             return
         if any(a.state() == QPropertyAnimation.State.Running for a in self._win_anims):
@@ -266,7 +298,7 @@ class GravitySystem(QObject):
         at_bottom = new_y >= effective_bottom
         if at_bottom:
             new_y = effective_bottom
-        clamped = self._clamp_pos(QPoint(self._window.x(), new_y))
+        clamped = self.clamp_pos(QPoint(self._window.x(), new_y))
         self._window.move(clamped.x(), clamped.y())
 
         if at_bottom and self._falling:
@@ -280,10 +312,92 @@ class GravitySystem(QObject):
             if not self._suppress_idle:
                 self._play_once("idle")
         elif not at_bottom and not self._falling:
-            self._falling = True
             logger.debug(f"[Gravity] falling started at y={old_y}, bottom={effective_bottom}")
-            self.falling_started.emit()
-            self._play_once("falling")
+            self.begin_falling()
+
+    def drive_step(self, new_x: int, walk_sign: int) -> DriveStep:
+        """drive 期间的垂直单步；不移动窗口、不发站立丢失信号。
+
+        垂直扫描与 tick 相似但检查间隔与信号不同，两处需同步演进。
+        walk_sign 为行走方向（+1 向右 / -1 向左），走出站立窗口边缘时
+        计算 clamp_x 需要它，不能用坐标差反推。
+        """
+        cur_y = self._window.y()
+        w = self._window.width()
+        h = self._window.height()
+        self._vy = min(self._vy + self._GRAVITY_ACCEL, self._FALL_TERMINAL)
+        new_y = cur_y + self._vy
+        try:
+            screen = self._screen()
+            if screen is None:
+                return DriveStep(y=int(new_y))
+            screen_bottom = screen.availableGeometry().bottom() - h
+            was_at_bottom = (
+                self._cached_effective_bottom is not None
+                and cur_y >= self._cached_effective_bottom)
+            if was_at_bottom and self._standing_hwnd:
+                rect = get_window_rect(self._standing_hwnd)
+                if rect is None or is_window_occluded(
+                        self._standing_hwnd,
+                        skip_hwnd=int(self._window.winId())):
+                    return DriveStep(
+                        y=cur_y, lost_standing_title=self._clear_standing())
+                l_rect = tuple(
+                    int(round(v)) for v in self._to_logical_rect(rect))
+                feet_l = int(new_x) + w // 3
+                feet_r = int(new_x) + (2 * w) // 3
+                if feet_l >= l_rect[2] or feet_r <= l_rect[0]:
+                    clamp_x = (l_rect[2] - w // 3 if walk_sign > 0
+                               else l_rect[0] - (2 * w) // 3)
+                    return DriveStep(
+                        y=cur_y,
+                        lost_standing_title=self._clear_standing(),
+                        clamp_x=clamp_x)
+                if l_rect[1] != self._cached_effective_bottom + h:
+                    return DriveStep(
+                        y=cur_y, lost_standing_title=self._clear_standing())
+                self._vy = 0.0
+                return DriveStep(y=self._cached_effective_bottom)
+            pet_hwnd = int(self._window.winId())
+            pet_self = (int(new_x), cur_y, int(new_x) + w, cur_y + h)
+            feet_l = int(new_x) + w // 3
+            feet_r = int(new_x) + (2 * w) // 3
+            effective_bottom = screen_bottom
+            found_hwnd = 0
+            found_title = ""
+            for win in get_visible_windows():
+                left, top, right, bottom = (
+                    int(round(v)) for v in self._to_logical_rect(win["rect"]))
+                if (left == pet_self[0] and top == pet_self[1]
+                        and right == pet_self[2] and bottom == pet_self[3]):
+                    continue
+                if feet_l >= right or feet_r <= left:
+                    continue
+                if cur_y + h <= top <= new_y + h:
+                    landing = top - h
+                    if landing < effective_bottom:
+                        if is_window_occluded(win["hwnd"], skip_hwnd=pet_hwnd):
+                            continue
+                        effective_bottom = int(round(landing))
+                        found_hwnd = win["hwnd"]
+                        found_title = win["title"][:30]
+            self._cached_effective_bottom = int(round(effective_bottom))
+            if found_hwnd:
+                self._standing_hwnd = found_hwnd
+                self._standing_title = found_title
+                self._standing_rect = self._to_logical_rect(
+                    get_window_rect(found_hwnd))
+            elif effective_bottom == screen_bottom:
+                self._standing_hwnd = 0
+                self._standing_title = ""
+                self._standing_rect = None
+            if new_y >= effective_bottom:
+                self._vy = 0.0
+                return DriveStep(y=int(effective_bottom))
+            return DriveStep(y=int(new_y))
+        except Exception:
+            logger.exception("[Gravity] drive_step scan failed")
+            return DriveStep(y=int(new_y))
 
     def pause_timer(self):
         if self._timer.isActive():

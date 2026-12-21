@@ -952,14 +952,7 @@ ALLOWLIST: dict[str, list[Debt]] = {
              "识别结果经 Qt 信号回传", f"{ARCH_DOC} §11.12、§11.15"),
     ],
     "ARCH006":
-        _sym("pet/action/action.py", "g",
-             ["_vy", "_clamp_pos", "_standing_hwnd", "_cached_effective_bottom",
-              "_standing_title", "_standing_rect", "_falling", "_play_once"],
-             "行走 / drive 直接读重力内部状态（§14 最大一处耦合），需给 Gravity 公开接口",
-             f"{ARCH_DOC} §14")
-        + _sym("pet/action/action.py", "self.gravity", ["_cached_effective_bottom"],
-               "站立判定读重力缓存底部，需给 Gravity 公开接口", f"{ARCH_DOC} §14")
-        + _sym("pet/brain/memory.py", "self._retriever",
+        _sym("pet/brain/memory.py", "self._retriever",
                ["_conn", "_lock", "_effective_importance", "_format_memory_time",
                 "_demote_l2_to_l3", "_promote_by_tool_hits", "_generate_embedding",
                 "_upsert_vector"],

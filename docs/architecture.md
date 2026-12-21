@@ -398,7 +398,6 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 
 | 位置 | 访问了什么 |
 |---|---|
-| `pet/action/action.py`（46 处、8 个符号） | `gravity._vy` / `_clamp_pos()` / `_cached_effective_bottom` / `_standing_hwnd` 等 - 行走与 drive 直接读重力内部状态，是最大的一处耦合 |
 | `pet/brain/context_builder.py` | `brain._MAX_POOL_ENTRIES`：注入条数上限由池子的拥有者决定，只读派生值，不涉及可变状态 |
 | `pet/brain/memory.py` | `MemoryStore` 透读 `_MemoryRetriever` 内部，存储与检索分层不彻底 |
 
