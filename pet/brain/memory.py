@@ -142,11 +142,7 @@ def _day_ceil(date_str: str) -> str:
 
 
 class _MemoryRetriever(ABC):
-    """记忆检索策略的抽象基类，包含共享逻辑。
-
-    连接与锁由 MemoryStore 拥有并注入，本类借用；公共方法自行取锁，
-    _ 前缀私有方法假设调用方已持锁。
-    """
+    """记忆检索策略基类；连接与锁由 MemoryStore 注入，私有方法假设调用方已持锁。"""
 
     # 记忆被召回后多长时间内禁止被 LLM 再次保存
     # 以下值从 config 动态读取，通过 property 暴露

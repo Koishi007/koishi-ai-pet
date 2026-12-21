@@ -220,7 +220,7 @@ class PetAgent(QObject):
         if not self.state_machine.try_transition(PetState.AUTONOMOUS):
             logger.info(f"[{ts}] [PetAgent] [mid_tick] skipped (state={self.state_machine.state.value})")
             return False
-        # 上个脑线程仍未退出时不再叠加新线程（挂死由看门狗处理），避免线程堆积
+        # 上个脑线程仍未退出时不再叠加新线程，避免线程堆积
         if self.can_interrupt():
             logger.info(f"[{ts}] [PetAgent] [mid_tick] skipped (brain thread still running)")
             self.state_machine.transition(PetState.IDLE)

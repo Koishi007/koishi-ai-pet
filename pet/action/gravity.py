@@ -176,10 +176,7 @@ class GravitySystem(QObject):
         return tuple(v / self._dpr() for v in rect)
 
     def tick(self):
-        """立即执行一次重力步进。
-
-        垂直扫描与 drive_step 相似但检查间隔与信号不同，两处需同步演进。
-        """
+        """立即执行一次重力步进，垂直扫描与 drive_step 需同步修改。"""
         if not self._enabled:
             return
         if any(a.state() == QPropertyAnimation.State.Running for a in self._win_anims):
@@ -316,12 +313,7 @@ class GravitySystem(QObject):
             self.begin_falling()
 
     def drive_step(self, new_x: int, walk_sign: int) -> DriveStep:
-        """drive 期间的垂直单步；不移动窗口、不发站立丢失信号。
-
-        垂直扫描与 tick 相似但检查间隔与信号不同，两处需同步演进。
-        walk_sign 为行走方向（+1 向右 / -1 向左），走出站立窗口边缘时
-        计算 clamp_x 需要它，不能用坐标差反推。
-        """
+        """drive 期间的垂直单步，不移动窗口、不发站立丢失信号，walk_sign 取 +1 或 -1。"""
         cur_y = self._window.y()
         w = self._window.width()
         h = self._window.height()

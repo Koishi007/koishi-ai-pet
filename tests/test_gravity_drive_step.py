@@ -1,4 +1,4 @@
-"""drive 垂直步进的 characterization 测试：搬运前后断言保持一致。"""
+"""drive 垂直步进测试。"""
 
 import pytest
 from PySide6.QtWidgets import QApplication, QWidget

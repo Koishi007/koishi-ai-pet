@@ -160,7 +160,7 @@ class ActionQueue(QObject):
 
     def _on_action_done(self, *args):
         self._disconnect_active()
-        self._actions.gravity.tick()   #立即调用一次tick，防止队列执行下一个动作
+        self._actions.gravity.tick()  # 立即调用一次 tick，防止队列执行下一个动作
         if self._actions.gravity.falling:
             # 动画已播完，先结算再交给 pause/resume，否则这次产出会随 pause 一起丢掉
             self._settle_current()
