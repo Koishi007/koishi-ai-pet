@@ -5,7 +5,7 @@ import threading
 import time
 import traceback
 from datetime import datetime
-from PySide6.QtCore import QObject, QThread, QThreadPool, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
 from pet.brain.behavior import Behavior
 from pet.brain.output import BehaviorOutput, CancelledError
