@@ -155,6 +155,7 @@ class TestCall:
 
     def test_lock_queue_timeout(self, monkeypatch):
         _FakeClient.delay = 1.2
+        monkeypatch.setattr(bridge, "_INLINE_MAX_S", 0.1)
         receipts = []
         done = threading.Event()
 
