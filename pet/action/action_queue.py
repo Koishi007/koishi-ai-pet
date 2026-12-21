@@ -41,11 +41,11 @@ class ActionQueue(QObject):
         self._queue.clear()
         self._cursor = 0
         self._disconnect_active()
-        self._actions._stop_drive(switch_idle=False)
+        self._actions.stop_drive(switch_idle=False)
         # 停止所有运行中的位置动画（walk hop 等），防止 clear 后宠物继续滑行
         self._actions.stop_all_anims()
         # 停止正在播放的帧动画，防止 clear 后无人监听 animation_finished 导致卡帧
-        self._actions._anim.stop()
+        self._actions.stop_anim()
         self._active_name = None  # 中断：不结算
         self._running = False
         self._paused = False  # 清空即恢复可运行，需要按住暂停的调用方随后自行 pause
@@ -65,9 +65,9 @@ class ActionQueue(QObject):
 
     def stop(self):
         self._disconnect_active()
-        self._actions._stop_drive(switch_idle=False)
+        self._actions.stop_drive(switch_idle=False)
         self._actions.stop_all_anims()
-        self._actions._anim.stop()
+        self._actions.stop_anim()
         self._active_name = None  # 中断：不结算
         self._running = False
         self._stopped = True
@@ -141,13 +141,13 @@ class ActionQueue(QObject):
             return
 
         # 贴图缺失/配置损坏时动画起不来，直接推进，别干等超时
-        if not self._actions._anim.is_playing:
+        if not self._actions.anim_playing:
             logger.warning(f"[ActionQueue] '{name}' 没有可播放的帧动画，跳过")
             self._run_next()
             return
 
         # 时间驱动：监听 PetAnimator.animation_finished
-        self._actions._anim.animation_finished.connect(self._on_action_done)
+        self._actions.connect_anim_finished(self._on_action_done)
         self._waiting_anim_finished = True
         self._actions.gravity.suppress_idle = True  # 防止重力 tick 覆盖 sleep/sit/thinking
         self._timeout_timer.start(self._anim_timeout_ms(kwargs))
@@ -160,7 +160,7 @@ class ActionQueue(QObject):
 
     def _on_action_done(self, *args):
         self._disconnect_active()
-        self._actions.gravity._tick()   #立即调用一次tick，防止队列执行下一个动作
+        self._actions.gravity.tick()   #立即调用一次tick，防止队列执行下一个动作
         if self._actions.gravity.falling:
             # 动画已播完，先结算再交给 pause/resume，否则这次产出会随 pause 一起丢掉
             self._settle_current()
@@ -202,7 +202,7 @@ class ActionQueue(QObject):
             self._active_anim = None
         if self._waiting_anim_finished:
             try:
-                self._actions._anim.animation_finished.disconnect(self._on_action_done)
+                self._actions.disconnect_anim_finished(self._on_action_done)
             except (TypeError, RuntimeError):
                 pass
             self._waiting_anim_finished = False

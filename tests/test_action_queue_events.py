@@ -10,7 +10,7 @@ class _FakeGravity:
     suppress_idle = False
     fall_on_tick = False  # 模拟 tick 时恰好失足
 
-    def _tick(self):
+    def tick(self):
         if self.fall_on_tick:
             self.falling = True
 
@@ -41,7 +41,20 @@ class _FakeActions(QObject):
     def idle(self):
         pass
 
-    def _stop_drive(self, switch_idle=True):
+    @property
+    def anim_playing(self):
+        return self._anim.is_playing
+
+    def stop_anim(self):
+        self._anim.stop()
+
+    def connect_anim_finished(self, slot):
+        self._anim.animation_finished.connect(slot)
+
+    def disconnect_anim_finished(self, slot):
+        self._anim.animation_finished.disconnect(slot)
+
+    def stop_drive(self, switch_idle=True):
         pass
 
     def stop_all_anims(self):

@@ -195,7 +195,7 @@ class Behavior(BrainMixin):
     def _last_finish_reason(self, value: str):
         self._unparsed_local.finish_reason = value
 
-    def _build_tools_param(self, enable_tools: bool | None = None):
+    def build_tools_param(self, enable_tools: bool | None = None):
         """根据当前已激活的分组构建 tools 参数；enable_tools 非 None 时覆盖全局开关。"""
         if enable_tools is False:
             return None
@@ -203,14 +203,14 @@ class Behavior(BrainMixin):
             return None
         return TOOL_REGISTRY.to_tool_specs(groups=self._active_tool_groups)
 
-    def _activate_tool_groups_from_search(self, groups: list[str]):
+    def activate_tool_groups_from_search(self, groups: list[str]):
         """根据搜索命中的分组名激活分组。"""
         for grp in groups:
             if grp and grp != "default" and grp not in self._active_tool_groups:
                 self._active_tool_groups.add(grp)
                 logger.info(f"[Behavior] activated tool group: {grp} (from search result)")
 
-    def _activate_groups_from_keyword(self, keyword: str):
+    def activate_groups_from_keyword(self, keyword: str):
         """搜索关键词匹配分组名，自动激活命中的分组。"""
         kw = keyword.strip().lower() if keyword else ""
         if not kw:
@@ -439,7 +439,7 @@ class Behavior(BrainMixin):
         self._dump_context(tag, messages)
         self.gateway.log_prompt_size(messages, tag)
         try:
-            tools_param = self._build_tools_param(enable_tools)
+            tools_param = self.build_tools_param(enable_tools)
             max_tokens = output_budget()
             resp = self.gateway.complete(messages, max_tokens=max_tokens, tools=tools_param,
                                            thinking=thinking,
@@ -500,7 +500,7 @@ class Behavior(BrainMixin):
         self._dump_context(tag, messages)
         self.gateway.log_prompt_size(messages, tag)
         try:
-            tools_param = self._build_tools_param(enable_tools)
+            tools_param = self.build_tools_param(enable_tools)
             logger.info(f"[Behavior] {tag} tools={len(tools_param or [])} "
                         f"groups={sorted(self._active_tool_groups)}")
             max_tokens = output_budget()
@@ -674,7 +674,7 @@ class _BehaviorToolSession:
         return self._behavior.has_vision
 
     def tools_param(self, enable_tools):
-        return self._behavior._build_tools_param(enable_tools)
+        return self._behavior.build_tools_param(enable_tools)
 
     def activate_groups(self, name, result, arguments: dict):
         if name != "tool_search__search":
@@ -684,9 +684,9 @@ class _BehaviorToolSession:
             groups = (result.output.get("groups")
                       if result.ok and isinstance(result.output, dict) else None)
             if isinstance(groups, list):
-                self._behavior._activate_tool_groups_from_search(groups)
+                self._behavior.activate_tool_groups_from_search(groups)
             # 兜底：keyword 直接匹配组名
-            self._behavior._activate_groups_from_keyword(keyword)
+            self._behavior.activate_groups_from_keyword(keyword)
         except Exception:
             logger.exception("[Behavior] activate tool groups failed")
 

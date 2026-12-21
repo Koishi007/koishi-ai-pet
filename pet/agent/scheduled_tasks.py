@@ -61,23 +61,7 @@ class ScheduledTasks:
 
 
     def _autonomous(self):
-        ts = datetime.now().strftime("%H:%M:%S")
-        if not self._agent.state_machine.try_transition(PetState.AUTONOMOUS):
-            logger.info(f"[{ts}] [PetAgent] [mid_tick] skipped (state={self._agent.state_machine.state.value})")
-            return
-        # 上个脑线程仍未退出时不再叠加新线程（挂死由看门狗处理），避免线程堆积
-        if self._agent._thread is not None and self._agent._thread.isRunning():
-            logger.info(f"[{ts}] [PetAgent] [mid_tick] skipped (brain thread still running)")
-            self._agent.state_machine.transition(PetState.IDLE)
-            return
-
-        pet_x, pet_y = 0, 0
-        win = self._agent._pet_window
-        if win:
-            pet_x = win.x()
-            pet_y = win.y()
-        snap = self._agent.window_snapshot()  # 回调由 QTimer 在主线程触发，在此取快照
-        self._agent._async_brain(self._agent._autonomous_pipeline, pet_x, pet_y, snap)
+        self._agent.start_autonomous()
 
     def _brain_watchdog(self):
         """检测脑线程占用状态挂死（autonomous/interacting 无进展超时）并强制恢复"""
@@ -103,7 +87,7 @@ class ScheduledTasks:
 
     def _vitals_tick(self):
         """每秒将当前动作名传给 vitals 做数值调整。"""
-        win = self._agent._pet_window
+        win = self._agent.pet_window
         if not win:
             return
         cur = win.action_queue.current_action_name()
@@ -112,7 +96,7 @@ class ScheduledTasks:
 
     def _update_idle_anim(self):
         """理智 < 20 → grim，否则 → idle，仅在无队列动作且不处于下落时切换。"""
-        win = self._agent._pet_window
+        win = self._agent.pet_window
         if not win:
             return
         if win.action_queue.current_action_name() is not None:
@@ -131,7 +115,7 @@ class ScheduledTasks:
 
     def _unconsciousness(self):
         """连续 idle 超过 UNCONSCIOUS_IDLE_SECONDS 秒 → 播放无意识化动作"""
-        win = self._agent._pet_window
+        win = self._agent.pet_window
         if not win:
             return
         if win.is_docked:
@@ -154,7 +138,7 @@ class ScheduledTasks:
 
     def _spawn_particles(self):
         """fast_tick 定期粒子特效："""
-        win = self._agent._pet_window
+        win = self._agent.pet_window
         if not win:
             return
 
@@ -269,6 +253,6 @@ class ScheduledTasks:
     def _conversation_cleanup(self):
         """定期清理过期对话历史记录（保持至多 7 天）。"""
         try:
-            self._agent.conversation_store._cleanup_old(7)
+            self._agent.conversation_store.cleanup_old(7)
         except Exception as e:
             logger.debug(f"[ScheduledTasks] conversation cleanup skipped: {e}")

@@ -959,20 +959,6 @@ ALLOWLIST: dict[str, list[Debt]] = {
              f"{ARCH_DOC} §14")
         + _sym("pet/action/action.py", "self.gravity", ["_cached_effective_bottom"],
                "站立判定读重力缓存底部，需给 Gravity 公开接口", f"{ARCH_DOC} §14")
-        + _sym("pet/action/action_queue.py", "self._actions", ["_anim", "_stop_drive"],
-               "队列推进要读 Actions 内部动画器与驱动收尾", f"{ARCH_DOC} §14")
-        + [Debt(("pet/action/action_queue.py", "self._actions.gravity", "_tick"),
-                "动作结束前手动跑一次重力", f"{ARCH_DOC} §14; {ADR_TIMEOUT}")]
-        + _sym("pet/agent/scheduled_tasks.py", "self._agent",
-               ["_pet_window", "_thread", "_async_brain", "_autonomous_pipeline"],
-               "定时任务探活与强制收尾读 agent 内部", f"{ARCH_DOC} §11.14")
-        + [Debt(("pet/agent/scheduled_tasks.py", "self._agent.conversation_store", "_cleanup_old"),
-                "慢档清理对话历史直呼私有方法", f"{ARCH_DOC} §14")]
-        + _sym("pet/brain/behavior.py", "self._behavior",
-               ["_build_tools_param", "_activate_tool_groups_from_search",
-                "_activate_groups_from_keyword"],
-               "_BehaviorToolSession 是 Behavior 的同文件适配器，把私有能力按 ToolSession 协议转出",
-               f"{ARCH_DOC} §14")
         + _sym("pet/brain/memory.py", "self._retriever",
                ["_conn", "_lock", "_effective_importance", "_format_memory_time",
                 "_demote_l2_to_l3", "_promote_by_tool_hits", "_generate_embedding",

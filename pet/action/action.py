@@ -83,6 +83,23 @@ class PetActions(QObject):
             if a.state() == QPropertyAnimation.State.Running
         ]
 
+    @property
+    def anim_playing(self) -> bool:
+        """帧动画是否正在播放。"""
+        return self._anim.is_playing
+
+    def stop_anim(self):
+        """停止帧动画。"""
+        self._anim.stop()
+
+    def connect_anim_finished(self, slot):
+        """订阅帧动画结束信号。"""
+        self._anim.animation_finished.connect(slot)
+
+    def disconnect_anim_finished(self, slot):
+        """退订帧动画结束信号。"""
+        self._anim.animation_finished.disconnect(slot)
+
     def stop_all_anims(self):
         """停止所有运行中的窗口位置动画（walk hop、move_to 等），防止 clear/stop 后宠物继续滑行。"""
         for anim in self._win_anims:
@@ -210,7 +227,7 @@ class PetActions(QObject):
                      f"from={self._walk_start_x} to={self._walk_target_x}")
         return "drive"
 
-    def _stop_drive(self, switch_idle: bool = True):
+    def stop_drive(self, switch_idle: bool = True):
         """停止移动，恢复 gravity timer，发送 walk_finished 信号。"""
         if not self._walking:
             return
@@ -224,7 +241,7 @@ class PetActions(QObject):
         self.gravity.resume_timer()
         if switch_idle:
             self._anim.play("idle")
-        logger.info(f"[PetActions] _stop_drive at x={self._window.x()}")
+        logger.info(f"[PetActions] stop_drive at x={self._window.x()}")
         self.walk_finished.emit()
 
     def _driving_tick(self):
@@ -275,7 +292,7 @@ class PetActions(QObject):
                     g._standing_title = ""
                     g._standing_rect = None
                     g._cached_effective_bottom = None
-                    self._stop_drive(switch_idle=False)
+                    self.stop_drive(switch_idle=False)
                     g.standing_lost.emit(lost_title)
                     if not g._falling:
                         g._falling = True
@@ -305,7 +322,7 @@ class PetActions(QObject):
                         g._standing_title = ""
                         g._standing_rect = None
                         g._cached_effective_bottom = None
-                        self._stop_drive(switch_idle=False)
+                        self.stop_drive(switch_idle=False)
                         g.standing_lost.emit(lost_title)
                         if not g._falling:
                             g._falling = True
@@ -320,7 +337,7 @@ class PetActions(QObject):
                         g._standing_title = ""
                         g._standing_rect = None
                         g._cached_effective_bottom = None
-                        self._stop_drive(switch_idle=False)
+                        self.stop_drive(switch_idle=False)
                         g.standing_lost.emit(lost_title)
                         if not g._falling:
                             g._falling = True
@@ -374,7 +391,7 @@ class PetActions(QObject):
         self._window.move(clamped.x(), clamped.y())
 
         if reached_target or hit_edge:
-            self._stop_drive()
+            self.stop_drive()
 
     def fade_in(self, duration=300):
         """窗口淡入。"""

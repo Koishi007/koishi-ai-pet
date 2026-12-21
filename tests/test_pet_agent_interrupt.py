@@ -78,6 +78,81 @@ class _AgentStub:
         self.loading_calls.append(loading)
 
 
+class _AutonomousStateMachine:
+    def __init__(self, can_transition=True):
+        self.can_transition = can_transition
+        self.state = PetState.IDLE
+        self.transitions = []
+
+    def try_transition(self, state):
+        if not self.can_transition:
+            return False
+        self.state = state
+        self.transitions.append(state)
+        return True
+
+    def transition(self, state):
+        self.state = state
+        self.transitions.append(state)
+
+
+class _AutonomousStub:
+    """承载 start_autonomous 所需的 agent 最小面。"""
+
+    SNAPSHOT = (0x1234, 1.5, 900)
+
+    def __init__(self, *, can_transition=True, running=False, window=None):
+        self.state_machine = _AutonomousStateMachine(can_transition)
+        self._thread = _FakeThread(running)
+        self._pet_window = window
+        self.calls = []
+
+    def can_interrupt(self):
+        return PetAgent.can_interrupt(self)
+
+    def window_snapshot(self):
+        return self.SNAPSHOT
+
+    def _autonomous_pipeline(self, pet_x, pet_y, snap):
+        return None
+
+    def _async_brain(self, fn, *args):
+        self.calls.append((fn, args))
+
+
+class _PositionedWindow:
+    def x(self):
+        return 320
+
+    def y(self):
+        return 480
+
+
+def test_start_autonomous_dispatches_coords_and_snapshot():
+    stub = _AutonomousStub(window=_PositionedWindow())
+    assert PetAgent.start_autonomous(stub) is True
+    assert stub.calls == [(stub._autonomous_pipeline, (320, 480, stub.SNAPSHOT))]
+
+
+def test_start_autonomous_without_window_dispatches_origin():
+    stub = _AutonomousStub()
+    assert PetAgent.start_autonomous(stub) is True
+    assert stub.calls[0][1] == (0, 0, stub.SNAPSHOT)
+
+
+def test_start_autonomous_skips_when_state_occupied():
+    stub = _AutonomousStub(can_transition=False)
+    assert PetAgent.start_autonomous(stub) is False
+    assert stub.calls == []
+
+
+def test_start_autonomous_returns_to_idle_when_thread_running():
+    stub = _AutonomousStub(running=True)
+    assert PetAgent.start_autonomous(stub) is False
+    assert stub.calls == []
+    assert stub.state_machine.state is PetState.IDLE
+
+
 def test_can_interrupt_only_looks_at_current_thread():
     assert PetAgent.can_interrupt(_AgentStub(running=True)) is True
     assert PetAgent.can_interrupt(_AgentStub(running=False)) is False

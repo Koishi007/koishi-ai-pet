@@ -41,7 +41,7 @@ class GravitySystem(QObject):
         self._in_flick: bool = False
 
         self._timer = QTimer(self)
-        self._timer.timeout.connect(self._tick)
+        self._timer.timeout.connect(self.tick)
         self._timer.start(self._interval)
 
         self._scan_tick = 0
@@ -146,7 +146,8 @@ class GravitySystem(QObject):
         """将 Win32 物理矩形转换为 Qt 逻辑矩形。"""
         return tuple(v / self._dpr() for v in rect)
 
-    def _tick(self):
+    def tick(self):
+        """立即执行一次重力步进。"""
         if not self._enabled:
             return
         if any(a.state() == QPropertyAnimation.State.Running for a in self._win_anims):
@@ -253,7 +254,7 @@ class GravitySystem(QObject):
                 self._standing_title = ""
                 self._standing_rect = None
         except Exception:
-            logger.exception("[Gravity] _tick scan failed")
+            logger.exception("[Gravity] tick scan failed")
             if self._cached_effective_bottom is None:
                 s = self._screen()
                 fb = s.availableGeometry().bottom() - self._window.height() if s else new_y
