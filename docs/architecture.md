@@ -378,12 +378,12 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 
 下面几处看起来像 bug，其实是历史包袱，改动前值得确认：
 
-- `update.sh` / `update.bat` 的排除清单里有 `config.json`，但运行时代码不读项目根目录的 `config.json`，
-  用户配置在 `%APPDATA%/KoishiAI/settings.json`，这一条是历史遗留。
-- `_KEY_META` 的 `placeholder` 字段没有任何读取点，设置界面的占位符是界面里硬编码的。
-- `QThreadPool` 在 `pet/agent/pet_agent.py` 被 import 但未使用；并发用的是单条 QThread + 少量 daemon 线程。
+- `update.sh` / `update.bat` 的排除清单保留 `config.json`，是为了保护本地工具配置
+  （如 `pet/tools/*/config.json`）；运行时用户配置在 `%APPDATA%/KoishiAI/settings.json`。
+- `_KEY_META` 的 `placeholder` 字段由 `pet/ui/settings_fields.py` 的 `line()` 读取，
+  作为设置界面输入框的占位符。
 - 数值阈值信号（饿、累、理智低等）大多没有消费者，它们对模型的影响全靠「感受 → 提示词」这条路；
-  唯一被消费的是好感提升时的爱心粒子。
+  唯一被消费的是好感提升时的爱心粒子。其余信号为预留事件钩子，删除前需确认产品意图。
 
 ## 14. 已知设计债
 
