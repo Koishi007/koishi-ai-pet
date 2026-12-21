@@ -32,6 +32,7 @@ def _make_actions(qt_app, monkeypatch, *, x=100, y=200, sign=1):
     actions = PetActions(window, animator)
     actions.gravity.enable(False)
     actions._walking = True
+    actions._walk_timer.timeout.connect(actions._driving_tick)
     actions._walk_sign = sign
     actions._walk_target_x = x + sign * 10000
     events = []
@@ -72,6 +73,16 @@ class TestDriveStandingLost:
         assert not actions._walking
         assert actions.gravity.falling
         assert (window.x(), window.y()) == (100, 200)
+        window.deleteLater()
+
+    def test_no_screen_still_checks_standing_window(self, qt_app, monkeypatch):
+        window, _animator, actions, _events = _make_actions(qt_app, monkeypatch)
+        _stand(actions)
+        _patch_detector(monkeypatch, rect=None)
+        monkeypatch.setattr(actions.gravity, "_screen", lambda: None)
+        step = actions.gravity.drive_step(103, 1)
+        assert step.y == 200
+        assert step.lost_standing_title == "目标窗口"
         window.deleteLater()
 
     def test_window_occluded_stops_drive(self, qt_app, monkeypatch):

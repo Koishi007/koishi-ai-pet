@@ -254,6 +254,10 @@ class TestRandomEvents:
     def test_format_memory_time_delegates(self, store):
         assert store.format_memory_time("") == ""
 
+    def test_get_effective_importance_delegates(self, store):
+        row = {"level": "L2", "importance": 4}
+        assert store.get_effective_importance(row) == 4
+
 
 class TestStoreLockOwnership:
     def test_store_and_retriever_share_one_lock(self, case_db_path):

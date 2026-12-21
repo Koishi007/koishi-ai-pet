@@ -329,9 +329,8 @@ class GravitySystem(QObject):
         new_y = cur_y + self._vy
         try:
             screen = self._screen()
-            if screen is None:
-                return DriveStep(y=int(new_y))
-            screen_bottom = screen.availableGeometry().bottom() - h
+            screen_bottom = (
+                screen.availableGeometry().bottom() - h if screen else cur_y)
             was_at_bottom = (
                 self._cached_effective_bottom is not None
                 and cur_y >= self._cached_effective_bottom)

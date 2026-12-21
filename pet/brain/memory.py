@@ -1452,7 +1452,7 @@ class MemoryStore:
             self._retriever.delete_vectors(ids)
             self._conn.commit()
 
-    def geteffective_importance(self, row: dict) -> float:
+    def get_effective_importance(self, row: dict) -> float:
         """查询一条记忆的有效重要性。"""
         return self._retriever.effective_importance(row)
 
