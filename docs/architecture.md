@@ -398,8 +398,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 
 | 位置 | 访问了什么 |
 |---|---|
-| `pet/brain/context_builder.py` | `brain._MAX_POOL_ENTRIES`：注入条数上限由池子的拥有者决定，只读派生值，不涉及可变状态 |
-| `pet/brain/memory.py` | `MemoryStore` 透读 `_MemoryRetriever` 内部，存储与检索分层不彻底 |
+| `pet/brain/context_builder.py` | `brain._MAX_POOL_ENTRIES`：全大写常量，规则本身豁免，不在 allowlist 中；注入条数上限由池子的拥有者决定，只读派生值，不涉及可变状态 |
 
 `context_builder.py` 里的 11 处 `ContextBuilder._XXX` 是访问自己类的常量，不算越界。
 清单之外的私有访问在改动时收敛为公开方法（或把协作提到调用方）。

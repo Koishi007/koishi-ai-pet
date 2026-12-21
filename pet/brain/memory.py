@@ -142,7 +142,11 @@ def _day_ceil(date_str: str) -> str:
 
 
 class _MemoryRetriever(ABC):
-    """记忆检索策略的抽象基类，包含共享逻辑。"""
+    """记忆检索策略的抽象基类，包含共享逻辑。
+
+    连接与锁由 MemoryStore 拥有并注入，本类借用；公共方法自行取锁，
+    _ 前缀私有方法假设调用方已持锁。
+    """
 
     # 记忆被召回后多长时间内禁止被 LLM 再次保存
     # 以下值从 config 动态读取，通过 property 暴露
@@ -173,11 +177,11 @@ class _MemoryRetriever(ABC):
     def RECALL_COOLDOWN_SECONDS(self) -> int:
         return config.MEMORY_RECALL_COOLDOWN_S
 
-    def __init__(self, conn: sqlite3.Connection, dedup_threshold: float = 0.6):
+    def __init__(self, conn: sqlite3.Connection, lock: threading.RLock,
+                 dedup_threshold: float = 0.6):
         self._conn = conn
         self._conn.row_factory = sqlite3.Row
-        # 锁约定：公共方法自行取锁，_ 前缀私有方法假设调用方已持锁
-        self._lock = threading.RLock()
+        self._lock = lock
 
         # 召回冷却：记录每条记忆最近一次被召回的时间戳
         self._recall_times: dict[int, datetime] = {}
@@ -197,6 +201,28 @@ class _MemoryRetriever(ABC):
 
     @abstractmethod
     def query_by_text(self, text: str, limit: int = 3) -> list[dict]: ...
+
+    @property
+    def supports_vectors(self) -> bool:
+        """是否具备向量检索能力。"""
+        return False
+
+    def prepare_vector(self, content: str):
+        """在锁外为正文生成向量；无向量能力或生成失败时返回 None。"""
+        return None
+
+    def apply_vector(self, memory_id: int, vector):
+        """把向量写入索引；调用方持锁，内部不 commit、不 rollback。"""
+
+    def delete_vectors(self, ids: list[int]):
+        """删除向量索引行；调用方持锁，内部不 commit、不 rollback。"""
+
+    def maintain_levels(self):
+        """重量维护：降级、工具命中晋升与容量淘汰，各步内部提交。"""
+        with self._lock:
+            self._demote_l2_to_l3()
+            self._promote_by_tool_hits()  # recall 工具检索反哺 importance
+            self.enforce_capacity()
 
     def embed_memories(self, items: list[tuple[int, str]]) -> int:
         """为一批记忆补生成向量，返回成功条数；无向量能力时返回 0。"""
@@ -236,7 +262,7 @@ class _MemoryRetriever(ABC):
         bonus = self._RECALL_BONUS_MAX * (0.5 ** (age_days / self._RECALL_BONUS_TAU))
         return 1.0 + bonus
 
-    def _effective_importance(self, row: dict) -> float:
+    def effective_importance(self, row: dict) -> float:
         """计算有效重要性：base * decay(基于创建时间) * recency_factor(基于最近访问时间)"""
         base = row.get("importance", 3)
 
@@ -434,8 +460,8 @@ class _MemoryRetriever(ABC):
                 ).fetchall()
             fill = [dict(r) for r in rows]
             # L3 不排除，由 effective_importance 自然降权
-            fill = [r for r in fill if self._effective_importance(r) >= 3.5]
-            fill.sort(key=lambda r: self._effective_importance(r), reverse=True)
+            fill = [r for r in fill if self.effective_importance(r) >= 3.5]
+            fill.sort(key=lambda r: self.effective_importance(r), reverse=True)
             for r in fill:
                 if len(picked) >= limit:
                     break
@@ -508,8 +534,8 @@ class _MemoryRetriever(ABC):
 
         lines = []
         for m in results:
-            tag = "（重要）" if self._effective_importance(m) >= 3.5 else ""
-            time_str = self._format_memory_time(m.get("created_at", ""))
+            tag = "（重要）" if self.effective_importance(m) >= 3.5 else ""
+            time_str = self.format_memory_time(m.get("created_at", ""))
             time_suffix = f"（{time_str}）" if time_str else ""
             lines.append(f"- {m['content']}{time_suffix}{tag}")
 
@@ -538,7 +564,7 @@ class _MemoryRetriever(ABC):
             best = None
             best_score = -1.0
             for m in pool:
-                rel = self._effective_importance(m) / 5.0
+                rel = self.effective_importance(m) / 5.0
                 if selected_contents or picked:
                     ref_contents = selected_contents + [p.get("content", "") for p in picked]
                     max_sim = max(
@@ -559,7 +585,7 @@ class _MemoryRetriever(ABC):
         return picked
 
     @staticmethod
-    def _format_memory_time(created_at: str) -> str:
+    def format_memory_time(created_at: str) -> str:
         """将 ISO 时间戳转为简短的中文时长描述，例如 '3小时前'、'昨天'、'5天前'。"""
         if not created_at:
             return ""
@@ -681,7 +707,7 @@ class _MemoryRetriever(ABC):
 
         result_dicts = [dict(r) for r in rows]
         # 先按命中加权分筛选，再按 effective_importance 排序
-        result_dicts.sort(key=lambda r: (match_score(r), self._effective_importance(r)), reverse=True)
+        result_dicts.sort(key=lambda r: (match_score(r), self.effective_importance(r)), reverse=True)
         result_dicts = result_dicts[:limit]
         self.touch(result_dicts)
         return result_dicts
@@ -739,7 +765,7 @@ class _MemoryRetriever(ABC):
         demote_l1_ids = []
         for r in rows:
             r_dict = dict(r)
-            eff = self._effective_importance(r_dict)
+            eff = self.effective_importance(r_dict)
             if eff >= self._L2_DEMOTE_THRESHOLD:
                 continue
             if r["level"] == "L1":
@@ -813,7 +839,7 @@ class _MemoryRetriever(ABC):
             "SELECT id, importance, access_count, level, created_at, last_accessed_at "
             "FROM memories WHERE NOT (level='L1' AND importance = 5)"
         ).fetchall()
-        rows.sort(key=lambda r: self._effective_importance(dict(r)))
+        rows.sort(key=lambda r: self.effective_importance(dict(r)))
         ids_to_delete = [r["id"] for r in rows[:target_clear]]
         if ids_to_delete:
             placeholders = ",".join(["?"] * len(ids_to_delete))
@@ -875,8 +901,9 @@ class KeywordRetriever(_MemoryRetriever):
 
 class VectorRetriever(_MemoryRetriever):
 
-    def __init__(self, conn: sqlite3.Connection, dedup_threshold: float = 0.6):
-        super().__init__(conn, dedup_threshold)
+    def __init__(self, conn: sqlite3.Connection, lock: threading.RLock,
+                 dedup_threshold: float = 0.6):
+        super().__init__(conn, lock, dedup_threshold)
 
         from pet.brain.embedding_client import EmbeddingClient
         self._embedder = EmbeddingClient(
@@ -889,6 +916,10 @@ class VectorRetriever(_MemoryRetriever):
 
         self._create_vec_table()
         logger.info(f"[VectorRetriever] initialized, dim={self._dim}")
+
+    @property
+    def supports_vectors(self) -> bool:
+        return True
 
     def close(self):
         """释放数据库连接与嵌入客户端。"""
@@ -940,7 +971,7 @@ class VectorRetriever(_MemoryRetriever):
             )
             self._conn.commit()
 
-    def _generate_embedding(self, content: str):
+    def prepare_vector(self, content: str):
         """在锁外生成 embedding（网络 I/O），返回 vector 或 None。"""
         try:
             import time
@@ -956,6 +987,25 @@ class VectorRetriever(_MemoryRetriever):
         except Exception as e:
             logger.warning(f"[VectorRetriever] embedding 生成失败: {e}")
             return None
+
+    def apply_vector(self, memory_id: int, vector):
+        """写入或清除向量索引；调用方持锁，内部不 commit、不 rollback。"""
+        if vector is not None:
+            self._upsert_vector(memory_id, vector)
+        else:
+            # embedding 生成失败，降级为关键词检索
+            self._conn.execute(
+                "DELETE FROM memories_vec WHERE memory_id=?", (memory_id,))
+            self._conn.execute(
+                "UPDATE memories SET has_embedding=0 WHERE id=?", (memory_id,))
+
+    def delete_vectors(self, ids: list[int]):
+        """删除向量索引行；调用方持锁，内部不 commit、不 rollback。"""
+        if not ids:
+            return
+        placeholders = ",".join(["?"] * len(ids))
+        self._conn.execute(
+            f"DELETE FROM memories_vec WHERE memory_id IN ({placeholders})", ids)
 
     def _upsert_vector(self, memory_id: int, vector):
         """将预计算的 vector 写入 memories_vec（纯 DB 操作，不含网络 I/O）。"""
@@ -1005,7 +1055,7 @@ class VectorRetriever(_MemoryRetriever):
                 logger.info(f"[VectorRetriever] memory merged via keyword (sim:{similarity:.2f}): {content[:20]}...")
                 # 内容变更时补充更新向量（需 embedding，但不阻塞主流程）
                 if content_changed:
-                    vector = self._generate_embedding(content)
+                    vector = self.prepare_vector(content)
                     if vector is not None:
                         # 已在 self._lock 内，无需再次获取
                         self._upsert_vector(existing["id"], vector)
@@ -1024,7 +1074,7 @@ class VectorRetriever(_MemoryRetriever):
                 return
 
         # 阶段 2：关键词未命中 → 生成 embedding 做向量语义去重
-        vector = self._generate_embedding(content)
+        vector = self.prepare_vector(content)
 
         with self._lock:
             existing, similarity = self._find_similar_with_vector(content, keywords, vector)
@@ -1095,7 +1145,7 @@ class VectorRetriever(_MemoryRetriever):
 
     def find_similar(self, content: str, keywords: list[str]) -> Tuple[Optional[dict], float]:
         """公开接口：自行生成 embedding 后检索（独立调用时使用）。"""
-        vector = self._generate_embedding(content)
+        vector = self.prepare_vector(content)
         return self._find_similar_with_vector(content, keywords, vector)
 
     def query_by_text(self, text: str, limit: int = 3) -> list[dict]:
@@ -1132,7 +1182,7 @@ class VectorRetriever(_MemoryRetriever):
             now = datetime.now()
             def rerank_score(r):
                 sim = id_to_sim.get(r["id"], 0.0)
-                eff_imp = self._effective_importance(r) / 5.0
+                eff_imp = self.effective_importance(r) / 5.0
                 try:
                     age_hours = (now - datetime.fromisoformat(r.get("created_at", ""))).total_seconds() / 3600
                 except Exception:
@@ -1239,12 +1289,12 @@ class MemoryStore:
         if vec_ok:
             try:
                 logger.info("[MemoryStore] embedding config OK, initializing VectorRetriever")
-                return VectorRetriever(self._conn, dedup_threshold=dedup_threshold)
+                return VectorRetriever(self._conn, self._lock, dedup_threshold=dedup_threshold)
             except Exception as e:
                 logger.warning(f"[MemoryStore] VectorRetriever init failed: {e}, falling back to KeywordRetriever")
 
         logger.info(f"[MemoryStore] vector mode disabled ({', '.join(reasons)}), using KeywordRetriever")
-        return KeywordRetriever(self._conn, dedup_threshold=dedup_threshold)
+        return KeywordRetriever(self._conn, self._lock, dedup_threshold=dedup_threshold)
 
     def save(self, category, content, keywords, importance=3, level="L2"):
         return self._retriever.save(category, content, keywords, importance, level)
@@ -1260,28 +1310,26 @@ class MemoryStore:
         results = self._retriever.query_by_text(query, limit=limit)
         if results:
             ids = [r["id"] for r in results]
-            with self._retriever._lock:
+            with self._lock:
                 placeholders = ",".join(["?"] * len(ids))
                 # 仅 L1/L2 计数：避免 L3 期间累积的计数在升 L2 后被一次性兑现
-                self._retriever._conn.execute(
+                self._conn.execute(
                     f"UPDATE memories SET tool_hits = tool_hits + 1 "
                     f"WHERE id IN ({placeholders}) AND level IN ('L1','L2')",
                     ids
                 )
-                self._retriever._conn.commit()
+                self._conn.commit()
             self._retriever.mark_recalled(ids)
         return results
 
     def maintenance(self):
         """定期维护：记忆打分"""
-        with self._retriever._lock:
+        with self._lock:
             # 每 6 次 slow_tick 执行一次
             self._maintenance_skip += 1
             if self._maintenance_skip >= self._HEAVY_INTERVAL:
                 self._maintenance_skip = 0
-                self._retriever._demote_l2_to_l3()
-                self._retriever._promote_by_tool_hits()  # recall 工具检索反哺 importance
-                self._retriever.enforce_capacity()
+                self._retriever.maintain_levels()
 
 
     def list_memories(
@@ -1290,8 +1338,8 @@ class MemoryStore:
         page: int = 0, page_size: int = 50,
     ) -> tuple[list[dict], int]:
         """分页查询记忆，返回 (rows, total)；日期按 created_at 的闭区间筛选，格式非法时忽略该条件。"""
-        with self._retriever._lock:
-            conn = self._retriever._conn
+        with self._lock:
+            conn = self._conn
             where = "WHERE 1=1"
             params = []
 
@@ -1364,35 +1412,26 @@ class MemoryStore:
         # 先判断正文是否真的变了，避免 metadata-only 编辑触发 embedding
         content_changed = False
         vector = None
-        if content is not None and isinstance(self._retriever, VectorRetriever):
-            with self._retriever._lock:
-                old_row = self._retriever._conn.execute(
+        if content is not None and self._retriever.supports_vectors:
+            with self._lock:
+                old_row = self._conn.execute(
                     "SELECT content FROM memories WHERE id=?", (memory_id,)
                 ).fetchone()
             if old_row and old_row["content"] != content:
                 content_changed = True
                 # embedding 网络 I/O 在锁外执行，不阻塞后台检索
-                vector = self._retriever._generate_embedding(content)
+                vector = self._retriever.prepare_vector(content)
 
-        with self._retriever._lock:
-            self._retriever._conn.execute(
+        with self._lock:
+            self._conn.execute(
                 f"UPDATE memories SET {', '.join(parts)} WHERE id = ?",
                 params,
             )
-            if content_changed and isinstance(self._retriever, VectorRetriever):
-                if vector is not None:
-                    self._retriever._upsert_vector(memory_id, vector)
-                else:
-                    # embedding 生成失败，降级为关键词检索
-                    self._retriever._conn.execute(
-                        "DELETE FROM memories_vec WHERE memory_id=?", (memory_id,)
-                    )
-                    self._retriever._conn.execute(
-                        "UPDATE memories SET has_embedding=0 WHERE id=?", (memory_id,)
-                    )
-            self._retriever._conn.commit()
+            if content_changed:
+                self._retriever.apply_vector(memory_id, vector)
+            self._conn.commit()
             # commit 成功后才记日志，确保没有虚报
-            if content_changed and isinstance(self._retriever, VectorRetriever):
+            if content_changed:
                 if vector is not None:
                     logger.info(f"[MemoryStore] 向量索引已重建: memory#{memory_id}")
                 else:
@@ -1406,19 +1445,16 @@ class MemoryStore:
         if not ids:
             return
         placeholders = ",".join(["?"] * len(ids))
-        with self._retriever._lock:
-            self._retriever._conn.execute(
+        with self._lock:
+            self._conn.execute(
                 f"DELETE FROM memories WHERE id IN ({placeholders})", ids
             )
-            if isinstance(self._retriever, VectorRetriever):
-                self._retriever._conn.execute(
-                    f"DELETE FROM memories_vec WHERE memory_id IN ({placeholders})", ids
-                )
-            self._retriever._conn.commit()
+            self._retriever.delete_vectors(ids)
+            self._conn.commit()
 
-    def get_effective_importance(self, row: dict) -> float:
+    def geteffective_importance(self, row: dict) -> float:
         """查询一条记忆的有效重要性。"""
-        return self._retriever._effective_importance(row)
+        return self._retriever.effective_importance(row)
 
     def random_events(self, limit: int = 1, exclude_ids: Optional[set] = None) -> list[dict]:
         """随机取 event 类记忆，条数至多 limit；只读，不 touch、不计召回冷却。"""
@@ -1431,8 +1467,8 @@ class MemoryStore:
             params.extend(exclude_ids)
         picked: list[dict] = []
         seen: set[int] = set()
-        with self._retriever._lock:
-            seeds = self._retriever._conn.execute(
+        with self._lock:
+            seeds = self._conn.execute(
                 f"SELECT id, content, keywords, created_at FROM memories WHERE {where} "
                 f"ORDER BY RANDOM() LIMIT ?",
                 params + [limit],
@@ -1454,7 +1490,7 @@ class MemoryStore:
         where = ("category = 'event' AND ("
                  + " OR ".join(["keywords LIKE ? ESCAPE '\\'"] * len(kws)) + ")")
         params: list = [f"%{_escape_like(k)}%" for k in kws]
-        rows = self._retriever._conn.execute(
+        rows = self._conn.execute(
             f"SELECT id, content, keywords, created_at FROM memories "
             f"WHERE {where} ORDER BY created_at DESC, id DESC LIMIT 20",
             params,
@@ -1467,8 +1503,8 @@ class MemoryStore:
 
     def latest_merge_marker(self) -> Optional[str]:
         """最新一条可汇总记忆（event/conversation）的标记（时间 + id）。"""
-        with self._retriever._lock:
-            row = self._retriever._conn.execute(
+        with self._lock:
+            row = self._conn.execute(
                 f"SELECT created_at, id FROM memories WHERE {_MERGE_CATEGORY_WHERE} "
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
                 MEMORY_MERGE_CATEGORIES,
@@ -1478,8 +1514,8 @@ class MemoryStore:
 
     def pending_merge_items(self, marker: Optional[str]) -> tuple[int, Optional[str]]:
         """统计 marker 之后可汇总记忆的条数，同时返回当前最新 marker；按 (created_at, id) 比较。"""
-        with self._retriever._lock:
-            conn = self._retriever._conn
+        with self._lock:
+            conn = self._conn
             row = conn.execute(
                 f"SELECT created_at, id FROM memories WHERE {_MERGE_CATEGORY_WHERE} "
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -1506,8 +1542,8 @@ class MemoryStore:
 
     def list_merge_candidates(self) -> list[dict]:
         """全部可汇总记忆（event 与 conversation，按创建时间倒序）。"""
-        with self._retriever._lock:
-            rows = self._retriever._conn.execute(
+        with self._lock:
+            rows = self._conn.execute(
                 "SELECT id, category, content, keywords, importance, level, created_at "
                 f"FROM memories WHERE {_MERGE_CATEGORY_WHERE} "
                 "ORDER BY created_at DESC, id DESC",
@@ -1522,8 +1558,8 @@ class MemoryStore:
         applied = 0
         created: list[tuple[int, str]] = []
         now_iso = datetime.now().isoformat()
-        with self._retriever._lock:
-            conn = self._retriever._conn
+        with self._lock:
+            conn = self._conn
             try:
                 for ids, summary in groups:
                     members = [by_id[i] for i in ids if i in by_id]
@@ -1555,9 +1591,7 @@ class MemoryStore:
                         (summary, ",".join(keywords), importance, level, newest, now_iso))
                     new_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
                     conn.execute(f"DELETE FROM memories WHERE id IN ({marks})", deleted)
-                    if isinstance(self._retriever, VectorRetriever):
-                        conn.execute(
-                            f"DELETE FROM memories_vec WHERE memory_id IN ({marks})", deleted)
+                    self._retriever.delete_vectors(deleted)
                     logger.info(f"[MemoryMerge] #{new_id} ← {deleted}：{_excerpt(summary)}")
                     created.append((new_id, summary))
                     applied += 1
@@ -1575,7 +1609,7 @@ class MemoryStore:
 
     def format_memory_time(self, created_at: str) -> str:
         """记忆时间戳 →「3小时前」这类简短描述。"""
-        return self._retriever._format_memory_time(created_at)
+        return self._retriever.format_memory_time(created_at)
 
     def close(self):
         global _MEMORY_STORE

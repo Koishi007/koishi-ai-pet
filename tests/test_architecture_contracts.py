@@ -951,13 +951,7 @@ ALLOWLIST: dict[str, list[Debt]] = {
         Debt(("pet/voice/xunfei_stt.py", "PySide6"),
              "识别结果经 Qt 信号回传", f"{ARCH_DOC} §11.12、§11.15"),
     ],
-    "ARCH006":
-        _sym("pet/brain/memory.py", "self._retriever",
-               ["_conn", "_lock", "_effective_importance", "_format_memory_time",
-                "_demote_l2_to_l3", "_promote_by_tool_hits", "_generate_embedding",
-                "_upsert_vector"],
-               "MemoryStore 直捅 _MemoryRetriever 内部（存储与检索分层不彻底）",
-               f"{ARCH_DOC} §11.14"),
+    "ARCH006": [],
     "ARCH007": [],
     "ARCH008": [],
     "ARCH009": [

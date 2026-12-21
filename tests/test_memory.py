@@ -75,16 +75,16 @@ class TestDecayAndLevels:
     def test_permanent_memory_does_not_decay(self, retriever):
         old = (datetime.now() - timedelta(days=365)).isoformat()
         row = {"level": "L1", "importance": 5, "created_at": old}
-        assert retriever._effective_importance(row) == pytest.approx(5.0)
+        assert retriever.effective_importance(row) == pytest.approx(5.0)
 
     def test_temporary_memory_decays_with_age(self, retriever):
         fresh = {"level": "L2", "importance": 3, "created_at": datetime.now().isoformat()}
         stale = {"level": "L2", "importance": 3,
                  "created_at": (datetime.now() - timedelta(days=28)).isoformat()}
-        assert retriever._effective_importance(stale) < retriever._effective_importance(fresh)
+        assert retriever.effective_importance(stale) < retriever.effective_importance(fresh)
 
     def test_missing_created_at_returns_base(self, retriever):
-        assert retriever._effective_importance({"level": "L2", "importance": 4}) == 4
+        assert retriever.effective_importance({"level": "L2", "importance": 4}) == 4
 
     def test_recall_bonus_only_after_access(self, retriever):
         assert retriever._recency_factor({}) == 1.0
@@ -94,7 +94,7 @@ class TestDecayAndLevels:
     def test_effective_importance_capped_at_five(self, retriever):
         row = {"level": "L1", "importance": 5,
                "last_accessed_at": datetime.now().isoformat()}
-        assert retriever._effective_importance(row) <= 5.0
+        assert retriever.effective_importance(row) <= 5.0
 
 
 class TestSaveFromLine:
@@ -213,8 +213,8 @@ class TestRandomEvents:
     def test_marker_orders_by_id_on_same_timestamp(self, store):
         store.save("event", "甲事件", ["甲"], 3, "L2")
         store.save("event", "乙事件", ["乙"], 3, "L2")
-        with store._retriever._lock:
-            conn = store._retriever._conn
+        with store._lock:
+            conn = store._conn
             conn.execute("UPDATE memories SET created_at = '2026-10-19T10:00:00'")
             conn.commit()
             newest_id = conn.execute(
@@ -253,3 +253,40 @@ class TestRandomEvents:
 
     def test_format_memory_time_delegates(self, store):
         assert store.format_memory_time("") == ""
+
+
+class TestStoreLockOwnership:
+    def test_store_and_retriever_share_one_lock(self, case_db_path):
+        store = MemoryStore(db_path=str(case_db_path))
+        assert store._lock is store._retriever._lock
+        assert store._conn is store._retriever._conn
+
+    def test_keyword_update_skips_vector_prepare(self, case_db_path, monkeypatch):
+        store = MemoryStore(db_path=str(case_db_path))
+        store.save("event", "旧内容", ["旧"], 3, "L2")
+        memory_id = store.list_memories()[0][0]["id"]
+        calls = []
+        monkeypatch.setattr(
+            store._retriever, "prepare_vector",
+            lambda content: calls.append(content))
+        store.update_memory(memory_id, content="新内容")
+        assert calls == []
+        assert store.list_memories()[0][0]["content"] == "新内容"
+
+    def test_vector_failure_applies_none_after_content_update(
+            self, case_db_path, monkeypatch):
+        store = MemoryStore(db_path=str(case_db_path))
+        store.save("event", "旧内容", ["旧"], 3, "L2")
+        memory_id = store.list_memories()[0][0]["id"]
+        monkeypatch.setattr(
+            type(store._retriever), "supports_vectors",
+            property(lambda self: True))
+        monkeypatch.setattr(
+            store._retriever, "prepare_vector", lambda content: None)
+        applied = []
+        monkeypatch.setattr(
+            store._retriever, "apply_vector",
+            lambda mid, vector: applied.append((mid, vector)))
+        store.update_memory(memory_id, content="新内容")
+        assert applied == [(memory_id, None)]
+        assert store.list_memories()[0][0]["content"] == "新内容"
