@@ -410,6 +410,9 @@ class PetActions(QObject):
     def cheer(self, *_, **_kw):
         self._anim.play("cheer")
 
+    def hum(self, *_, **_kw):
+        self._anim.play("hum")
+
     def waiting(self, duration=None):
         self._anim.play("waiting", duration=duration)
 

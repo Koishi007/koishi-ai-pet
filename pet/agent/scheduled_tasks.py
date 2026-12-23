@@ -27,6 +27,7 @@ _ACTION_PARTICLES: dict[str, tuple[str, int]] = {
     "sleep":        ("zzz", 3),
     "bathing":      ("bubbles", 3),
     "daze":         ("bubbles", 3),
+    "hum":          ("notes", 2),
     "dejected":     ("spiral", 2),
 }
 

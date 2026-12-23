@@ -1,0 +1,8 @@
+{
+  "desc": "哼歌摇晃",
+  "tick_counts": 75,
+  "frame_ratios": [0.5, 0.5],
+  "loop": false,
+  "breath": { "amplitude": 2, "period_ticks": 40 },
+  "note": "单次播放约 5 秒；第二帧为第一帧镜像；配音符粒子"
+}

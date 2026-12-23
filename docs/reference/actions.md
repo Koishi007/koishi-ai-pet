@@ -49,6 +49,7 @@
 | `hug` | 无参数 | 张开双手求抱抱 | `Action: hug` |
 | `stare` | 无参数 | 盯着看，专注地注视某处 | `Action: stare` |
 | `cheer` | 无参数 | 给用户加油打气 | `Action: cheer` |
+| `hum` | 无参数 | 哼着歌左右摇晃 | `Action: hum` |
 | `sit` | 10-216秒 | 坐下 | `Action: sit 108` |
 | `daze` | 10-216秒 | 神游发呆，什么都不想地放空 | `Action: daze 108` |
 | `thinking` | 5-108秒 | 沉思 | `Action: thinking 54` |
@@ -71,7 +72,7 @@
 这段文本被 `_Lazy` 缓存（首次求值后不再重算，保 system 前缀稳定）；改完 `settings.json` 里与调度相关的项后，设置界面会调用 `invalidate_action_section()` 让它按新配置重算。
 
 ```text
-[可用动作] 共 25 个
+[可用动作] 共 26 个
 - drive [移动] [direction=left/right distance>=0] 骑小电驴 | 示例: drive right 800
 - walk [移动] [direction=left/right distance>=0（按 50px 步进）] 行走 | 示例: walk right 800
 - bounce [移动] [direction=left/right distance=0-800 height>0] 跳跃 | 示例: bounce right 400 200
@@ -87,6 +88,7 @@
 - hug [驻留] 无参数 张开双手求抱抱
 - stare [驻留] 无参数 盯着看，专注地注视某处
 - cheer [驻留] 无参数 给用户加油打气
+- hum [驻留] 无参数 哼着歌左右摇晃
 - sit [驻留] [10-216秒] 坐下 | 示例: sit 108
 - daze [驻留] [10-216秒] 神游发呆，什么都不想地放空 | 示例: daze 108
 - thinking [驻留] [5-108秒] 沉思 | 示例: thinking 54

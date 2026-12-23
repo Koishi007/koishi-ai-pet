@@ -193,6 +193,13 @@ def _build_duration_registry() -> dict[str, ActionDef]:
             params=[],
             usage_example="Action: cheer",
         ),
+        "hum": ActionDef(
+            name="hum",
+            category="驻留",
+            description="哼着歌左右摇晃",
+            params=[],
+            usage_example="Action: hum",
+        ),
     }
 
     # 动态生成带 duration 参数的动作
