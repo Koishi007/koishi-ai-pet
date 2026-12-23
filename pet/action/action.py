@@ -340,6 +340,9 @@ class PetActions(QObject):
     def sit(self, duration=None):
         self._anim.play("sit", duration=duration)
 
+    def daze(self, duration=None):
+        self._anim.play("daze", duration=duration)
+
     def sleep(self, duration=None):
         self._anim.play(self._asset("sleep"), duration=duration)
 

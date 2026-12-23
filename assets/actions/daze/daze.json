@@ -1,0 +1,8 @@
+{
+  "desc": "神游发呆",
+  "tick_counts": 90,
+  "frame_ratios": [0.85, 0.15],
+  "loop": true,
+  "breath": { "amplitude": 2, "period_ticks": 60 },
+  "note": "6s一个慢眨眼周期，闭眼约0.9s；呼吸4s一个来回"
+}

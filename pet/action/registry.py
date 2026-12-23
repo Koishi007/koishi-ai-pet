@@ -29,6 +29,7 @@ def edge_asset(name: str) -> str:
 # 动作时长参数定义：(名称, 最小秒数, 占 target_sequence_duration 的比例)
 _DURATION_ACTION_DEFS = {
     "sit":          (10, 0.4),
+    "daze":         (10, 0.4),
     "thinking":     ( 5, 0.2),
     "sleep":        (10, 0.4),
     "calling":      ( 5, 0.2),
@@ -200,6 +201,7 @@ def _build_duration_registry() -> dict[str, ActionDef]:
         dur = default_duration(name)
         desc_map = {
             "sit": "坐下",
+            "daze": "神游发呆，什么都不想地放空",
             "sleep": "睡觉",
             "thinking": "沉思",
             "calling": "给用户打电话，也许能让用户注意你关心你陪你玩",

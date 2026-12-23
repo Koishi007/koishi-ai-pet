@@ -30,6 +30,7 @@ class Vitals(QObject):
     ACTION_VITALS_DELTA: dict[str, tuple[float, float]] = {
         "sleep":        (-0.003, +0.15),
         "sit":          (-0.003, 0),
+        "daze":         (-0.003, +0.03),
         "thinking":     (-0.003, -0.005),
         "look_around":  (-0.003, -0.005),
         "walk":         (-0.008, -0.05),
