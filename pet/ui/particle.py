@@ -271,6 +271,24 @@ def _spawn_bubbles(cx: float, cy: float) -> list[Particle]:
     return particles
 
 
+def _spawn_ellipsis(cx: float, cy: float) -> list[Particle]:
+    """发呆省略号：三个小圆点斜向上递增排开，缓慢上飘。"""
+    particles = []
+    for i in range(3):
+        particles.append(Particle(
+            x=cx + 18 + i * 17,
+            y=cy - i * 10,
+            vx=0.18,
+            vy=-0.28,
+            gravity=-0.005,
+            lifetime=2600 + i * 300,
+            size=4 + i * 1.6,
+            color=QColor(150, 120, 230, 220),
+            shape="circle",
+        ))
+    return particles
+
+
 # 鱼 emoji：字号与食物 emoji 保持一致（见 pet/ui/food_window.py 的 36pt）
 _FISH_TEXT_SIZE = 36
 _FISH_RISE_SPEED = 1.4    # px/tick，匀速上浮
@@ -306,6 +324,7 @@ _SPAWNERS: dict[str, Callable[[float, float], list[Particle]]] = {
     "bubbles": _spawn_bubbles,
     "question_marks": _spawn_question_marks,
     "spiral": _spawn_spiral,
+    "ellipsis": _spawn_ellipsis,
     "fish": _spawn_fish,
 }
 
@@ -457,6 +476,7 @@ class ParticleWidget(QWidget):
         "bubbles": 1 / 4,
         "question_marks": 1 / 4,
         "spiral": 1 / 4,
+        "ellipsis": 1 / 4,
         "fish":   1 / 4,
         "zzz":    1 / 2,
     }
