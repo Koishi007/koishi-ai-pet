@@ -1,8 +1,8 @@
 {
   "desc": "打喷嚏",
-  "tick_counts": 60,
+  "tick_counts": 45,
   "frame_ratios": [0.4, 0.25, 0.35],
   "loop": false,
   "breath": { "amplitude": 2, "period_ticks": 40 },
-  "note": "单次播放约 4 秒；蓄势、喷出、揉鼻子恢复三帧；配星星粒子"
+  "note": "单次播放约 3 秒；蓄势、喷出、揉鼻子恢复三帧；配星星粒子"
 }

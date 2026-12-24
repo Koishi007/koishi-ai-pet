@@ -24,7 +24,7 @@
 | `finger_heart` | 1 | 0.01 |
 | `bathing` | 20 | 0.5 |
 | `waiting` | 5 | 0.2 |
-| `sway_up` | 10 | 0.4 |
+| `sway_up` | 6 | 0.02 |
 
 ## 移动
 
@@ -60,7 +60,7 @@
 | `finger_heart` | 1-6秒 | 表达喜欢的比心 | `Action: finger_heart 2` |
 | `bathing` | 20-270秒 | 放松地泡澡 | `Action: bathing 135` |
 | `waiting` | 5-108秒 | 举着沙漏等待，等人回复或等一段时间过去 | `Action: waiting 54` |
-| `sway_up` | 10-216秒 | 开心地高举双手左右摇摆 | `Action: sway_up 108` |
+| `sway_up` | 6-12秒 | 开心地高举双手左右摇摆 | `Action: sway_up 6` |
 
 ## 显隐
 
@@ -101,7 +101,7 @@
 - finger_heart [驻留] [1-6秒] 表达喜欢的比心 | 示例: finger_heart 2
 - bathing [驻留] [20-270秒] 放松地泡澡 | 示例: bathing 135
 - waiting [驻留] [5-108秒] 举着沙漏等待，等人回复或等一段时间过去 | 示例: waiting 54
-- sway_up [驻留] [10-216秒] 开心地高举双手左右摇摆 | 示例: sway_up 108
+- sway_up [驻留] [6-12秒] 开心地高举双手左右摇摆 | 示例: sway_up 6
 - fade_in [显隐] 无参数 显示自己的身形
 - fade_out [显隐] 无参数 突然消失不见
 ```

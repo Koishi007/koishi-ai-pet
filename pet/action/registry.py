@@ -36,7 +36,7 @@ _DURATION_ACTION_DEFS = {
     "finger_heart": ( 1, 0.01),
     "bathing":      ( 20, 0.5),
     "waiting":      ( 5, 0.2),
-    "sway_up":      (10, 0.4),
+    "sway_up":      ( 6, 0.02),
 }
 
 # 动作序列总时长占调度间隔的比例
