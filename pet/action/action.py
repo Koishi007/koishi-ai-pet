@@ -413,6 +413,12 @@ class PetActions(QObject):
     def hum(self, *_, **_kw):
         self._anim.play("hum")
 
+    def sneeze(self, *_, **_kw):
+        self._anim.play("sneeze")
+
+    def sway_up(self, duration=None):
+        self._anim.play("sway_up", duration=duration)
+
     def waiting(self, duration=None):
         self._anim.play("waiting", duration=duration)
 

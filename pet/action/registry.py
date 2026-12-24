@@ -36,6 +36,7 @@ _DURATION_ACTION_DEFS = {
     "finger_heart": ( 1, 0.01),
     "bathing":      ( 20, 0.5),
     "waiting":      ( 5, 0.2),
+    "sway_up":      (10, 0.4),
 }
 
 # 动作序列总时长占调度间隔的比例
@@ -200,6 +201,13 @@ def _build_duration_registry() -> dict[str, ActionDef]:
             params=[],
             usage_example="Action: hum",
         ),
+        "sneeze": ActionDef(
+            name="sneeze",
+            category="驻留",
+            description="不经意地打个喷嚏",
+            params=[],
+            usage_example="Action: sneeze",
+        ),
     }
 
     # 动态生成带 duration 参数的动作
@@ -215,6 +223,7 @@ def _build_duration_registry() -> dict[str, ActionDef]:
             "finger_heart": "表达喜欢的比心",
             "bathing": "放松地泡澡",
             "waiting": "举着沙漏等待，等人回复或等一段时间过去",
+            "sway_up": "开心地高举双手左右摇摆",
         }
         result[name] = ActionDef(
             name=name,

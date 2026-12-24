@@ -1,0 +1,8 @@
+{
+  "desc": "高举双手左右摇摆",
+  "tick_counts": 45,
+  "frame_ratios": [0.5, 0.5],
+  "loop": true,
+  "breath": { "amplitude": 2, "period_ticks": 30 },
+  "note": "循环播放，3 秒一个来回；第二帧为第一帧镜像；配星星粒子"
+}

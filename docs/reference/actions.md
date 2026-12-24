@@ -24,6 +24,7 @@
 | `finger_heart` | 1 | 0.01 |
 | `bathing` | 20 | 0.5 |
 | `waiting` | 5 | 0.2 |
+| `sway_up` | 10 | 0.4 |
 
 ## 移动
 
@@ -50,6 +51,7 @@
 | `stare` | 无参数 | 盯着看，专注地注视某处 | `Action: stare` |
 | `cheer` | 无参数 | 给用户加油打气 | `Action: cheer` |
 | `hum` | 无参数 | 哼着歌左右摇晃 | `Action: hum` |
+| `sneeze` | 无参数 | 不经意地打个喷嚏 | `Action: sneeze` |
 | `sit` | 10-216秒 | 坐下 | `Action: sit 108` |
 | `daze` | 10-216秒 | 神游发呆，什么都不想地放空 | `Action: daze 108` |
 | `thinking` | 5-108秒 | 沉思 | `Action: thinking 54` |
@@ -58,6 +60,7 @@
 | `finger_heart` | 1-6秒 | 表达喜欢的比心 | `Action: finger_heart 2` |
 | `bathing` | 20-270秒 | 放松地泡澡 | `Action: bathing 135` |
 | `waiting` | 5-108秒 | 举着沙漏等待，等人回复或等一段时间过去 | `Action: waiting 54` |
+| `sway_up` | 10-216秒 | 开心地高举双手左右摇摆 | `Action: sway_up 108` |
 
 ## 显隐
 
@@ -72,7 +75,7 @@
 这段文本被 `_Lazy` 缓存（首次求值后不再重算，保 system 前缀稳定）；改完 `settings.json` 里与调度相关的项后，设置界面会调用 `invalidate_action_section()` 让它按新配置重算。
 
 ```text
-[可用动作] 共 26 个
+[可用动作] 共 28 个
 - drive [移动] [direction=left/right distance>=0] 骑小电驴 | 示例: drive right 800
 - walk [移动] [direction=left/right distance>=0（按 50px 步进）] 行走 | 示例: walk right 800
 - bounce [移动] [direction=left/right distance=0-800 height>0] 跳跃 | 示例: bounce right 400 200
@@ -89,6 +92,7 @@
 - stare [驻留] 无参数 盯着看，专注地注视某处
 - cheer [驻留] 无参数 给用户加油打气
 - hum [驻留] 无参数 哼着歌左右摇晃
+- sneeze [驻留] 无参数 不经意地打个喷嚏
 - sit [驻留] [10-216秒] 坐下 | 示例: sit 108
 - daze [驻留] [10-216秒] 神游发呆，什么都不想地放空 | 示例: daze 108
 - thinking [驻留] [5-108秒] 沉思 | 示例: thinking 54
@@ -97,6 +101,7 @@
 - finger_heart [驻留] [1-6秒] 表达喜欢的比心 | 示例: finger_heart 2
 - bathing [驻留] [20-270秒] 放松地泡澡 | 示例: bathing 135
 - waiting [驻留] [5-108秒] 举着沙漏等待，等人回复或等一段时间过去 | 示例: waiting 54
+- sway_up [驻留] [10-216秒] 开心地高举双手左右摇摆 | 示例: sway_up 108
 - fade_in [显隐] 无参数 显示自己的身形
 - fade_out [显隐] 无参数 突然消失不见
 ```
