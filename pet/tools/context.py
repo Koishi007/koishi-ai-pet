@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Callable
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,8 @@ class ToolContext:
         self._confirm_sink: Callable | None = None
         self._providers: dict[str, Callable] = {}
         self._local = threading.local()
+        self._async_lock = threading.Lock()
+        self._async_pending: dict[str, dict] = {}
 
     @property
     def current_call_id(self) -> str:
@@ -35,8 +38,82 @@ class ToolContext:
     def set_call_id(self, call_id: str) -> None:
         self._local.call_id = call_id
 
-    def complete_async(self, tool_call_id: str, brief: str, ok: bool = True):
-        """异步工具的完成回执：落成同 `tool_call_id` 的 `tool_result` 事件，返回该事件。"""
+    def set_cancel_check(self, cancel_check: Callable | None) -> None:
+        """登记当前工具调用线程的取消判断函数。"""
+        self._local.cancel_check = cancel_check
+
+    def cancelled(self) -> bool:
+        """当前工具调用是否已被取消。"""
+        check = getattr(self._local, "cancel_check", None)
+        if check is None:
+            return False
+        try:
+            return bool(check())
+        except Exception:
+            return False
+
+    def begin_async(self, tool_call_id: str) -> None:
+        """登记一次等待最终回执的异步调用。"""
+        if not tool_call_id:
+            return
+        with self._async_lock:
+            self._async_pending[tool_call_id] = {
+                "event": threading.Event(),
+                "receipt": None,
+                "abandoned": False,
+            }
+
+    def has_pending_async(self, tool_call_id: str) -> bool:
+        """该调用是否仍在等待异步回执。"""
+        if not tool_call_id:
+            return False
+        with self._async_lock:
+            slot = self._async_pending.get(tool_call_id)
+            return slot is not None and not slot.get("abandoned")
+
+    def wait_async(self, tool_call_id: str, timeout: float | None = None,
+                   cancel_check: Callable | None = None) -> dict | None:
+        """等待异步调用的最终回执；超时或被取消返回 None，迟到回执不再写事件。"""
+        with self._async_lock:
+            slot = self._async_pending.get(tool_call_id)
+        if slot is None:
+            return None
+        deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
+        try:
+            while not slot["event"].wait(0.05):
+                if cancel_check is not None:
+                    try:
+                        if cancel_check():
+                            with self._async_lock:
+                                slot["abandoned"] = True
+                            return None
+                    except Exception:
+                        pass
+                if deadline is not None and time.monotonic() >= deadline:
+                    with self._async_lock:
+                        slot["abandoned"] = True
+                    return None
+            with self._async_lock:
+                self._async_pending.pop(tool_call_id, None)
+                return slot["receipt"]
+        except BaseException:
+            with self._async_lock:
+                slot["abandoned"] = True
+            raise
+
+    def complete_async(self, tool_call_id: str, brief: str, ok: bool = True,
+                       *, output: dict | None = None):
+        """异步工具完成回执：有等待者时交出最终输出；已放弃的迟到回执只丢弃，否则落成 `tool_result` 事件。"""
+        with self._async_lock:
+            slot = self._async_pending.get(tool_call_id)
+            if slot is not None:
+                if slot.get("abandoned"):
+                    self._async_pending.pop(tool_call_id, None)
+                    return None
+                if slot["receipt"] is None:
+                    slot["receipt"] = {"ok": bool(ok), "brief": brief, "output": output}
+                    slot["event"].set()
+                return None
         if not self._check_agent():
             return None
         if not tool_call_id:

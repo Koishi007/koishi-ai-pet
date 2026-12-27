@@ -15,9 +15,10 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-CLIENT_PROTOCOL_VERSION = "2025-06-18"
-_STDIO_VERSIONS = frozenset({"2024-11-05", "2025-03-26", "2025-06-18"})
-_HTTP_VERSIONS = frozenset({"2025-03-26", "2025-06-18"})
+CLIENT_PROTOCOL_VERSION = "2025-11-25"
+_STDIO_VERSIONS = frozenset({"2024-11-05", "2025-03-26", "2025-06-18",
+                              "2025-11-25"})
+_HTTP_VERSIONS = frozenset({"2025-03-26", "2025-06-18", "2025-11-25"})
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -44,26 +45,61 @@ def _log_notification(name: str, method: str) -> None:
         logger.info(f"[MCP] {name} 通知：{method}")
 
 
-def _inbound_reply(message: dict) -> dict | None:
-    """server 发起的请求必须回响应；通知返回 None。"""
+def _inbound_error(req_id, code: int, text: str) -> dict:
+    return {"jsonrpc": "2.0", "id": req_id,
+            "error": {"code": code, "message": text}}
+
+
+def _deliver(reply, payload: dict) -> None:
+    try:
+        reply(payload)
+    except Exception:
+        logger.warning("[MCP] 回复服务端请求失败", exc_info=True)
+
+
+def _serve_inbound(message: dict, handler, reply, name: str) -> bool:
+    """处理 server 发起的请求；返回 False 表示消息不是请求。"""
     if "id" not in message or "method" not in message:
-        return None
-    if message["method"] == "ping":
-        return {"jsonrpc": "2.0", "id": message["id"], "result": {}}
-    return {"jsonrpc": "2.0", "id": message["id"],
-            "error": {"code": -32601,
-                      "message": f"method not found: {message['method']}"}}
+        return False
+    req_id = message["id"]
+    method = message["method"]
+    if method == "ping":
+        _deliver(reply, {"jsonrpc": "2.0", "id": req_id, "result": {}})
+        return True
+    if handler is None:
+        _deliver(reply, _inbound_error(req_id, -32601,
+                                     f"method not found: {method}"))
+        return True
+
+    def work():
+        try:
+            result = handler(method, message.get("params") or {})
+        except Exception:
+            logger.warning(f"[MCP] {name} 处理服务端请求失败：{method}",
+                           exc_info=True)
+            payload = _inbound_error(req_id, -32603, f"{method} failed")
+        else:
+            payload = (_inbound_error(req_id, -32601,
+                                     f"method not found: {method}")
+                       if result is None
+                       else {"jsonrpc": "2.0", "id": req_id, "result": result})
+        _deliver(reply, payload)
+
+    threading.Thread(target=work, daemon=True,
+                     name=f"mcp-{name}-request").start()
+    return True
 
 
 class StdioTransport:
     """子进程 stdin/stdout 逐行 JSON，读线程分发入站消息。"""
 
     def __init__(self, name: str, command: str, args: list[str],
-                 env: dict[str, str]):
+                 env: dict[str, str], request_handler=None):
         self._name = name
         self._command = command
         self._args = args
         self._env = env
+        self._request_handler = request_handler
         self._proc: subprocess.Popen | None = None
         self._ids = itertools.count(1)
         self._pending: dict[int, tuple[threading.Event, dict]] = {}
@@ -162,12 +198,8 @@ class StdioTransport:
                 self._fail_pending("server 进程已退出")
 
     def _dispatch(self, message: dict) -> None:
-        reply = _inbound_reply(message)
-        if reply is not None:
-            try:
-                self._send(reply)
-            except McpError:
-                pass
+        if _serve_inbound(message, self._request_handler,
+                          self._send, self._name):
             return
         if "method" in message:
             _log_notification(self._name, message["method"])
@@ -207,10 +239,12 @@ class StdioTransport:
 class HttpTransport:
     """streamable HTTP：POST JSON-RPC，响应为 JSON 或 SSE 流。"""
 
-    def __init__(self, name: str, url: str, headers: dict[str, str]):
+    def __init__(self, name: str, url: str, headers: dict[str, str],
+                 request_handler=None):
         self._name = name
         self._url = url
         self._headers = headers
+        self._request_handler = request_handler
         self._ids = itertools.count(1)
         self._session_id = ""
         self.protocol_version = ""
@@ -244,7 +278,7 @@ class HttpTransport:
                    "Content-Type": "application/json", **self._headers}
         if self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
-        if self.protocol_version == "2025-06-18":
+        if self.protocol_version in ("2025-06-18", "2025-11-25"):
             headers["MCP-Protocol-Version"] = self.protocol_version
         return headers
 
@@ -282,6 +316,10 @@ class HttpTransport:
 
     def _read_sse(self, response, req_id, deadline: float) -> dict:
         data_lines: list[str] = []
+
+        def reply_to_server(payload: dict) -> None:
+            self._post_reply(payload, deadline)
+
         for line in response.iter_lines():
             if time.monotonic() > deadline:
                 raise McpError("等待响应超时")
@@ -296,9 +334,8 @@ class HttpTransport:
                 message = json.loads(payload)
             except json.JSONDecodeError:
                 continue
-            reply = _inbound_reply(message)
-            if reply is not None:
-                self._post_reply(reply, deadline)
+            if _serve_inbound(message, self._request_handler,
+                              reply_to_server, self._name):
                 continue
             if "method" in message:
                 _log_notification(self._name, message["method"])
@@ -331,16 +368,19 @@ class HttpTransport:
 class McpClient:
     """一个 server 的连接：握手、工具列表、工具调用。"""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, request_handler=None):
         self.cfg = cfg
         self.server_info: dict = {}
         self.protocol_version = ""
+        self._request_handler = request_handler
         if cfg.url:
-            self._transport = HttpTransport(cfg.name, cfg.url, cfg.headers)
+            self._transport = HttpTransport(cfg.name, cfg.url, cfg.headers,
+                                            request_handler=request_handler)
             self._versions = _HTTP_VERSIONS
         else:
             self._transport = StdioTransport(
-                cfg.name, cfg.command, cfg.args, cfg.env)
+                cfg.name, cfg.command, cfg.args, cfg.env,
+                request_handler=request_handler)
             self._versions = _STDIO_VERSIONS
 
     @property
@@ -366,9 +406,11 @@ class McpClient:
             raise
 
     def _initialize(self, timeout: float | None = None) -> None:
+        capabilities = ({"elicitation": {"form": {}}}
+                        if self._request_handler else {})
         result = self._transport.request("initialize", {
             "protocolVersion": CLIENT_PROTOCOL_VERSION,
-            "capabilities": {},
+            "capabilities": capabilities,
             "clientInfo": {"name": "koishi-ai-pet",
                            "version": _client_version()},
         }, timeout if timeout is not None else self.cfg.connect_timeout_s)

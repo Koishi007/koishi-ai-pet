@@ -37,6 +37,7 @@ from pet.file_intake import KIND_LABELS, load_image, load_text
 from pet.config import config
 from pet.auto_start import set_auto_start
 from pet.crash_reporter import get_guard
+from pet.log_utils import install_base64_log_filter
 from pet.relaunch import spawn_relaunch
 from pet.self_update import apply_pending_update_scripts
 from pet.single_instance import SingleInstanceGuard
@@ -170,6 +171,7 @@ def _warn_already_running() -> None:
 
 
 def main():
+    install_base64_log_filter()
     settings_hooks.bind(EmbeddingClient, invalidate_action_section,
                         lambda: _hotkey_mgr.reload() if _hotkey_mgr else None)
     logging.basicConfig(

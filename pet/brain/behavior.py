@@ -669,6 +669,16 @@ class _BehaviorToolSession:
         self._behavior = behavior
         self._cancel_check = cancel_check
 
+    def cancelled(self) -> bool:
+        """当前工具调用是否已被新请求取消。"""
+        check = getattr(self, "_cancel_check", None)
+        if check is None:
+            return False
+        try:
+            return bool(check())
+        except Exception:
+            return False
+
     @property
     def has_vision(self):
         return self._behavior.has_vision

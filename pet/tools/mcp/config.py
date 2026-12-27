@@ -32,6 +32,8 @@ class ServerConfig:
     connect_timeout_s: float = 30.0
     confirm: str = "annotations"
     confirm_required: list[str] = field(default_factory=list)
+    keywords: list[str] = field(default_factory=list)
+    guide: str = ""
     error: str = ""
 
     @property
@@ -94,6 +96,13 @@ def _parse_one(name: str, entry, taken_names: set[str]) -> ServerConfig:
     raw_required = entry.get("confirm_required") or []
     cfg.confirm_required = ([str(m) for m in raw_required]
                             if isinstance(raw_required, list) else [])
+    raw_keywords = entry.get("keywords") or []
+    if isinstance(raw_keywords, list):
+        cfg.keywords = [text for text in (str(k).strip() for k in raw_keywords)
+                        if text]
+    raw_guide = entry.get("guide")
+    if isinstance(raw_guide, str):
+        cfg.guide = raw_guide.strip()
 
     if not _NAME_RE.match(name) or "__" in name or len(name) > 32:
         cfg.error = "server 名不合规"
