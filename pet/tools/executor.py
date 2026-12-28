@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -147,17 +148,17 @@ class ToolResult:
 
 class ToolExecutor:
 
-    def execute(self, calls: list[ToolCall]) -> list[ToolResult]:
+    def execute(self, calls: list[ToolCall], cancel_check=None) -> list[ToolResult]:
         results = []
         for call in calls:
-            results.append(self._execute_one(call))
+            results.append(self._execute_one(call, cancel_check))
         return results
 
-    def execute_one(self, call: ToolCall) -> ToolResult:
+    def execute_one(self, call: ToolCall, cancel_check=None) -> ToolResult:
         """执行单个工具调用（带超时与参数校验）。"""
-        return self._execute_one(call)
+        return self._execute_one(call, cancel_check)
 
-    def _execute_one(self, call: ToolCall) -> ToolResult:
+    def _execute_one(self, call: ToolCall, cancel_check=None) -> ToolResult:
         method = self._lookup_method(call.name)
         if method is None:
             logger.warning(f"[ToolExecutor] unknown tool: {call.name}")
@@ -171,20 +172,25 @@ class ToolExecutor:
 
         try:
             box: dict[str, Any] = {}
+            deadline = time.monotonic() + method.timeout
 
             def _runner() -> None:
                 # 子线程异常写入 box，BaseException 一并捕获
                 TOOL_CTX.set_call_id(call.id)
+                TOOL_CTX.set_cancel_check(cancel_check)
+                TOOL_CTX.set_call_deadline(deadline)
                 try:
                     box["data"] = method.handler(**validated_args)
                 except BaseException as exc:
                     box["error"] = exc
                 finally:
                     TOOL_CTX.set_call_id("")
+                    TOOL_CTX.set_cancel_check(None)
+                    TOOL_CTX.set_call_deadline(None)
 
             worker = threading.Thread(target=_runner, daemon=True)
             worker.start()
-            worker.join(timeout=method.timeout)
+            worker.join(timeout=max(0.0, deadline - time.monotonic()))
 
             if worker.is_alive():
                 # 超时：守护线程仍在后台运行，不阻塞返回
@@ -196,6 +202,34 @@ class ToolExecutor:
                 raise box["error"]
 
             data = box.get("data")
+            if call.id and TOOL_CTX.has_pending_async(call.id):
+                receipt = TOOL_CTX.wait_async(
+                    call.id,
+                    timeout=max(0.0, deadline - time.monotonic()),
+                    cancel_check=cancel_check)
+                if receipt is None:
+                    if cancel_check is not None and cancel_check():
+                        logger.info(f"[ToolExecutor] {call.name} 等待最终回执时被取消")
+                        return ToolResult(name=call.name, error_code="cancelled",
+                                          error_message="工具调用被新请求取消")
+                    logger.warning(f"[ToolExecutor] {call.name} 等待最终回执超时")
+                    return ToolResult(name=call.name, error_code="timeout",
+                                      error_message=f"等待工具最终结果超时（{method.timeout}s）")
+                if receipt.get("ok"):
+                    data = receipt.get("output")
+                    if data is None:
+                        return ToolResult(name=call.name, error_code="handler_error",
+                                          error_message="异步工具没有返回最终输出")
+                else:
+                    failed = receipt.get("output")
+                    if isinstance(failed, dict) and failed.get("error"):
+                        return ToolResult(name=call.name,
+                                          error_code=str(failed.get("code") or "tool_error"),
+                                          error_message=str(failed["error"]),
+                                          hint=str(failed.get("hint") or ""))
+                    return ToolResult(name=call.name, error_code="handler_error",
+                                      error_message=str(receipt.get("brief") or "工具执行失败"))
+
             logger.info(f"[ToolExecutor] {call.name} -> {_log_preview(data)}")
             # 业务失败沿用 {"error": "..."} 的写法：转成错误通道，交给投影层统一渲染
             if isinstance(data, dict) and data.get("error") and not data.get("headline"):
@@ -212,6 +246,9 @@ class ToolExecutor:
             logger.error(f"[ToolExecutor] {call.name} failed: {e}")
             return ToolResult(name=call.name, error_code="handler_error",
                               error_message=str(e))
+        finally:
+            if call.id:
+                TOOL_CTX.abandon_async(call.id)
 
     @staticmethod
     def _lookup_method(full_name: str):
@@ -257,5 +294,3 @@ class ToolExecutor:
                 validated[key] = value
 
         return validated, ""
-
-

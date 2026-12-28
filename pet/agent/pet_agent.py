@@ -5,7 +5,7 @@ import threading
 import time
 import traceback
 from datetime import datetime
-from PySide6.QtCore import QObject, QThread, QThreadPool, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
 from pet.brain.behavior import Behavior
 from pet.brain.output import BehaviorOutput, CancelledError
@@ -214,6 +214,22 @@ class PetAgent(QObject):
         if config.SCHEDULER_AUTO_START_MID:
             self.trigger_once(5000)
 
+    def start_autonomous(self) -> bool:
+        """发起一轮自主决策；状态占用或脑线程未退出时跳过并返回 False。"""
+        ts = datetime.now().strftime("%H:%M:%S")
+        if not self.state_machine.try_transition(PetState.AUTONOMOUS):
+            logger.info(f"[{ts}] [PetAgent] [mid_tick] skipped (state={self.state_machine.state.value})")
+            return False
+        # 上个脑线程仍未退出时不再叠加新线程，避免线程堆积
+        if self.can_interrupt():
+            logger.info(f"[{ts}] [PetAgent] [mid_tick] skipped (brain thread still running)")
+            self.state_machine.transition(PetState.IDLE)
+            return False
+        pet_x, pet_y = (self._pet_window.x(), self._pet_window.y()) if self._pet_window else (0, 0)
+        snap = self.window_snapshot()  # 回调由 QTimer 在主线程触发，在此取快照
+        self._async_brain(self._autonomous_pipeline, pet_x, pet_y, snap)
+        return True
+
     def trigger_once(self, delay_ms: int = 2000, stream: bool = True,
                       screenshot: bool = True):
         logger.info(f"[PetAgent] trigger_once in {delay_ms}ms (stream={stream}, screenshot={screenshot})")
@@ -292,7 +308,7 @@ class PetAgent(QObject):
         if has_duration(name):
             if arg_list and isinstance(arg_list[0], int):
                 kw["duration"] = arg_list.pop(0)
-            else:
+            elif "duration" not in kw:
                 kw["duration"] = default_duration(name)
             logger.debug(f"[PetAgent] duration for '{name}': {kw['duration']}s")
         self.action_requested.emit(name, tuple(arg_list), kw)
@@ -906,5 +922,4 @@ class PetAgent(QObject):
             self.state_machine.transition(PetState.IDLE)
         logger.error(f"[PetAgent] ERROR: {msg}")
         self.behavior.reset_active_tool_groups()
-
 

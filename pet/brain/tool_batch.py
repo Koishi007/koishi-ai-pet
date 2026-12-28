@@ -6,7 +6,7 @@ import logging
 
 from pet.config import config
 from pet.brain.events import new_group_id
-from pet.tools.executor import ToolCall, ToolExecutor
+from pet.tools.executor import ToolCall, ToolExecutor, ToolResult
 from pet.tools.output import (RECORD_LIMIT, ImageBlock, render_failure, render_record,
                               render_text, render_turn, validate)
 from pet.tools.registry import TOOL_REGISTRY
@@ -52,11 +52,11 @@ def is_serial(full_name: str) -> bool:
 
 
 def execute_tool_batch(calls: list, executor: ToolExecutor, session,
-                       speak_aside=None, record=True) -> list[BatchResult]:
+                       speak_aside=None, record=True, cancel_check=None) -> list[BatchResult]:
     """执行一批工具调用：派发、执行、记账，返回每条结果。"""
     indices = list(range(len(calls)))
     order = sorted(indices)
-    results = _dispatch(calls, order, executor, session, speak_aside)
+    results = _dispatch(calls, order, executor, session, speak_aside, cancel_check)
     batches = [results[index] for index in sorted(results)]
     if record:
         _record(session, calls, order, {item.index: item for item in batches})
@@ -64,7 +64,7 @@ def execute_tool_batch(calls: list, executor: ToolExecutor, session,
 
 
 def _dispatch(calls: list, indices: list, executor: ToolExecutor, session,
-              speak_aside) -> dict:
+              speak_aside, cancel_check=None) -> dict:
     """执行一批调用，返回 {index: BatchResult}。"""
     has_stateful = any(is_serial(calls[index]["name"]) for index in indices)
     use_parallel = config.LLM_TOOL_PARALLEL and len(indices) > 1 and not has_stateful
@@ -73,7 +73,8 @@ def _dispatch(calls: list, indices: list, executor: ToolExecutor, session,
     if use_parallel:
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(indices)) as pool:
             futures = {
-                pool.submit(_exec_one, calls, index, executor, session, speak_aside): index
+                pool.submit(_exec_one, calls, index, executor, session, speak_aside,
+                            cancel_check): index
                 for index in indices
             }
             for future in concurrent.futures.as_completed(futures):
@@ -81,7 +82,7 @@ def _dispatch(calls: list, indices: list, executor: ToolExecutor, session,
                 results[item.index] = item
     else:
         for index in indices:
-            item = _exec_one(calls, index, executor, session, speak_aside)
+            item = _exec_one(calls, index, executor, session, speak_aside, cancel_check)
             results[item.index] = item
     return results
 
@@ -96,9 +97,15 @@ def _parse_args(raw) -> dict:
 
 
 def _exec_one(calls: list, index: int, executor: ToolExecutor, session,
-              speak_aside) -> BatchResult:
+              speak_aside, cancel_check=None) -> BatchResult:
     """执行单个调用：校验参数、跑 handler、校验输出契约、渲染失败视图。"""
     call_spec = calls[index]
+    if _cancelled(cancel_check):
+        result = ToolResult(name=call_spec["name"], error_code="cancelled",
+                            error_message="工具调用被新请求取消")
+        blocks = render_failure(call_spec["name"], result.error_code,
+                                result.error_message, failure_hint(result))
+        return BatchResult(index, call_spec, result, render_text(blocks), None)
     args = _parse_args(call_spec.get("arguments"))
     # 通用 aside 参数：模型调用工具时可带自言自语，播出后不传给 handler
     aside = args.pop("aside", None)
@@ -106,8 +113,12 @@ def _exec_one(calls: list, index: int, executor: ToolExecutor, session,
         logger.info(f"[ToolBatch] tool_call aside: {aside}")
         speak_aside(str(aside))
     try:
-        result = executor.execute_one(ToolCall(name=call_spec["name"], args=args,
-                                           id=call_spec.get("id", "")))
+        tool_call = ToolCall(name=call_spec["name"], args=args,
+                             id=call_spec.get("id", ""))
+        if cancel_check is None:
+            result = executor.execute_one(tool_call)
+        else:
+            result = executor.execute_one(tool_call, cancel_check=cancel_check)
     finally:
         if aside and speak_aside is not None:
             _end_aside(session)
@@ -136,6 +147,15 @@ def _exec_one(calls: list, index: int, executor: ToolExecutor, session,
         ]
     result.meta["record"] = render_record(definition, result.output)
     return BatchResult(index, call_spec, result, text or "操作已完成", aside)
+
+
+def _cancelled(cancel_check) -> bool:
+    if cancel_check is None:
+        return False
+    try:
+        return bool(cancel_check())
+    except Exception:
+        return False
 
 
 def _end_aside(session) -> None:

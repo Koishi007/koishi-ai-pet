@@ -14,7 +14,7 @@
 | `pet/action/action_queue.py` | 行为队列控制器。 | `ActionQueue` |
 | `pet/action/calling.py` | 来电通知：calling 动作开始时给用户弹一条系统通知 | `notify_call()` |
 | `pet/action/fishing.py` | 钓鱼：fishing 动作掷骰判定收获，鱼篓表记录每日钓获。 | `roll_catch()` `format_result()` `_FishingOutcome` `FishBasket` `get_basket()` |
-| `pet/action/gravity.py` | 模拟桌宠受重力下落，可站立在其他窗口上。 | `GravitySystem` |
+| `pet/action/gravity.py` | 模拟桌宠受重力下落，可站立在其他窗口上。 | `DriveStep` `GravitySystem` |
 | `pet/action/outcome.py` | 动作产出（outcome） | `Outcome` `register()` `outcome_for()` `registered_actions()` |
 | `pet/action/registry.py` | 可被 LLM 调用的动作定义。 | `edge_asset()` `target_sequence_duration()` `min_action_count()` `default_duration()` `has_duration()` `duration_range()` |
 | `pet/agent/__init__.py` | Agent 调度层 — PetAgent 编排全流程，Scheduler 三速定时调度，StateMachine 状态机，ScreenReader 截图采集。 |  |
@@ -88,6 +88,7 @@
 | `pet/game/rps.py` | 猜拳游戏：石头剪刀布，三局两胜。 | `RockPaperScissorsGame` |
 | `pet/game/tic_tac_toe.py` | 井字棋游戏：3x3 棋盘，双方随机执子，执 X 者先手。 | `TicTacToeGame` |
 | `pet/game/twenty_questions.py` | 二十问游戏：桌宠用最多 20 个是/否问题猜出用户心想的东西。 | `TwentyQuestionsGame` |
+| `pet/log_utils.py` | 日志记录的 base64 截断，避免截图等二进制数据撑大日志。 | `truncate_base64()` `Base64TruncatingFormatter` |
 | `pet/pulse/__init__.py` | Pulse 层 — 生理与心理状态引擎：vitals(饱食度/精力)、mood(好感/愉悦/理智)，含数值衰减与 SQLite 持久化。 |  |
 | `pet/pulse/mood.py` | 情绪 — 心理数值引擎：好感度、愉悦度、理智值 | `MoodThresholds` `MoodDecayConfig` `Mood` |
 | `pet/pulse/vitals.py` | 体征 — 生理数值引擎：饱食度、精力 | `Thresholds` `Vitals` |
@@ -124,8 +125,8 @@
 | `pet/tools/knowledge/storage.py` | 知识库存储层 — SQLite + sqlite-vec 向量检索。 | `KnowledgeStorage` |
 | `pet/tools/knowledge/style.py` | 知识库面板样式：选择器留在工具内，取值集中在本模块。 |  |
 | `pet/tools/mcp/__init__.py` | MCP 客户端工具：把外部 MCP server 的工具注册进工具系统。 | `register()` |
-| `pet/tools/mcp/bridge.py` | 注册桥接：连接 server、注册工具方法、确认判定与异步回执。 | `ServerRuntime` `method_timeout()` `decide_confirm()` `register_servers()` |
-| `pet/tools/mcp/client.py` | MCP 协议客户端：JSON-RPC 核心、stdio 与 streamable HTTP 两种传输。 | `McpError` `SessionExpiredError` `StdioTransport` `HttpTransport` `McpClient` |
+| `pet/tools/mcp/bridge.py` | 注册桥接：连接 server、注册工具方法、确认判定与调用等待。 | `ServerRuntime` `method_timeout()` `decide_confirm()` `register_servers()` |
+| `pet/tools/mcp/client.py` | MCP 协议客户端：JSON-RPC 核心、stdio 与 streamable HTTP 两种传输。 | `McpError` `SessionExpiredError` `ApprovalGuard` `StdioTransport` `HttpTransport` `McpClient` |
 | `pet/tools/mcp/config.py` | MCP server 配置读取与校验：非法条目跳过并保留失败原因。 | `ServerConfig` `parse_servers()` `static_tool_names()` `load_config()` |
 | `pet/tools/mcp/schema.py` | MCP 工具定义与结果的翻译：名字归一化、参数 spec、规范输出。 | `normalize_method_name()` `args_spec()` `result_output()` |
 | `pet/tools/meta/__init__.py` | 内置元工具：随桌宠出厂、始终可用，不走插件加载器。 | `register_all()` |
@@ -212,4 +213,4 @@
 | `pet/voice/voice_session.py` | 语音会话编排：麦克风采集 → 讯飞识别 | `VoiceSession` |
 | `pet/voice/xunfei_stt.py` | 讯飞语音听写 (iat) WebSocket API 封装 | `XunfeiSTT` |
 
-共 204 个模块。
+共 205 个模块。

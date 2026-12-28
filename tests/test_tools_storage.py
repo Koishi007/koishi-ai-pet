@@ -286,11 +286,11 @@ class TestConversationStore:
             ("user", "十天前", f"{old_day}T10:00:00"),
         )
         store._conn.commit()
-        store._cleanup_old(7)
+        store.cleanup_old(7)
         assert store.query_by_date(old_day) == []
 
     def test_cleanup_keeps_recent_records(self, store):
         store.add("user", "今天的")
-        store._cleanup_old(7)
+        store.cleanup_old(7)
         today = datetime.now().strftime("%Y-%m-%d")
         assert len(store.query_by_date(today)) == 1

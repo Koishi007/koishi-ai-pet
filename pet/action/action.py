@@ -83,6 +83,23 @@ class PetActions(QObject):
             if a.state() == QPropertyAnimation.State.Running
         ]
 
+    @property
+    def anim_playing(self) -> bool:
+        """帧动画是否正在播放。"""
+        return self._anim.is_playing
+
+    def stop_anim(self):
+        """停止帧动画。"""
+        self._anim.stop()
+
+    def connect_anim_finished(self, slot):
+        """订阅帧动画结束信号。"""
+        self._anim.animation_finished.connect(slot)
+
+    def disconnect_anim_finished(self, slot):
+        """退订帧动画结束信号。"""
+        self._anim.animation_finished.disconnect(slot)
+
     def stop_all_anims(self):
         """停止所有运行中的窗口位置动画（walk hop、move_to 等），防止 clear/stop 后宠物继续滑行。"""
         for anim in self._win_anims:
@@ -175,7 +192,7 @@ class PetActions(QObject):
 
             def _on_hop_done():
                 self._win_anims.remove(anim)
-                self.gravity._cached_effective_bottom = None  # 位置变了，旧落点失效
+                self.gravity.invalidate_bottom_cache()  # 位置变了，旧落点失效
                 QTimer.singleShot(gap_ms, lambda: _hop(step + 1))
 
             anim.finished.connect(_on_hop_done)
@@ -210,7 +227,7 @@ class PetActions(QObject):
                      f"from={self._walk_start_x} to={self._walk_target_x}")
         return "drive"
 
-    def _stop_drive(self, switch_idle: bool = True):
+    def stop_drive(self, switch_idle: bool = True):
         """停止移动，恢复 gravity timer，发送 walk_finished 信号。"""
         if not self._walking:
             return
@@ -224,22 +241,16 @@ class PetActions(QObject):
         self.gravity.resume_timer()
         if switch_idle:
             self._anim.play("idle")
-        logger.info(f"[PetActions] _stop_drive at x={self._window.x()}")
+        logger.info(f"[PetActions] stop_drive at x={self._window.x()}")
         self.walk_finished.emit()
 
     def _driving_tick(self):
-        """开车行驶 tick"""
-        from pet.brain.window_detector import get_visible_windows, get_window_rect, is_window_occluded
-
-        g = self.gravity
+        """开车行驶 tick：水平移动在本类，垂直步进由 GravitySystem 负责。"""
         cur_x = self._window.x()
         cur_y = self._window.y()
         w = self._window.width()
-        h = self._window.height()
 
-        step = self._walk_speed * self._walk_sign
-        new_x = cur_x + step
-
+        new_x = cur_x + self._walk_speed * self._walk_sign
         reached_target = (
             (self._walk_sign > 0 and new_x >= self._walk_target_x) or
             (self._walk_sign < 0 and new_x <= self._walk_target_x)
@@ -250,131 +261,23 @@ class PetActions(QObject):
             hit_edge = (new_x <= geo.left()) or (new_x >= geo.right() - w)
         else:
             hit_edge = False
-
         if reached_target:
             new_x = self._walk_target_x
         if hit_edge and screen:
             new_x = max(geo.left(), min(new_x, geo.right() - w))
 
-        # 垂直方向：复用 gravity 的重力加速度和地面检测
-        g._vy = min(g._vy + g._GRAVITY_ACCEL, g._FALL_TERMINAL)
-        new_y = cur_y + g._vy
-
-        dpr = screen.devicePixelRatio() if screen else 1.0
-        to_logical = lambda rect: tuple(v / dpr for v in rect)
-
-        try:
-            screen_bottom = screen.availableGeometry().bottom() - h if screen else cur_y
-            was_at_bottom = g._cached_effective_bottom is not None and cur_y >= g._cached_effective_bottom
-            if was_at_bottom and g._standing_hwnd:
-                rect = get_window_rect(g._standing_hwnd)
-                if rect is None or is_window_occluded(g._standing_hwnd, skip_hwnd=int(self._window.winId())):
-                    # 站立窗口消失 → 停止行走，交由重力处理下落
-                    lost_title = g._standing_title
-                    g._standing_hwnd = 0
-                    g._standing_title = ""
-                    g._standing_rect = None
-                    g._cached_effective_bottom = None
-                    self._stop_drive(switch_idle=False)
-                    g.standing_lost.emit(lost_title)
-                    if not g._falling:
-                        g._falling = True
-                        g.falling_started.emit()
-                        g._play_once("falling")
-                    return
-                else:
-                    l_rect = tuple(int(round(v)) for v in to_logical(rect))
-                    new_top = l_rect[1]
-                    pet_w = self._window.width()
-                    feet_l = int(new_x) + pet_w // 3
-                    feet_r = int(new_x) + (2 * pet_w) // 3
-
-                    off_edge = feet_l >= l_rect[2] or feet_r <= l_rect[0]
-                    window_moved = new_top != g._cached_effective_bottom + h
-
-                    if off_edge:
-                        # 走出窗口范围 → 夹到边缘，再下落
-                        if self._walk_sign > 0:
-                            new_x = l_rect[2] - pet_w // 3
-                        else:
-                            new_x = l_rect[0] - (2 * pet_w) // 3
-                        clamped = g._clamp_pos(QPoint(int(new_x), cur_y))
-                        self._window.move(clamped.x(), clamped.y())
-                        lost_title = g._standing_title
-                        g._standing_hwnd = 0
-                        g._standing_title = ""
-                        g._standing_rect = None
-                        g._cached_effective_bottom = None
-                        self._stop_drive(switch_idle=False)
-                        g.standing_lost.emit(lost_title)
-                        if not g._falling:
-                            g._falling = True
-                            g.falling_started.emit()
-                            g._play_once("falling")
-                        return
-
-                    if window_moved:
-                        # 窗口垂直移动 → 停止行走，下落
-                        lost_title = g._standing_title
-                        g._standing_hwnd = 0
-                        g._standing_title = ""
-                        g._standing_rect = None
-                        g._cached_effective_bottom = None
-                        self._stop_drive(switch_idle=False)
-                        g.standing_lost.emit(lost_title)
-                        if not g._falling:
-                            g._falling = True
-                            g.falling_started.emit()
-                            g._play_once("falling")
-                        return
-
-                    new_y = g._cached_effective_bottom
-                    g._vy = 0.0
-            else:
-                pet_hwnd = int(self._window.winId())
-                pet_self = (int(new_x), cur_y, int(new_x) + w, cur_y + h)
-                feet_l = int(new_x) + w // 3
-                feet_r = int(new_x) + (2 * w) // 3
-                effective_bottom = screen_bottom
-                found_hwnd = 0
-                found_title = ""
-                for win in get_visible_windows():
-                    left, top, right, bottom = (int(round(v)) for v in to_logical(win["rect"]))
-                    if (left == pet_self[0] and top == pet_self[1]
-                            and right == pet_self[2] and bottom == pet_self[3]):
-                        continue
-                    if feet_l >= right or feet_r <= left:
-                        continue
-                    if cur_y + h <= top <= new_y + h:
-                        landing = top - h
-                        if landing < effective_bottom:
-                            if is_window_occluded(win["hwnd"], skip_hwnd=pet_hwnd):
-                                continue
-                            effective_bottom = int(round(landing))
-                            found_hwnd = win["hwnd"]
-                            found_title = win["title"][:30]
-                g._cached_effective_bottom = int(round(effective_bottom))
-                if found_hwnd:
-                    g._standing_hwnd = found_hwnd
-                    g._standing_title = found_title
-                    g._standing_rect = to_logical(get_window_rect(found_hwnd))
-                elif effective_bottom == screen_bottom:
-                    g._standing_hwnd = 0
-                    g._standing_title = ""
-                    g._standing_rect = None
-
-                at_bottom = new_y >= effective_bottom
-                if at_bottom:
-                    new_y = effective_bottom
-                    g._vy = 0.0
-        except Exception:
-            logger.exception("[PetActions] _driving_tick scan failed")
-
-        clamped = g._clamp_pos(QPoint(int(new_x), int(new_y)))
+        step = self.gravity.drive_step(int(new_x), self._walk_sign)
+        if step.lost_standing_title is not None:
+            if step.clamp_x is not None:
+                clamped = self.gravity.clamp_pos(QPoint(step.clamp_x, cur_y))
+                self._window.move(clamped.x(), clamped.y())
+            self.stop_drive(switch_idle=False)
+            self.gravity.begin_falling(step.lost_standing_title)
+            return
+        clamped = self.gravity.clamp_pos(QPoint(int(new_x), step.y))
         self._window.move(clamped.x(), clamped.y())
-
         if reached_target or hit_edge:
-            self._stop_drive()
+            self.stop_drive()
 
     def fade_in(self, duration=300):
         """窗口淡入。"""
@@ -436,6 +339,9 @@ class PetActions(QObject):
 
     def sit(self, duration=None):
         self._anim.play("sit", duration=duration)
+
+    def daze(self, duration=None):
+        self._anim.play("daze", duration=duration)
 
     def sleep(self, duration=None):
         self._anim.play(self._asset("sleep"), duration=duration)
@@ -503,6 +409,15 @@ class PetActions(QObject):
 
     def cheer(self, *_, **_kw):
         self._anim.play("cheer")
+
+    def hum(self, *_, **_kw):
+        self._anim.play("hum")
+
+    def sneeze(self, *_, **_kw):
+        self._anim.play("sneeze")
+
+    def sway_up(self, duration=None):
+        self._anim.play("sway_up", duration=duration)
 
     def waiting(self, duration=None):
         self._anim.play("waiting", duration=duration)

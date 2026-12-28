@@ -1,4 +1,4 @@
-"""注册桥接：连接 server、注册工具方法、确认判定与异步回执。"""
+"""注册桥接：连接 server、注册工具方法、确认判定与调用等待。"""
 
 from __future__ import annotations
 
@@ -13,14 +13,13 @@ from dataclasses import dataclass, field
 from pet.config import config
 from pet.confirm import ConfirmRequest
 from pet.tools.context import TOOL_CTX
-from pet.tools.mcp.client import McpClient, McpError
+from pet.tools.mcp.client import ApprovalGuard, McpClient, McpError
 from pet.tools.mcp.config import ServerConfig
 from pet.tools.mcp.schema import MCP_OUTPUT, args_spec, normalize_method_name, result_output
 from pet.tools.output import ToolOutputDefinition
 
 logger = logging.getLogger(__name__)
 
-_INLINE_MAX_S = 20.0
 _CONNECT_WORKERS = 4
 _BRIEF_LIMIT = 500
 
@@ -52,10 +51,10 @@ class ServerRuntime:
 
 
 def method_timeout(cfg: ServerConfig) -> float:
-    """方法超时预算：确认最坏等待加内联窗口加余量。"""
+    """方法超时预算：确认最坏等待加调用总时长加余量。"""
     confirm_budget = (2 * float(config.TERMINAL_CONFIRM_TIMEOUT_S)
                       + float(config.TERMINAL_QUEUE_WAIT_S))
-    return confirm_budget + min(_INLINE_MAX_S, cfg.timeout_s) + 5.0
+    return confirm_budget + cfg.timeout_s + 5.0
 
 
 def decide_confirm(cfg: ServerConfig, annotations,
@@ -76,6 +75,12 @@ def decide_confirm(cfg: ServerConfig, annotations,
     return True, "warn", "该工具未标记为只读"
 
 
+def _tool_frame(annotations) -> str:
+    """按 annotations 选执行帧：只读用 read，其余用 operate。"""
+    ann = annotations if isinstance(annotations, dict) else {}
+    return "read" if ann.get("readOnlyHint") else "operate"
+
+
 def register_servers(registry, configs: list[ServerConfig]) -> list[ServerRuntime]:
     """并行连接启用的 server 并注册锚点与各 server 工具。"""
     runtimes = [ServerRuntime(cfg=cfg) for cfg in configs]
@@ -93,9 +98,14 @@ def register_servers(registry, configs: list[ServerConfig]) -> list[ServerRuntim
 
     registry.register("mcp", "外部 MCP server 工具的接入状态",
                       group="mcp", meta=True)
+
+    def _list_servers_with_frame():
+        TOOL_CTX.play_action_frame("read", 0)
+        return _list_servers(runtimes)
+
     registry.add_method(
         "mcp", "list_servers", "列出已配置的 MCP server 与连接状态。MCP 工具调用失败、或想确认某个 server 是否可用时先调用此方法看状态与失败原因。",
-        handler=lambda: _list_servers(runtimes), args={}, timeout=10.0,
+        handler=_list_servers_with_frame, args={}, timeout=10.0,
         output=ToolOutputDefinition(schema=_LIST_OUTPUT))
     for runtime in runtimes:
         if runtime.connected:
@@ -107,7 +117,8 @@ def register_servers(registry, configs: list[ServerConfig]) -> list[ServerRuntim
 def _connect(runtime: ServerRuntime) -> None:
     client = None
     try:
-        client = McpClient(runtime.cfg)
+        client = McpClient(runtime.cfg,
+                           request_handler=_make_request_handler(runtime))
         client.connect()
         runtime.tools = client.list_tools()
     except Exception as exc:
@@ -128,6 +139,10 @@ def _register_server(registry, runtime: ServerRuntime) -> None:
     description = f"MCP server {info.get('name') or cfg.name}"
     if info.get("version"):
         description += f" {info['version']}"
+    if cfg.keywords:
+        description += "；关键词：" + "、".join(cfg.keywords)
+    if cfg.guide:
+        description += "。\n" + cfg.guide
     registry.register(cfg.name, description, group="mcp", side_effect=True)
     seen: set[str] = set()
     for tool in runtime.tools:
@@ -167,27 +182,44 @@ def _list_servers(runtimes: list[ServerRuntime]) -> dict:
 
 def _make_handler(runtime: ServerRuntime, tool: dict):
     raw_name = str(tool.get("name") or "")
+    frame = _tool_frame(tool.get("annotations"))
 
     def handler(**kwargs):
         need, level, hint = decide_confirm(
             runtime.cfg, tool.get("annotations"), raw_name)
         if need and not _ask_confirm(runtime, raw_name, kwargs, level, hint):
             return {"error": "用户拒绝了这次调用"}
+        TOOL_CTX.play_action_frame(frame, 0)
         call_id = TOOL_CTX.current_call_id
-        box: dict = {}
+        box: dict = {"lock": threading.Lock()}
         done = threading.Event()
+        guard = ApprovalGuard()
         threading.Thread(
-            target=_run_call, args=(runtime, raw_name, kwargs, box, done),
+            target=_run_call,
+            args=(runtime, raw_name, kwargs, box, done, guard),
             daemon=True, name=f"mcp-{runtime.cfg.name}-call").start()
-        if done.wait(min(_INLINE_MAX_S, runtime.cfg.timeout_s)):
-            if "error" in box:
-                raise box["error"]
-            return box["output"]
-        threading.Thread(
-            target=_receipt, args=(runtime, raw_name, box, done, call_id),
-            daemon=True, name=f"mcp-{runtime.cfg.name}-receipt").start()
-        return {"headline": f"{runtime.cfg.name}__{raw_name} 已开始执行",
-                "body": "执行完成后汇报结果。"}
+        deadline = time.monotonic() + runtime.cfg.timeout_s
+        try:
+            while True:
+                if TOOL_CTX.cancelled():
+                    guard.invalidate()
+                    _abandon_call(runtime, raw_name, box, done, call_id)
+                    return {"error": "工具调用被新请求取消", "code": "cancelled"}
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if done.is_set():
+                        break
+                    guard.invalidate()
+                    _abandon_call(runtime, raw_name, box, done, call_id)
+                    return {"error": f"{runtime.cfg.name}__{raw_name} 等待结果超时",
+                            "code": "timeout"}
+                if done.wait(min(0.05, remaining)):
+                    break
+        finally:
+            guard.invalidate()
+        if "error" in box:
+            raise box["error"]
+        return box["output"]
 
     return handler
 
@@ -210,11 +242,93 @@ def _ask_confirm(runtime: ServerRuntime, raw_name: str, kwargs: dict,
         timeout_s=float(config.TERMINAL_CONFIRM_TIMEOUT_S),
         queue_grace_s=float(config.TERMINAL_QUEUE_WAIT_S),
     )
-    return TOOL_CTX.confirm(request)
+    return TOOL_CTX.confirm(request, valid_check=TOOL_CTX.call_valid)
+
+
+def _make_request_handler(runtime: ServerRuntime):
+    """MCP server 发起请求的路由，当前只接 elicitation 审批。"""
+    def handle(method: str, params: dict) -> dict | None:
+        if method != "elicitation/create":
+            return None
+        client = runtime.client
+        window = client.approval_window() if client is not None else None
+        if window is None:
+            return {"action": "decline"}
+        approval_valid, deadline = window
+        return _elicit_decision(
+            runtime.cfg, params,
+            approval_valid=approval_valid, approval_deadline=deadline)
+    return handle
+
+
+# DSH CUA 应用与系统输入授权表单的会话级允许标签，审批只回传这一项。
+_ELICIT_SESSION_ALLOW = "Allow for this session"
+
+
+def _elicit_decision(cfg: ServerConfig, params: dict, *,
+                     approval_valid=None,
+                     approval_deadline: float | None = None) -> dict:
+    """把单项 decision 审批表单转成只含重启前允许与拒绝的确认结果。"""
+    schema = params.get("requestedSchema")
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    field = properties.get("decision") if isinstance(properties, dict) else None
+    labels = field.get("enum") if isinstance(field, dict) else None
+    valid = (params.get("mode", "form") == "form"
+             and isinstance(schema, dict) and schema.get("type") == "object"
+             and isinstance(properties, dict)
+             and set(properties) == {"decision"}
+             and isinstance(field, dict) and field.get("type") == "string"
+             and isinstance(labels, list) and len(labels) >= 2
+             and all(isinstance(label, str) and label for label in labels[:2])
+             and labels[0] == _ELICIT_SESSION_ALLOW)
+    if not valid:
+        return {"action": "cancel"}
+    if approval_valid is not None:
+        try:
+            if not approval_valid():
+                return {"action": "decline"}
+        except Exception:
+            return {"action": "decline"}
+    timeout_s = float(config.TERMINAL_CONFIRM_TIMEOUT_S)
+    queue_grace_s = float(config.TERMINAL_QUEUE_WAIT_S)
+    if approval_deadline is not None:
+        remaining = approval_deadline - time.monotonic()
+        if remaining <= 0:
+            return {"action": "decline"}
+        timeout_s = min(timeout_s, remaining)
+        queue_grace_s = min(queue_grace_s, remaining)
+    message = str(params.get("message") or "")
+    question = message.split("\n\n", 1)[0].strip() or message
+    request = ConfirmRequest(
+        title="恋恋需要你的授权",
+        body=question,
+        meta=f"{cfg.name} · {cfg.transport}",
+        hint="仅在本次运行期间有效，重启桌宠后需要重新授权。",
+        hint_level="warn",
+        level="warn",
+        allow_text="重启前允许",
+        enter_allow=False,
+        timeout_s=timeout_s,
+        queue_grace_s=queue_grace_s,
+    )
+    if approval_valid is None and approval_deadline is None:
+        allowed = TOOL_CTX.confirm(request)
+    else:
+        allowed = TOOL_CTX.confirm(
+            request, valid_check=approval_valid, deadline=approval_deadline)
+    if not allowed:
+        return {"action": "decline"}
+    if approval_valid is not None:
+        try:
+            if not approval_valid():
+                return {"action": "decline"}
+        except Exception:
+            return {"action": "decline"}
+    return {"action": "accept", "content": {"decision": labels[0]}}
 
 
 def _run_call(runtime: ServerRuntime, raw_name: str, kwargs: dict,
-              box: dict, done: threading.Event) -> None:
+              box: dict, done: threading.Event, guard: ApprovalGuard) -> None:
     cfg = runtime.cfg
     deadline = time.monotonic() + cfg.timeout_s
     acquired = runtime.lock.acquire(
@@ -222,6 +336,9 @@ def _run_call(runtime: ServerRuntime, raw_name: str, kwargs: dict,
     try:
         if not acquired:
             raise McpError(f"{cfg.name} 排队超时，未能开始执行")
+        with box["lock"]:
+            if box.get("abandoned"):
+                raise McpError(f"{cfg.name}__{raw_name} 已取消，未发送请求")
         client = runtime.client
         if client is None:
             raise McpError(f"{cfg.name} 未连接")
@@ -240,7 +357,12 @@ def _run_call(runtime: ServerRuntime, raw_name: str, kwargs: dict,
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise McpError(f"{cfg.name} 重启后已无执行预算")
-        result = client.call_tool(raw_name, kwargs, remaining)
+        with box["lock"]:
+            if box.get("abandoned"):
+                raise McpError(f"{cfg.name}__{raw_name} 已取消，未发送请求")
+            box["sent"] = True
+        result = client.call_tool(raw_name, kwargs, remaining,
+                                  approval_guard=guard)
         box["output"] = result_output(cfg.name, raw_name, result)
     except Exception as exc:
         box["error"] = exc if isinstance(exc, McpError) else McpError(str(exc))
@@ -254,9 +376,23 @@ def _run_call(runtime: ServerRuntime, raw_name: str, kwargs: dict,
         done.set()
 
 
+def _abandon_call(runtime: ServerRuntime, raw_name: str, box: dict,
+                  done: threading.Event, call_id: str) -> None:
+    with box["lock"]:
+        box["abandoned"] = True
+    if not call_id:
+        return
+    threading.Thread(
+        target=_receipt, args=(runtime, raw_name, box, done, call_id),
+        daemon=True, name=f"mcp-{runtime.cfg.name}-receipt").start()
+
+
 def _receipt(runtime: ServerRuntime, raw_name: str, box: dict,
              done: threading.Event, call_id: str) -> None:
+    """已发出调用在等待结束后补发最终结果，供事件日志核对。"""
     done.wait()
+    if not box.get("sent"):
+        return
     if "error" in box:
         brief = f"{runtime.cfg.name}__{raw_name} 执行失败：{box['error']}"
         TOOL_CTX.complete_async(call_id, brief[:_BRIEF_LIMIT], ok=False)

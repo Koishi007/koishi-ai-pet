@@ -6,7 +6,7 @@ from typing import Optional, Protocol
 
 from pet.brain.tool_batch import DEFAULT_FAILURE_HINT, FAILURE_HINTS, execute_tool_batch
 from pet.brain.tool_budget import LoopBudget, RepeatGuard
-from pet.brain.output import BehaviorOutput
+from pet.brain.output import BehaviorOutput, CancelledError
 from pet.brain.parsing import ordered_tool_calls, parse_behavior
 from pet.tools.executor import ToolExecutor
 from pet.tools.output import render_failure, render_text
@@ -46,6 +46,8 @@ class ToolSession(Protocol):
 
     def executor(self) -> ToolExecutor: ...
 
+    def cancelled(self) -> bool: ...
+
     def stream(self, messages: list, max_tokens: int, tools, thinking: Optional[bool], *,
                tag: str, on_chunk=None, on_stream_end=None): ...
 
@@ -58,6 +60,7 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
                   thinking: Optional[bool] = None) -> BehaviorOutput:
     """元工具调用不消耗 max_rounds 配额，只有执行了非元工具才计入一轮。"""
     executor = session.executor()
+    cancel_check = getattr(session, "cancelled", None)
     current_messages = list(messages)
     final_instruction_added = False
 
@@ -103,7 +106,10 @@ def run_tool_loop(messages: list, tool_calls_map: dict, first_content: str, sess
         call_list = [tool_calls_map[idx] for idx in sorted_indices]
         batches = execute_tool_batch(
             call_list, executor, session,
-            speak_aside=getattr(session, "speak_aside", None))
+            speak_aside=getattr(session, "speak_aside", None),
+            cancel_check=cancel_check)
+        if cancel_check is not None and cancel_check():
+            raise CancelledError("工具调用被新请求取消")
         tool_results = {idx: item for idx, item in zip(sorted_indices, batches)}
 
         all_meta = all(

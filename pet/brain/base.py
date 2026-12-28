@@ -49,6 +49,11 @@ class BrainMixin:
     def _MAX_HISTORY_SUMMARIES(self) -> int:
         return max(2, int(config.CONTEXT_HISTORY_ENTRIES * 0.2))
 
+    @property
+    def events(self) -> Optional[EventStore]:
+        """事件日志存储；可能为 None 或 available=False，调用方需检查 available。"""
+        return self._events
+
     _ROLE_WEIGHTS = {"user": 3, "system": 2, "assistant": 1}
     _DEDUP_NGRAM_SIZE = 3
     _DEDUP_THRESHOLD = 0.35

@@ -21,7 +21,7 @@ class ConversationStore:
             self._conn = get_conn(self._db_path, timeout=5.0)
             self._conn.row_factory = sqlite3.Row
             self._create_table()
-            self._cleanup_old(7)
+            self.cleanup_old(7)
         except Exception as e:
             logger.warning(f"[ConversationStore] init failed: {e}")
             self._conn = None
@@ -53,7 +53,7 @@ class ConversationStore:
             except Exception:
                 pass
 
-    def _cleanup_old(self, days: int = 7):
+    def cleanup_old(self, days: int = 7):
         """清理超过指定天数的过期记录"""
         if not self._conn:
             return

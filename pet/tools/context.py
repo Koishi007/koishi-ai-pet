@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
+from collections import OrderedDict
 from typing import Callable
 
 logger = logging.getLogger(__name__)
+_ABANDONED_ASYNC_TTL_S = 3600.0
+_ABANDONED_ASYNC_LIMIT = 1024
 
 
 def _rect_dict(rect) -> dict:
@@ -26,6 +30,9 @@ class ToolContext:
         self._confirm_sink: Callable | None = None
         self._providers: dict[str, Callable] = {}
         self._local = threading.local()
+        self._async_lock = threading.Lock()
+        self._async_pending: dict[str, dict] = {}
+        self._abandoned_async: OrderedDict[str, float] = OrderedDict()
 
     @property
     def current_call_id(self) -> str:
@@ -35,8 +42,133 @@ class ToolContext:
     def set_call_id(self, call_id: str) -> None:
         self._local.call_id = call_id
 
-    def complete_async(self, tool_call_id: str, brief: str, ok: bool = True):
-        """异步工具的完成回执：落成同 `tool_call_id` 的 `tool_result` 事件，返回该事件。"""
+    def set_cancel_check(self, cancel_check: Callable | None) -> None:
+        """登记当前工具调用线程的取消判断函数。"""
+        self._local.cancel_check = cancel_check
+
+    def set_call_deadline(self, deadline: float | None) -> None:
+        """登记当前工具调用线程的方法截止时间。"""
+        self._local.deadline = deadline
+
+    def cancelled(self) -> bool:
+        """当前工具调用是否已被取消。"""
+        check = getattr(self._local, "cancel_check", None)
+        if check is None:
+            return False
+        try:
+            return bool(check())
+        except Exception:
+            return False
+
+    def call_valid(self) -> bool:
+        """当前工具调用未取消且未超过方法截止时间。"""
+        if self.cancelled():
+            return False
+        deadline = getattr(self._local, "deadline", None)
+        return deadline is None or time.monotonic() < deadline
+
+    def begin_async(self, tool_call_id: str) -> None:
+        """登记一次等待最终回执的异步调用。"""
+        if not tool_call_id:
+            return
+        with self._async_lock:
+            self._prune_abandoned_locked()
+            self._abandoned_async.pop(tool_call_id, None)
+            self._async_pending[tool_call_id] = {
+                "event": threading.Event(),
+                "receipt": None,
+            }
+
+    def has_pending_async(self, tool_call_id: str) -> bool:
+        """该调用是否仍在等待异步回执。"""
+        if not tool_call_id:
+            return False
+        with self._async_lock:
+            return tool_call_id in self._async_pending
+
+    def abandon_async(self, tool_call_id: str) -> None:
+        """作废未等待的异步槽，迟到回执只被丢弃。"""
+        if not tool_call_id:
+            return
+        with self._async_lock:
+            if self._async_pending.pop(tool_call_id, None) is not None:
+                self._remember_abandoned_locked(tool_call_id)
+
+    def _remember_abandoned_locked(self, tool_call_id: str) -> None:
+        self._abandoned_async.pop(tool_call_id, None)
+        self._abandoned_async[tool_call_id] = (
+            time.monotonic() + _ABANDONED_ASYNC_TTL_S)
+        self._prune_abandoned_locked()
+
+    def _prune_abandoned_locked(self) -> None:
+        now = time.monotonic()
+        while self._abandoned_async:
+            _, expires = next(iter(self._abandoned_async.items()))
+            if expires > now and len(self._abandoned_async) <= _ABANDONED_ASYNC_LIMIT:
+                break
+            self._abandoned_async.popitem(last=False)
+
+    def _abandon_slot_locked(self, tool_call_id: str, slot: dict) -> None:
+        if self._async_pending.get(tool_call_id) is slot:
+            self._async_pending.pop(tool_call_id, None)
+            self._remember_abandoned_locked(tool_call_id)
+
+    def wait_async(self, tool_call_id: str, timeout: float | None = None,
+                   cancel_check: Callable | None = None) -> dict | None:
+        """等待异步调用的最终回执；超时或被取消返回 None，迟到回执不再写事件。"""
+        with self._async_lock:
+            slot = self._async_pending.get(tool_call_id)
+        if slot is None:
+            return None
+        deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
+
+        def invalid() -> bool:
+            if cancel_check is not None:
+                try:
+                    if cancel_check():
+                        return True
+                except Exception:
+                    pass
+            return deadline is not None and time.monotonic() >= deadline
+
+        try:
+            while True:
+                if invalid():
+                    with self._async_lock:
+                        self._abandon_slot_locked(tool_call_id, slot)
+                    return None
+                if slot["event"].is_set():
+                    if invalid():
+                        with self._async_lock:
+                            self._abandon_slot_locked(tool_call_id, slot)
+                        return None
+                    with self._async_lock:
+                        if self._async_pending.get(tool_call_id) is slot:
+                            self._async_pending.pop(tool_call_id, None)
+                        return slot["receipt"]
+                wait = 0.05
+                if deadline is not None:
+                    wait = min(wait, max(0.0, deadline - time.monotonic()))
+                slot["event"].wait(wait)
+        except BaseException:
+            with self._async_lock:
+                self._abandon_slot_locked(tool_call_id, slot)
+            raise
+
+    def complete_async(self, tool_call_id: str, brief: str, ok: bool = True,
+                       *, output: dict | None = None):
+        """异步工具完成回执：有等待者时交出最终输出；已放弃的迟到回执只丢弃，否则落成 `tool_result` 事件。"""
+        with self._async_lock:
+            self._prune_abandoned_locked()
+            if tool_call_id in self._abandoned_async:
+                self._abandoned_async.pop(tool_call_id, None)
+                return None
+            slot = self._async_pending.get(tool_call_id)
+            if slot is not None:
+                if slot["receipt"] is None:
+                    slot["receipt"] = {"ok": bool(ok), "brief": brief, "output": output}
+                    slot["event"].set()
+                return None
         if not self._check_agent():
             return None
         if not tool_call_id:
@@ -237,23 +369,53 @@ class ToolContext:
         """注册确认接收者；传 None 注销。"""
         self._confirm_sink = sink
 
-    def confirm(self, request: "ConfirmRequest") -> bool:
-        """转发确认请求并等结果；排队不计入卡片倒计时，超时就把请求撤回来。"""
+    def confirm(self, request: "ConfirmRequest", *,
+                valid_check: Callable[[], bool] | None = None,
+                deadline: float | None = None) -> bool:
+        """转发确认请求并等结果；排队不计入卡片倒计时，超时或失效就把请求撤回来。"""
         sink = self._confirm_sink
         if sink is None:
             logger.warning("[ToolContext] 确认接收者未注册，按拒绝处理")
             return False
-        self.play_action_frame("waiting", 0)
         countdown = max(0.0, float(request.timeout_s))
+        grace = max(0.0, float(request.queue_grace_s))
+        start = time.monotonic()
+        shown_deadline = start + countdown + grace
+        if deadline is not None:
+            shown_deadline = min(shown_deadline, deadline)
+
+        def valid() -> bool:
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            if valid_check is None:
+                return True
+            try:
+                return bool(valid_check())
+            except Exception:
+                return False
+
+        if not valid():
+            return False
+        self.play_action_frame("waiting", 0)
         try:
             sink(request)
-            if not request.shown.wait(countdown + max(0.0, float(request.queue_grace_s))):
+            while not request.shown.wait(0.05):
+                if not valid() or time.monotonic() >= shown_deadline:
+                    self._withdraw(request)
+                    return False
+            if not valid():
                 self._withdraw(request)
                 return False
-            if request.event.wait(countdown):
-                return bool(request.result)
-            self._withdraw(request)
-            return False
+            result_deadline = time.monotonic() + countdown
+            if deadline is not None:
+                result_deadline = min(result_deadline, deadline)
+            while not request.event.wait(0.05):
+                if not valid() or time.monotonic() >= result_deadline:
+                    self._withdraw(request)
+                    return False
+            if not valid():
+                return False
+            return bool(request.result)
         except Exception:
             logger.exception("[ToolContext] 确认调用异常，按拒绝处理")
             self._withdraw(request)

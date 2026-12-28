@@ -263,6 +263,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 | `pet/config.py` | 配置项真源 `_KEY_META` 与 `Config` 单例，负责合并 `settings.json` 与生成 schema |
 | `pet/crash_reporter.py` | 崩溃报告、启动标记、原生崩溃（faulthandler）捕获 |
 | `pet/db.py` | 数据库路径与统一 SQLite 连接配置（WAL、busy_timeout） |
+| `pet/log_utils.py` | 日志 base64 截断：最终格式化文本处理，`Base64TruncatingFormatter` 供控制台、文件与 GUI 日志复用，包含异常堆栈 |
 | `pet/relaunch.py` | 托盘「重启」：按当前运行方式（源码 / 入口 exe / 打包）拉起新实例 |
 | `pet/self_update.py` | 启动时应用上一次更新遗留的 `update.*.new` 脚本 |
 | `pet/settings.py` | `settings.json` 的读写与跨平台路径、原子写入 |
@@ -378,12 +379,12 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 
 下面几处看起来像 bug，其实是历史包袱，改动前值得确认：
 
-- `update.sh` / `update.bat` 的排除清单里有 `config.json`，但运行时代码不读项目根目录的 `config.json`，
-  用户配置在 `%APPDATA%/KoishiAI/settings.json`，这一条是历史遗留。
-- `_KEY_META` 的 `placeholder` 字段没有任何读取点，设置界面的占位符是界面里硬编码的。
-- `QThreadPool` 在 `pet/agent/pet_agent.py` 被 import 但未使用；并发用的是单条 QThread + 少量 daemon 线程。
+- `update.sh` / `update.bat` 的排除清单保留 `config.json`，是为了保护本地工具配置
+  （如 `pet/tools/*/config.json`）；运行时用户配置在 `%APPDATA%/KoishiAI/settings.json`。
+- `_KEY_META` 的 `placeholder` 字段由 `pet/ui/settings_fields.py` 的 `line()` 读取，
+  作为设置界面输入框的占位符。
 - 数值阈值信号（饿、累、理智低等）大多没有消费者，它们对模型的影响全靠「感受 → 提示词」这条路；
-  唯一被消费的是好感提升时的爱心粒子。
+  唯一被消费的是好感提升时的爱心粒子。其余信号为预留事件钩子，删除前需确认产品意图。
 
 ## 14. 已知设计债
 
@@ -398,12 +399,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 
 | 位置 | 访问了什么 |
 |---|---|
-| `pet/action/action.py`（46 处、8 个符号） | `gravity._vy` / `_clamp_pos()` / `_cached_effective_bottom` / `_standing_hwnd` 等 - 行走与 drive 直接读重力内部状态，是最大的一处耦合 |
-| `pet/brain/behavior.py` | `_BehaviorToolSession` 读同文件 `Behavior` 的 `_build_tools_param` 与分组激活方法 |
-| `pet/brain/context_builder.py` | `brain._MAX_POOL_ENTRIES`：注入条数上限由池子的拥有者决定，只读派生值，不涉及可变状态 |
-| `pet/brain/memory.py` | `MemoryStore` 透读 `_MemoryRetriever` 内部，存储与检索分层不彻底 |
-| `pet/action/action_queue.py` | `Actions._anim` / `_stop_drive` / `gravity._tick()`：动作收尾读内部动画器并手动跑一次重力，见 [0007](decisions/0007-action-timeout-settles.md) |
-| `pet/agent/scheduled_tasks.py` | 定时任务探活与强制收尾读 `agent._pet_window` / `_thread` / `_async_brain` / `_autonomous_pipeline`；慢档清理读 `agent.conversation_store._cleanup_old()` |
+| `pet/brain/context_builder.py` | `brain._MAX_POOL_ENTRIES`：全大写常量，规则本身豁免，不在 allowlist 中；注入条数上限由池子的拥有者决定，只读派生值，不涉及可变状态 |
 
 `context_builder.py` 里的 11 处 `ContextBuilder._XXX` 是访问自己类的常量，不算越界。
 清单之外的私有访问在改动时收敛为公开方法（或把协作提到调用方）。

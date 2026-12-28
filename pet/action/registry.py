@@ -29,12 +29,14 @@ def edge_asset(name: str) -> str:
 # 动作时长参数定义：(名称, 最小秒数, 占 target_sequence_duration 的比例)
 _DURATION_ACTION_DEFS = {
     "sit":          (10, 0.4),
+    "daze":         (10, 0.4),
     "thinking":     ( 5, 0.2),
     "sleep":        (10, 0.4),
     "calling":      ( 5, 0.2),
     "finger_heart": ( 1, 0.01),
     "bathing":      ( 20, 0.5),
     "waiting":      ( 5, 0.2),
+    "sway_up":      ( 6, 0.02),
 }
 
 # 动作序列总时长占调度间隔的比例
@@ -192,6 +194,20 @@ def _build_duration_registry() -> dict[str, ActionDef]:
             params=[],
             usage_example="Action: cheer",
         ),
+        "hum": ActionDef(
+            name="hum",
+            category="驻留",
+            description="哼着歌左右摇晃",
+            params=[],
+            usage_example="Action: hum",
+        ),
+        "sneeze": ActionDef(
+            name="sneeze",
+            category="驻留",
+            description="不经意地打个喷嚏",
+            params=[],
+            usage_example="Action: sneeze",
+        ),
     }
 
     # 动态生成带 duration 参数的动作
@@ -200,12 +216,14 @@ def _build_duration_registry() -> dict[str, ActionDef]:
         dur = default_duration(name)
         desc_map = {
             "sit": "坐下",
+            "daze": "神游发呆，什么都不想地放空",
             "sleep": "睡觉",
             "thinking": "沉思",
             "calling": "给用户打电话，也许能让用户注意你关心你陪你玩",
             "finger_heart": "表达喜欢的比心",
             "bathing": "放松地泡澡",
             "waiting": "举着沙漏等待，等人回复或等一段时间过去",
+            "sway_up": "开心地高举双手左右摇摆",
         }
         result[name] = ActionDef(
             name=name,

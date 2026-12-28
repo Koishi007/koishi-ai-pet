@@ -2,6 +2,7 @@
 
 import json
 import sys
+import threading
 
 import httpx
 import pytest
@@ -25,6 +26,8 @@ TOOLS = [
                      "required": ["text"]}},
     {"name": "ask_ping", "description": "先 ping 客户端",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "ask_elicit", "description": "先发 elicitation",
+     "inputSchema": {"type": "object", "properties": {}}},
 ]
 
 for line in sys.stdin:
@@ -45,6 +48,21 @@ for line in sys.stdin:
                               "method": "ping"}), flush=True)
             reply = json.loads(sys.stdin.readline())
             text = "pong" if reply.get("result") == {} else "bad"
+        elif name == "ask_elicit":
+            print(json.dumps({
+                "jsonrpc": "2.0", "id": 1000,
+                "method": "elicitation/create",
+                "params": {
+                    "mode": "form", "message": "allow?",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {"decision": {
+                            "type": "string",
+                            "enum": ["allow_once", "deny"]}},
+                        "required": ["decision"]}}}), flush=True)
+            reply = json.loads(sys.stdin.readline())
+            text = (reply.get("result") or {}).get("content", {}).get(
+                "decision", "bad")
         else:
             text = msg["params"]["arguments"]["text"]
         result = {"content": [{"type": "text", "text": text}]}
@@ -60,13 +78,20 @@ for line in sys.stdin:
 '''
 
 
+def _answer_elicit(method, params):
+    if method != "elicitation/create":
+        return None
+    labels = params["requestedSchema"]["properties"]["decision"]["enum"]
+    return {"action": "accept", "content": {"decision": labels[0]}}
+
+
 @pytest.fixture
 def stdio_client(tmp_path):
     script = tmp_path / "fake_server.py"
     script.write_text(_FAKE_SERVER, encoding="utf-8")
     cfg = ServerConfig(name="fake", command=sys.executable,
                        args=[str(script)], connect_timeout_s=10)
-    client = McpClient(cfg)
+    client = McpClient(cfg, request_handler=_answer_elicit)
     client.connect()
     yield client
     client.close()
@@ -77,7 +102,7 @@ class TestStdio:
         assert stdio_client.protocol_version == "2025-03-26"
         assert stdio_client.server_info["name"] == "fake"
         names = [t["name"] for t in stdio_client.list_tools()]
-        assert names == ["echo", "ask_ping"]
+        assert names == ["echo", "ask_ping", "ask_elicit"]
 
     def test_call_roundtrip(self, stdio_client):
         result = stdio_client.call_tool("echo", {"text": "你好"}, 5)
@@ -109,14 +134,19 @@ class TestStdio:
         result = stdio_client.call_tool("ask_ping", {}, 5)
         assert result["content"][0]["text"] == "pong"
 
+    def test_inbound_elicitation_answered(self, stdio_client):
+        result = stdio_client.call_tool("ask_elicit", {}, 5)
+        assert result["content"][0]["text"] == "allow_once"
+
     def test_dead_process_raises(self, stdio_client):
         stdio_client.close()
         with pytest.raises(McpError):
             stdio_client.call_tool("echo", {"text": "x"}, 5)
 
 
-def _http_transport(handler) -> HttpTransport:
-    transport = HttpTransport("remote", "https://example.com/mcp", {})
+def _http_transport(handler, request_handler=None) -> HttpTransport:
+    transport = HttpTransport("remote", "https://example.com/mcp", {},
+                              request_handler=request_handler)
     transport._client = httpx.Client(
         transport=httpx.MockTransport(handler))
     return transport
@@ -152,6 +182,43 @@ class TestHttp:
 
         transport = _http_transport(handler)
         assert transport.request("tools/list", {}, 5) == {"tools": []}
+
+    def test_sse_elicitation_reply(self):
+        replies = []
+        answered = threading.Event()
+
+        def handler(request):
+            body = json.loads(request.content)
+            if body.get("method") == "tools/call":
+                messages = [
+                    {"jsonrpc": "2.0", "id": 900,
+                     "method": "elicitation/create",
+                     "params": {"mode": "form", "message": "allow?",
+                                "requestedSchema": {
+                                    "type": "object",
+                                    "properties": {"decision": {
+                                        "type": "string",
+                                        "enum": ["allow_once", "deny"]}},
+                                    "required": ["decision"]}}},
+                    {"jsonrpc": "2.0", "id": body["id"],
+                     "result": {"content": []}},
+                ]
+                text = "".join(
+                    "event: message\ndata: " + json.dumps(item) + "\n\n"
+                    for item in messages)
+                return httpx.Response(
+                    200, text=text,
+                    headers={"Content-Type": "text/event-stream"})
+            replies.append(body)
+            answered.set()
+            return httpx.Response(202)
+
+        transport = _http_transport(handler, request_handler=_answer_elicit)
+        result = transport.request("tools/call", {"name": "x"}, 5)
+        assert result == {"content": []}
+        assert answered.wait(3)
+        assert replies[0]["id"] == 900
+        assert replies[0]["result"]["content"]["decision"] == "allow_once"
 
     def test_http_error(self):
         transport = _http_transport(

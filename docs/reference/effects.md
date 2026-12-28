@@ -17,6 +17,7 @@
 | `bubbles` | `_spawn_bubbles()` | `1 / 4` | 彩色肥皂泡：缓慢上飘，半透明柔和色调。 |
 | `question_marks` | `_spawn_question_marks()` | `1 / 4` | 疑惑问号：从头顶缓慢上飘。 |
 | `spiral` | `_spawn_spiral()` | `1 / 4` | 失落漩涡：紫黑色小漩涡从头顶飘出，慢慢上浮后消散（同爱心）。 |
+| `ellipsis` | `_spawn_ellipsis()` | `1 / 4` | 发呆省略号：三个小圆点斜向上递增排开，缓慢上飘。 |
 | `fish` | `_spawn_fish()` | `1 / 4` | 钓到鱼：一个鱼 emoji 从头部出现，匀速上浮到一定高度后淡出。 |
 
 ## 位置与生命周期

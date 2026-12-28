@@ -1,4 +1,4 @@
-"""MCP 注册桥接：注册形状、确认判定、异步回执、per-server 锁。"""
+"""MCP 注册桥接：注册形状、确认判定、per-server 锁。"""
 
 import threading
 import time
@@ -31,8 +31,9 @@ class _FakeClient:
     fail_connect = False
     calls = []
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, request_handler=None):
         self.cfg = cfg
+        self.request_handler = request_handler
         self.server_info = {"name": "fake", "version": "1.0"}
         self.alive = True
 
@@ -43,7 +44,7 @@ class _FakeClient:
     def list_tools(self):
         return list(self.tools)
 
-    def call_tool(self, name, arguments, timeout):
+    def call_tool(self, name, arguments, timeout, approval_guard=None):
         type(self).calls.append((name, arguments))
         if self.delay:
             time.sleep(self.delay)
@@ -114,69 +115,99 @@ class TestConfirm:
         assert need is True and level == "warn"
 
     def test_rejected_call_not_sent(self, monkeypatch):
-        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request: False)
+        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request, **kwargs: False)
         registry = ToolRegistry()
         register_servers(registry, [_cfg()])
         out = registry.get_method("fake__delete").handler()
         assert "error" in out
         assert _FakeClient.calls == []
 
+    @staticmethod
+    def _elicit_params(labels):
+        return {"mode": "form", "message": "Allow control?\n\nDetail",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {"decision": {
+                        "type": "string", "enum": labels}},
+                    "required": ["decision"]}}
+
+    def test_elicit_only_session_allow_or_deny(self, monkeypatch):
+        captured = []
+        monkeypatch.setattr(
+            TOOL_CTX, "confirm",
+            lambda request, **kwargs: captured.append(request) or True)
+        labels = [bridge._ELICIT_SESSION_ALLOW, "Deny", "Always allow", "Always deny"]
+        out = bridge._elicit_decision(_cfg(), self._elicit_params(labels))
+        assert out == {"action": "accept", "content": {"decision": labels[0]}}
+        assert captured and captured[0].body and not captured[0].enter_allow
+        assert bridge._elicit_decision(
+            _cfg(), self._elicit_params(["Always allow", "Deny"])) == {
+                "action": "cancel"}
+        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request, **kwargs: False)
+        out = bridge._elicit_decision(_cfg(), self._elicit_params(labels))
+        assert out == {"action": "decline"}
+
+    def test_elicit_cancels_unsupported_form(self, monkeypatch):
+        called = []
+        monkeypatch.setattr(
+            TOOL_CTX, "confirm",
+            lambda request, **kwargs: called.append(request) or True)
+        out = bridge._elicit_decision(
+            _cfg(), {"mode": "url", "message": "open",
+                    "url": "https://example.com"})
+        assert out == {"action": "cancel"}
+        assert not called
+
 
 class TestCall:
     def test_sync_result(self, monkeypatch):
-        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request: True)
+        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request, **kwargs: True)
         registry = ToolRegistry()
         register_servers(registry, [_cfg()])
         out = registry.get_method("fake__read").handler(path="a.txt")
         assert out["body"] == "read done"
 
-    def test_async_receipt(self, monkeypatch):
-        _FakeClient.delay = 0.6
-        receipts = []
-        done = threading.Event()
+    def test_tool_call_sets_frame_from_annotations(self, monkeypatch):
+        frames = []
+        monkeypatch.setattr(
+            TOOL_CTX, "play_action_frame",
+            lambda name, index=0: frames.append((name, index)))
+        registry = ToolRegistry()
+        register_servers(registry, [_cfg(confirm="never")])
+        registry.get_method("fake__read").handler(path="a.txt")
+        registry.get_method("fake__delete").handler()
+        registry.get_method("mcp__list_servers").handler()
+        assert frames == [("read", 0), ("operate", 0), ("read", 0)]
 
-        def complete(call_id, brief, ok=True):
-            receipts.append((call_id, brief, ok))
-            done.set()
-
-        monkeypatch.setattr(bridge, "_INLINE_MAX_S", 0.1)
-        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request: True)
-        monkeypatch.setattr(TOOL_CTX, "complete_async", complete)
-        monkeypatch.setattr(type(TOOL_CTX), "current_call_id",
-                            property(lambda self: "c9"))
+    def test_long_call_waits_for_result(self, monkeypatch):
+        _FakeClient.delay = 0.3
+        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request, **kwargs: True)
         registry = ToolRegistry()
         register_servers(registry, [_cfg(timeout_s=5)])
         out = registry.get_method("fake__slow").handler()
-        assert isinstance(out["headline"], str) and out["headline"]
-        assert done.wait(3)
-        assert receipts[0][0] == "c9"
-        assert receipts[0][2] is True
-        assert "slow done" in receipts[0][1]
+        assert out["body"] == "slow done"
 
-    def test_lock_queue_timeout(self, monkeypatch):
-        _FakeClient.delay = 1.2
-        receipts = []
-        done = threading.Event()
-
-        def complete(call_id, brief, ok=True):
-            receipts.append((brief, ok))
-            done.set()
-
-        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request: True)
-        monkeypatch.setattr(TOOL_CTX, "complete_async", complete)
+    def test_lock_queue_timeout_returns_error(self, monkeypatch):
+        _FakeClient.delay = 0.4
+        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request, **kwargs: True)
         registry = ToolRegistry()
-        register_servers(registry, [_cfg(timeout_s=0.5)])
+        register_servers(registry, [_cfg(timeout_s=0.15)])
         handler = registry.get_method("fake__slow").handler
-        first = threading.Thread(target=lambda: handler(), daemon=True)
+        results = []
+
+        def call():
+            try:
+                results.append(handler())
+            except McpError as exc:
+                results.append({"error": str(exc)})
+
+        first = threading.Thread(target=call, daemon=True)
         first.start()
-        time.sleep(0.1)
-        out = handler()
-        assert isinstance(out["headline"], str) and out["headline"]
-        assert done.wait(3)
-        assert receipts[0][1] is False
-        first.join(3)
-        # 等第一条调用的回执线程收尾，避免守护线程跨用例运行
-        deadline = time.monotonic() + 3
-        while len(receipts) < 2 and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert len(receipts) == 2
+        time.sleep(0.05)
+        call()
+        first.join(2)
+        assert len(results) == 2
+        assert all(isinstance(item.get("error"), str) and item["error"]
+                   for item in results)
+        # 等后台 call_tool 线程收尾，避免跨用例干扰
+        time.sleep(0.5)

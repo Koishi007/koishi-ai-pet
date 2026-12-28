@@ -519,8 +519,8 @@ class TestToolGroupActivation:
         def __init__(self):
             self._active_tool_groups = {"default"}
 
-        _activate_tool_groups_from_search = Behavior._activate_tool_groups_from_search
-        _activate_groups_from_keyword = Behavior._activate_groups_from_keyword
+        activate_tool_groups_from_search = Behavior.activate_tool_groups_from_search
+        activate_groups_from_keyword = Behavior.activate_groups_from_keyword
 
     @staticmethod
     def _activate(probe, result, keyword=""):
