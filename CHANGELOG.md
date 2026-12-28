@@ -7,6 +7,67 @@
 发布前刷新一次：`python scripts/gen_changelog.py`，流程见
 [docs/operations/release.md](https://github.com/Koishi007/koishi-ai-pet/blob/master/docs/operations/release.md)。
 
+## v1.9.0 — 2026-12-28
+
+**新功能**
+- **mcp**: 同步等待调用结果并接入应用授权（fa7928a）
+- **action**: sneeze 改为 3 秒，sway_up 时长档位降为 6-12 秒（d66829b）
+- **action**: 新增打喷嚏 sneeze 与高举双手摇摆 sway_up（b677196）
+- **action**: daze 改用省略号粒子 ellipsis，hum 改为 4 秒（7b98635）
+- **assets**: 素材补充（c7182bc）
+- **action**: 新增哼歌摇晃动作 hum（eb207e2）
+- **action**: 新增神游发呆动作 daze（fb35480）
+- **brain**: 时间前缀显示具体周几（77ababb）
+- **mcp**: 新增 confirm_required 方法级强制确认（7e68a43）
+- **fishing**: 新增鱼篓记录表，状态块注入今日收获（1be582e）
+- **mcp**: 接入 MCP 客户端（stdio 与 streamable HTTP）（2708cb8）
+- **confirm**: 请求支持可选 body_html，命令正文保留彩色提示符（53c895c）
+- **brain**: 从一起玩分支搬入桌面通用改进（b6bf936）
+
+**修复**
+- 处理审查意见并精简 PR 模板（340dc7a）
+- **assets**: 素材修正（90b998b）
+- **arch006**: 修复公开方法误改名与 drive_step 无屏幕路径（89acd56）
+- **mcp**: stdio 子进程默认注入 PYTHONIOENCODING=utf-8（a2f2083）
+- **ui**: 压力线设置标签改为单次输入token上限（b2bdebc）
+- **brain**: 记忆合并统一使用固定输出预算（180df91）
+- **brain**: 输出预算固定为 16384，工具压力线只统计输入（b8a0a83）
+- **brain**: 摘要输入只取 Speech 与 Summary 字段（2f17650）
+- **llm**: 流式空闲超时默认值 20 秒改为 30 秒（d90f00c）
+- **llm**: 拆分非流式与流式超时配置（35d8f5e）
+- **terminal**: shell 与元字符确认的 level 与 hint 对齐为 warn（91a6675）
+- **tools**: 接回 game 动态参数 schema，同步 MCP 设计文档（9eae856）
+- **mcp**: 锚点工具改为元工具，不进右键菜单与工具清单（94bd311）
+- **settings**: context_block 无读取方，不再挂到 SettingsWidgets（f818478）
+- **settings**: 系统消息模式存存储值，非法配置回退默认值（1fbec80）
+- **ui**: 上下文设置独立成组并归位到连接页（262edbc）
+
+**重构**
+- **arch006**: MemoryStore 统一连接锁归属（80c4e89）
+- **arch006**: drive 垂直步进收进 GravitySystem（aa8c983）
+- **arch006**: 队列、定时任务与 Behavior 改用公开接口（fec79e9）
+- **agent**: 移除未使用的 QThreadPool 导入（0e52106）
+- **tools**: 元工具拆入 pet/tools/meta/，registry 只留注册表核心（f148379）
+- **confirm**: 危险态只由 level 表达，正文 HTML 去掉图片与链接标签（d301972）
+- **confirm**: 命令确认请求模块改名 terminal_confirm（7c0e2ec）
+- **confirm**: 命令确认请求模块改名 terminal_confirm（33a98be）
+- **confirm**: 确认卡片拆为通用组件，展示字段由请求携带（d29a1e2）
+
+**文档**
+- **arch006**: 注释与 docstring 按 AGENTS.md 收敛为单行（9194f12）
+- **architecture**: 纠正 §13 遗留描述（62467e0）
+- **mcp**: MCP 客户端接入设计（b5ad87a）
+- **comments**: 按注释规范收敛注释与 docstring（d1a7c0b）
+
+**测试**
+- **mcp**: 锁排队超时用例缩短内联等待窗口（906a7c5）
+
+**其他**
+- 素材修正（1332d67）
+- 素材修正（603c790）
+- feat(assets)：补充sneeze和sway_up素材（9261152）
+- 优化list_server的desc（af32fe8）
+
 ## v1.8.0 — 2026-11-28
 
 **新功能**
@@ -32,6 +93,7 @@
 - **config**: 桌宠大小改为挡位设置，宽高按挡位映射推导（7ccd354）
 
 **修复**
+- **voice**: pynput 不可用时降级而不是导入即崩（eab682e）
 - **voice**: 设置页改热键后即时生效（a7b221f）
 - **terminal**: Windows 参数拆分支持参数中间引号（bca06a9）
 - **ui**: 测试连接按当前调用模式读取模型与推理强度控件（8848ad6）
@@ -84,6 +146,7 @@
 - **terminal**: 补全与解释器用例去掉平台隐含假设（62e1672）
 
 **杂项**
+- 变更记录补入 1.8.0 发布准备提交（b4c1e34）
 - 1.8.0 发布准备，版本号、变更记录与文档同步（b6de276）
 - **config**: 工具调用最大轮次默认值调整为 99（1557b0d）
 - 配置调整（ec3c4ea）

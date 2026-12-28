@@ -19,6 +19,7 @@
 - **音乐控制**：悬停恋恋可控制系统媒体播放/暂停、切歌、音量与静音
 - **终端**：右键打开终端窗口执行命令，模型发起的命令按策略弹确认卡片，与恋恋共用工作目录
 - **工具系统**：内置网页搜索、浏览器、天气、待办、定时器、文件操作、系统监控、知识库、B 站、像素画等工具，参照指南可以自行拓展
+- **MCP 工具**：在配置文件中接入外部 MCP server，支持 stdio 与 streamable HTTP，调用前按风险确认
 
 ## 项目结构
 
@@ -199,6 +200,7 @@ chmod +x update.sh && ./update.sh
 | `productivity` | `todo` | `add` / `list` / `toggle` / `delete` / `update` | 待办事项管理 |
 | `knowledge` | `knowledge` | `search` / `list` | RAG 知识库：语义检索、知识条目管理 |
 | `creative` | `pixel_art` | `create` / `open` / `list` / `rename` / `delete` / `set` / `paint` / `postprocess` / `preview` / `export` / `palette` | 像素画：建画布、矩阵与算子落笔、后处理、预览与导出 |
+| `mcp` | `mcp` | `list_servers` | 外部 MCP server 接入：列出已配置的 server 与连接状态 |
 
 ### food
 
@@ -392,6 +394,14 @@ RAG 知识库，支持语义检索。可配置向量嵌入以启用语义搜索�
 待办事项管理，右键菜单可打开管理面板。
 
 无需额外配置。
+
+### mcp
+
+通过 `pet/tools/mcp/config.json` 接入外部 MCP server，支持 stdio 与 streamable HTTP。首次加载会把 `config.example.json` 复制为 `config.json`，修改配置后重启桌宠生效。外部工具进入 `mcp` 分组，经 `tool_search` 搜索并激活后调用；`TOOLS_ENABLED` 收窄为白名单时名单须包含 `mcp`。
+
+每个 server 的 `command` / `args` / `env` 与 `url` / `headers` 二选一；`enabled`、`timeout_s`、`connect_timeout_s`、`confirm`、`confirm_required`、`keywords`、`guide` 均可选。`confirm` 可选 `annotations` / `always` / `never`；`confirm_required` 按方法名强制确认，优先于 `confirm`。
+
+MCP server 能执行的命令不受终端策略约束，只接入可信 server；server 请求的应用授权只提供本次运行期间的允许与拒绝，调用超时或取消后不会回传批准。
 
 ## 悬停交互与右键菜单
 
