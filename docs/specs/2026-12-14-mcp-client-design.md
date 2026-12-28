@@ -16,7 +16,7 @@
 | 方法超时口径 | 终端工具把排队、确认倒计时、执行与收尾全部算进 method_timeout | `pet/terminal/runner.py` |
 | 输出契约 | handler 返回规范 dict，output schema 以 x-role 标注 headline/body/data/images 等角色，框架负责投影渲染 | `pet/tools/output.py` |
 | 确认通道 | `TOOL_CTX.confirm(request)` 入队等待用户决定，卡片倒计时缺省 60s、排队宽限 10s；请求展示字段由生产方填充 | `pet/tools/context.py`、`pet/confirm.py`、`pet/config.py` |
-| 异步回执通道 | `TOOL_CTX` 的 `begin_async`、`wait_async`、`complete_async` 提供实时回执；`complete_async` 有等待者时交付 `output`，否则落成同 id 的 `tool_result` 事件；超时或取消的等待标记为 abandoned，迟到回执丢弃 | `pet/tools/context.py`、`pet/tools/executor.py` |
+| 异步回执通道 | `TOOL_CTX` 的 `begin_async`、`wait_async`、`abandon_async`、`complete_async` 提供实时回执；`complete_async` 有等待者时交付 `output`，否则落成同 id 的 `tool_result` 事件；超时、取消或提前退出会移除等待槽并登记有界过期墓碑，迟到回执丢弃 | `pet/tools/context.py`、`pet/tools/executor.py` |
 | 批次落库 | `tool_batch` 在整批执行完后按调用写入 `tool_call` 与 `tool_result` 事件，每次调用一条结果 | `pet/brain/tool_batch.py` |
 | Windows 命令解析 | 终端用 `shutil.which` 解析程序，`.bat/.cmd` 经 cmd 解释，子进程带 `CREATE_NO_WINDOW` | `pet/terminal/policy.py`、`pet/terminal/core.py` |
 | HTTP 客户端 | httpx 为直接依赖，同步客户端已在 provider 与 bilibili 工具中使用 | `pyproject.toml` |
@@ -124,9 +124,9 @@ pet/tools/mcp/
 `client.py` 分三层：
 
 - JSON-RPC 核心：请求 id 分配、响应按 id 配对、错误对象转异常。同步阻塞调用，调用方线程等待响应。入站消息分三类处理：response 交给等待方；request 必须回响应，`ping` 立即回空 result，其余请求交给注册的处理器在独立线程执行，处理器返回 `None` 时回 method not found（-32601），未注册处理器时直接回 method not found；notification 只记日志，`notifications/tools/list_changed` 额外注明需重启才可见。
-- `StdioTransport`：子进程 stdin/stdout 逐行 JSON，读线程分发入站消息。stdio 按 UTF-8 传输，子进程环境默认注入 `PYTHONIOENCODING=utf-8`，配置 `env` 可覆盖。stderr 逐行进日志，带 server 名前缀。进程退出时所有等待方收到连接关闭异常。
-- `HttpTransport`：httpx 同步客户端 POST JSON-RPC 消息，请求头带 `Accept: application/json, text/event-stream`。响应为 JSON 时直接解析；为 `text/event-stream` 时逐事件解析，事件中的入站 request 按上条回响应（以独立 POST 发回），取 id 匹配的响应为本次结果。保存 `Mcp-Session-Id` 响应头并在后续请求带上。通知类消息收到 202 按成功处理。
-- elicitation：`McpClient` 接受可选 `request_handler(method, params)` 并传给传输层；提供处理器时在 initialize 声明 `elicitation.form` 能力。`elicitation/create` 的处理器结果作为 JSON-RPC result 回传，处理在独立线程运行，不阻塞传输读循环。
+- `StdioTransport`：子进程 stdin/stdout 逐行 JSON，读线程分发入站消息。stdio 按 UTF-8 传输，子进程环境默认注入 `PYTHONIOENCODING=utf-8`，配置 `env` 可覆盖。stderr 逐行进日志，带 server 名前缀。进程退出时所有等待方收到连接关闭异常；入站请求的回复绑定读取该消息的子进程，进程更换后丢弃旧回复。
+- `HttpTransport`：httpx 同步客户端 POST JSON-RPC 消息，请求头带 `Accept: application/json, text/event-stream`。响应为 JSON 时直接解析；为 `text/event-stream` 时逐事件解析，事件中的入站 request 按上条回响应（以独立 POST 发回），取 id 匹配的响应为本次结果。保存 `Mcp-Session-Id` 响应头并在后续请求带上。通知类消息收到 202 按成功处理。入站请求的回复使用原请求捕获的会话头和会话编号，且必须在原调用截止时间内送达；超时、会话失效或非 2xx 响应明确记录未送达。
+- elicitation：`McpClient` 接受可选 `request_handler(method, params)` 并传给传输层；提供处理器时在 initialize 声明 `elicitation.form` 能力。`elicitation/create` 的处理器结果作为 JSON-RPC result 回传，处理在独立线程运行，不阻塞传输读循环。每次 `call_tool` 登记 `ApprovalGuard`，调用结束、超时或连接重建时作废；bridge 为该调用保留审批有效期与截止时间。
 
 `McpClient` 在传输之上提供三个方法：
 
@@ -169,7 +169,7 @@ HTTP session 过期返回 404 时，清除 session id 并重新 initialize。幂
 
 动作帧：工具调用确认放行后，按 annotations 切换执行帧，`readOnlyHint` 为真用 `read`，其余用 `operate`，帧序取 0；`list_servers` 用 `read`。
 
-应用授权：bridge 为每个 server 提供请求处理器，只处理 `elicitation/create` 的 form 请求。表单须仅含一个 `decision` 字符串枚举字段，其他表单回 `cancel`。确认卡片只提供重启前允许与拒绝两项：允许时回传枚举第一项的原标签，拒绝、超时或撤销时回 `decline`。始终允许与始终拒绝不展示，也不回传。DSH CUA 校验标签并保存会话授权，每次原生操作前复查。
+应用授权：bridge 为每个 server 提供请求处理器，只处理有在途调用时的 `elicitation/create` form 请求。表单须仅含一个 `decision` 字符串枚举字段，且首项必须是 DSH CUA 的会话允许标签 `Allow for this session`，其他表单回 `cancel`。确认卡片只提供重启前允许与拒绝两项：允许时回传该会话标签，拒绝、超时、撤销或调用失效时回 `decline`。始终允许与始终拒绝不展示，也不回传。确认卡片受原调用截止时间约束，调用失效后撤卡并拒绝迟到的批准。DSH CUA 校验标签并保存会话授权，每次原生操作前复查。
 
 ### §4.5 名字归一化与参数翻译
 
@@ -232,9 +232,10 @@ handler 的执行顺序：确认（§4.8）→ 启动子线程 → 在 `timeout_
 1. 确认通过后启动子线程，子线程获取 per-server 锁后发起 `call_tool`。子线程以启动时刻为起点计算剩余预算；锁在预算内未获取到时按失败处理，返回排队超时错误；`tools/call` 超过预算时返回调用超时错误。
 2. 子线程完成：handler 按 §4.6 映射后直接返回最终 `output`，结构化输出与图片完整保留；协议或调用异常抛出，由执行器转 `handler_error`。
 3. handler 每 50ms 检查一次后台完成与 `TOOL_CTX.cancelled()`：用户取消时返回 `{"error": "...", "code": "cancelled"}`，执行器转成 `cancelled` 错误结果，工具循环在工具批返回后抛出 `CancelledError`；handler 的等待超过 `timeout_s` 时返回 `code="timeout"` 的错误结果。
-4. 执行器以 `method_timeout(cfg)` 作为 worker join 与整体预算，并把 `cancel_check` 传入工具执行线程，供 handler 与工具内等待使用。
+4. handler 离开等待时作废本次调用的 `ApprovalGuard`，已排队但未发送的调用不再发送；已发出的调用由回执线程继续等待，结束后通过 `complete_async` 写入最终 `tool_result` 事件供后续核对。
+5. 执行器以 `method_timeout(cfg)` 作为 worker join 与整体预算，并把 `cancel_check` 传入工具执行线程，供 handler 与工具内等待使用；执行器提前退出时调用 `abandon_async` 作废该调用的异步槽。
 
-异步工具：`ToolContext` 保留 `begin_async`、`wait_async`、`complete_async` 实时回执通道，供显式返回占位结果并稍后完成的工具使用。`ToolExecutor` 在 handler 返回占位且该调用已 `begin_async` 时，在方法超时和 `cancel_check` 约束下等待最终回执，用最终 `output` 替换占位后交给工具批渲染；等待成功时 `complete_async` 不写事件，最终结果由工具批写入。等待超时或取消时等待槽标记为 abandoned，迟到回执丢弃且不写事件，保证一个 `tool_call` 至多一条 `tool_result`。没有等待者的 `complete_async` 仍把 `final=True` 事件写入事件日志；投影对同一 `call_id` 优先 `final`，其次取 `seq` 最大的一条，兼容历史异步事件。MCP bridge 不注册异步等待，也不返回占位结果。
+异步工具：`ToolContext` 保留 `begin_async`、`wait_async`、`abandon_async`、`complete_async` 实时回执通道，供显式返回占位结果并稍后完成的工具使用。`ToolExecutor` 在 handler 返回占位且该调用已 `begin_async` 时，在方法超时和 `cancel_check` 约束下等待最终回执，用最终 `output` 替换占位后交给工具批渲染；接收事件后再次校验截止时间与取消状态，回执 `ok=False` 时保持失败结果。等待超时或取消时等待槽移除并登记有界过期墓碑，迟到回执丢弃且不写事件，保证一个 `tool_call` 至多一条 `tool_result`。执行器在超时、异常或提前返回时作废未等待的异步槽。没有等待者的 `complete_async` 仍把 `final=True` 事件写入事件日志；投影对同一 `call_id` 优先 `final`，其次取 `seq` 最大的一条，兼容历史异步事件。MCP bridge 不注册异步等待，也不返回占位结果。
 
 ### §4.8 确认策略
 
@@ -253,9 +254,9 @@ annotations 是 server 自报的提示，不构成安全保证。`confirm: never
 ### §4.9 并发与生命周期
 
 - 每 server 一把锁，只在子线程内获取，覆盖单次调用全过程。同 server 的新调用在各自子线程内排队，锁等待与调用共享 `timeout_s` 预算（见 §4.7）；确认在启动子线程之前完成，排队不占用确认卡。锁的获取顺序不保证与调用发起顺序一致。
-- stdio server 子进程随注册拉起。调用取锁后检查进程存活，已退出时按原配置重启并重新 initialize，重启失败返回错误。调用在途时进程崩溃，该调用以连接关闭异常失败返回，下一次调用触发重启。
+- stdio server 子进程随注册拉起。调用取锁后检查进程存活，已退出时按原配置重启并重新 initialize，重启失败返回错误。调用在途时进程崩溃，该调用以连接关闭异常失败返回，下一次调用触发重启。入站审批回执只写回读取原请求的子进程，连接更换后丢弃。
 - Windows 命令解析：`shutil.which` 解析 command，解析结果为 `.bat/.cmd` 时经 `cmd /c` 执行，子进程带 `CREATE_NO_WINDOW`。解析失败按连接失败处理，状态记入锚点工具。非 Windows 平台直接执行 command。
-- HTTP server 无进程管理，连接失败按调用错误返回，不做重试，session 过期的重连见 §4.3。
+- HTTP server 无进程管理，连接失败按调用错误返回，不做重试，session 过期的重连见 §4.3。入站审批回执沿用原请求的会话头与会话编号；session 重建后旧回执不发送并记录未送达。
 - 退出清理用 `atexit.register` 注册，terminate 全部 stdio 子进程，与 browser、timer 工具的既有做法一致。
 
 ## §5 与既有设计的边界
@@ -308,6 +309,7 @@ annotations 是 server 自报的提示，不构成安全保证。`confirm: never
 | HTTP 传输 | JSON 响应、SSE 响应、SSE 入站 elicitation 回复、Accept 头、session id 保存与回带、404 后幂等请求重发且 tools/call 不重发、非 2xx 抛错 |
 | 注册桥接 | 假 server 工具注册为 `server__tool`、连接失败状态保留在 list_servers、并行连接总时长不累加 |
 | 确认判定 | destructive 优先于 readOnly、readOnly 免确认、annotations 缺失弹 warn、配置 always/never 覆盖、拒绝不发起调用、elicitation 只回传重启前允许或拒绝，非审批表单回 cancel |
+| 确认判定 | destructive 优先于 readOnly、readOnly 免确认、annotations 缺失弹 warn、配置 always/never 覆盖、拒绝不发起调用、elicitation 只回传会话允许标签或拒绝，首项为始终允许等非会话标签或非审批表单回 cancel |
 | 方法超时 | add_method 的 timeout 等于 2 倍倒计时加排队宽限加 timeout_s 加 5 秒余量 |
 | 长调用 | 长调用在 timeout_s 内等待最终结果；锁等待超时返回错误 |
 | 投影兼容 | 同 call_id 存在 final 与占位结果时投影取 final |

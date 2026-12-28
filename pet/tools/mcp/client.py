@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 
 import httpx
 
@@ -28,6 +29,20 @@ class McpError(Exception):
 
 class SessionExpiredError(McpError):
     """HTTP session 已失效，server 返回 404。"""
+
+
+class ApprovalGuard:
+    """一次 tools/call 的授权有效期；调用结束、超时或连接重建后作废。"""
+
+    def __init__(self, deadline: float | None = None):
+        self._event = threading.Event()
+        self.deadline = deadline
+
+    def invalidate(self) -> None:
+        self._event.set()
+
+    def valid(self) -> bool:
+        return not self._event.is_set()
 
 
 def _client_version() -> str:
@@ -167,11 +182,15 @@ class StdioTransport:
                 proc.kill()
 
     def _send(self, message: dict) -> None:
-        proc = self._proc
+        self._send_to(self._proc, message)
+
+    def _send_to(self, proc, message: dict) -> None:
         if proc is None or proc.stdin is None:
             raise McpError("server 进程未运行")
         line = json.dumps(message, ensure_ascii=False) + "\n"
         with self._write_lock:
+            if self._proc is not proc:
+                raise McpError("server 连接已更换，丢弃旧请求回复")
             try:
                 proc.stdin.write(line)
                 proc.stdin.flush()
@@ -190,16 +209,17 @@ class StdioTransport:
                 except json.JSONDecodeError:
                     logger.warning(f"[MCP] {self._name} 输出非 JSON 行：{line[:200]}")
                     continue
-                self._dispatch(message)
+                reply = lambda payload, p=proc: self._send_to(p, payload)
+                self._dispatch(message, reply)
         except (OSError, ValueError):
             pass
         finally:
             if self._proc is proc or self._proc is None:
                 self._fail_pending("server 进程已退出")
 
-    def _dispatch(self, message: dict) -> None:
+    def _dispatch(self, message: dict, reply=None) -> None:
         if _serve_inbound(message, self._request_handler,
-                          self._send, self._name):
+                          reply or self._send, self._name):
             return
         if "method" in message:
             _log_notification(self._name, message["method"])
@@ -247,6 +267,7 @@ class HttpTransport:
         self._request_handler = request_handler
         self._ids = itertools.count(1)
         self._session_id = ""
+        self._session_generation = 0
         self.protocol_version = ""
         self._client = httpx.Client(follow_redirects=True)
 
@@ -272,6 +293,7 @@ class HttpTransport:
 
     def reset_session(self) -> None:
         self._session_id = ""
+        self._session_generation += 1
 
     def _request_headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json, text/event-stream",
@@ -285,10 +307,12 @@ class HttpTransport:
     def _post(self, message: dict, req_id, timeout: float) -> dict:
         deadline = time.monotonic() + timeout
         had_session = bool(self._session_id)
+        generation = self._session_generation
+        request_headers = self._request_headers()
         try:
             with self._client.stream(
                     "POST", self._url, json=message,
-                    headers=self._request_headers(),
+                    headers=request_headers,
                     timeout=httpx.Timeout(timeout)) as response:
                 session = response.headers.get("Mcp-Session-Id")
                 if session:
@@ -303,7 +327,14 @@ class HttpTransport:
                     return {}
                 content_type = response.headers.get("Content-Type", "")
                 if "text/event-stream" in content_type:
-                    return self._read_sse(response, req_id, deadline)
+                    reply_session = session or request_headers.get("Mcp-Session-Id", "")
+                    reply_headers = dict(request_headers)
+                    if reply_session:
+                        reply_headers["Mcp-Session-Id"] = reply_session
+                    return self._read_sse(
+                        response, req_id, deadline,
+                        reply_headers=reply_headers, reply_session=reply_session,
+                        reply_generation=generation)
                 chunks = []
                 for chunk in response.iter_bytes():
                     if time.monotonic() > deadline:
@@ -314,11 +345,17 @@ class HttpTransport:
         except httpx.HTTPError as exc:
             raise McpError(f"HTTP 请求失败：{exc}") from exc
 
-    def _read_sse(self, response, req_id, deadline: float) -> dict:
+    def _read_sse(self, response, req_id, deadline: float, *,
+                  reply_headers: dict | None = None,
+                  reply_session: str = "",
+                  reply_generation: int | None = None) -> dict:
         data_lines: list[str] = []
+        headers = (dict(reply_headers) if reply_headers is not None
+                   else self._request_headers())
 
         def reply_to_server(payload: dict) -> None:
-            self._post_reply(payload, deadline)
+            self._post_reply(payload, deadline, headers, reply_session,
+                             reply_generation)
 
         for line in response.iter_lines():
             if time.monotonic() > deadline:
@@ -344,16 +381,30 @@ class HttpTransport:
                 return self._result_of(message, req_id)
         raise McpError("SSE 流结束仍未收到响应")
 
-    def _post_reply(self, reply: dict, deadline: float) -> None:
+    def _post_reply(self, reply: dict, deadline: float, headers: dict,
+                    session: str, generation: int | None = None) -> None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            logger.warning(f"[MCP] {self._name} 授权回执超过原调用截止时间，未发送")
+            return
+        if generation is not None and generation != self._session_generation:
+            logger.warning(f"[MCP] {self._name} 授权回执所属会话已重建，未发送")
+            return
+        if self._session_id != session:
+            logger.warning(f"[MCP] {self._name} 授权回执所属会话已失效，未发送")
             return
         try:
-            self._client.post(self._url, json=reply,
-                              headers=self._request_headers(),
-                              timeout=httpx.Timeout(min(10.0, remaining)))
-        except httpx.HTTPError as exc:
+            response = self._client.post(
+                self._url, json=reply, headers=headers,
+                timeout=httpx.Timeout(min(10.0, remaining)))
+        except (httpx.HTTPError, RuntimeError) as exc:
             logger.warning(f"[MCP] {self._name} 回响应失败：{exc}")
+            return
+        if response.status_code >= 400:
+            logger.warning(
+                f"[MCP] {self._name} 回响应失败：HTTP {response.status_code}")
+        else:
+            logger.info(f"[MCP] {self._name} 服务端请求回执已送达")
 
     @staticmethod
     def _result_of(message: dict, req_id) -> dict:
@@ -373,6 +424,8 @@ class McpClient:
         self.server_info: dict = {}
         self.protocol_version = ""
         self._request_handler = request_handler
+        self._guard_lock = threading.Lock()
+        self._active_guards: set[ApprovalGuard] = set()
         if cfg.url:
             self._transport = HttpTransport(cfg.name, cfg.url, cfg.headers,
                                             request_handler=request_handler)
@@ -393,6 +446,7 @@ class McpClient:
 
     def reconnect(self, timeout: float | None = None) -> None:
         """stdio 进程重启或 HTTP session 重建后重新握手；失败关闭传输。"""
+        self._invalidate_approvals()
         try:
             if isinstance(self._transport, HttpTransport):
                 self._transport.reset_session()
@@ -440,16 +494,51 @@ class McpClient:
             if not cursor:
                 return tools
 
-    def call_tool(self, name: str, arguments: dict, timeout: float) -> dict:
+    def call_tool(self, name: str, arguments: dict, timeout: float,
+                  approval_guard: ApprovalGuard | None = None) -> dict:
         deadline = time.monotonic() + timeout
+        guard = approval_guard if approval_guard is not None else ApprovalGuard()
+        guard.deadline = deadline
+        if not guard.valid():
+            raise McpError("工具调用已取消，未发送请求")
+        with self._guard_lock:
+            self._active_guards.add(guard)
         try:
-            return self._transport.request(
-                "tools/call", {"name": name, "arguments": arguments}, timeout)
-        except SessionExpiredError:
-            remaining = deadline - time.monotonic()
-            if remaining > 0:
-                self.reconnect(timeout=remaining)
-            raise McpError("session 已失效，请重试") from None
+            try:
+                return self._transport.request(
+                    "tools/call", {"name": name, "arguments": arguments}, timeout)
+            except SessionExpiredError:
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    self.reconnect(timeout=remaining)
+                raise McpError("session 已失效，请重试") from None
+        finally:
+            guard.invalidate()
+            with self._guard_lock:
+                self._active_guards.discard(guard)
 
     def close(self) -> None:
+        self._invalidate_approvals()
         self._transport.close()
+
+    def _invalidate_approvals(self) -> None:
+        with self._guard_lock:
+            guards = tuple(self._active_guards)
+        for guard in guards:
+            guard.invalidate()
+
+    def approval_window(self) -> tuple[Callable[[], bool], float | None] | None:
+        """当前 tools/call 的授权有效期与截止时间；没有在途调用返回 None。"""
+        with self._guard_lock:
+            guards = tuple(self._active_guards)
+        if not guards:
+            return None
+        deadlines = [g.deadline for g in guards if g.deadline is not None]
+        deadline = min(deadlines) if deadlines else None
+
+        def valid() -> bool:
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            return all(guard.valid() for guard in guards)
+
+        return valid, deadline

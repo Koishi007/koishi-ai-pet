@@ -391,7 +391,7 @@ def _draw_spiral(painter: QPainter, x: float, y: float, size: float, color: QCol
 
 def _draw_particle(painter: QPainter, p: Particle):
     """根据粒子类型绘制。"""
-    alpha = p.alpha
+    alpha = p.alpha * p.color.alphaF()
     if alpha <= 0:
         return
 

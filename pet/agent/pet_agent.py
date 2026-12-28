@@ -308,7 +308,7 @@ class PetAgent(QObject):
         if has_duration(name):
             if arg_list and isinstance(arg_list[0], int):
                 kw["duration"] = arg_list.pop(0)
-            else:
+            elif "duration" not in kw:
                 kw["duration"] = default_duration(name)
             logger.debug(f"[PetAgent] duration for '{name}': {kw['duration']}s")
         self.action_requested.emit(name, tuple(arg_list), kw)
@@ -922,5 +922,4 @@ class PetAgent(QObject):
             self.state_machine.transition(PetState.IDLE)
         logger.error(f"[PetAgent] ERROR: {msg}")
         self.behavior.reset_active_tool_groups()
-
 

@@ -51,7 +51,7 @@ class BrainMixin:
 
     @property
     def events(self) -> Optional[EventStore]:
-        """事件日志存储；数据库不可用时为 None。"""
+        """事件日志存储；可能为 None 或 available=False，调用方需检查 available。"""
         return self._events
 
     _ROLE_WEIGHTS = {"user": 3, "system": 2, "assistant": 1}

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QTextEdit, QPushButton, QLabel,
 )
 from pet import theme
+from pet.log_utils import Base64TruncatingFormatter
 from pet.ui.frame import paint_ink_frame
 from pet.ui.ink_button import InkButton
 from pet.ui.qss import TITLE_LABEL_QSS, app_stylesheet
@@ -76,7 +77,7 @@ class LogWindowHandler(logging.Handler):
     def __init__(self, relay: LogRelay, level=logging.INFO):
         super().__init__(level=level)
         self._relay = relay
-        self.setFormatter(logging.Formatter(
+        self.setFormatter(Base64TruncatingFormatter(
             "[%(asctime)s] [%(levelname)-5s] [%(name)s] %(message)s",
             datefmt="%H:%M:%S",
         ))

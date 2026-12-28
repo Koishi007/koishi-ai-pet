@@ -37,7 +37,7 @@ from pet.file_intake import KIND_LABELS, load_image, load_text
 from pet.config import config
 from pet.auto_start import set_auto_start
 from pet.crash_reporter import get_guard
-from pet.log_utils import install_base64_log_filter
+from pet.log_utils import Base64TruncatingFormatter
 from pet.relaunch import spawn_relaunch
 from pet.self_update import apply_pending_update_scripts
 from pet.single_instance import SingleInstanceGuard
@@ -171,7 +171,6 @@ def _warn_already_running() -> None:
 
 
 def main():
-    install_base64_log_filter()
     settings_hooks.bind(EmbeddingClient, invalidate_action_section,
                         lambda: _hotkey_mgr.reload() if _hotkey_mgr else None)
     logging.basicConfig(
@@ -183,8 +182,10 @@ def main():
     # basicConfig 生成的 StreamHandler 级别为 NOTSET，按 LOG_LEVEL 显式设定
     _console_level = getattr(logging, config.LOG_LEVEL, logging.INFO)
     for h in logging.getLogger().handlers:
-        if isinstance(h, logging.StreamHandler) and h.level == logging.NOTSET:
-            h.setLevel(_console_level)
+        if isinstance(h, logging.StreamHandler):
+            if h.level == logging.NOTSET:
+                h.setLevel(_console_level)
+            h.setFormatter(Base64TruncatingFormatter("[%(name)s] %(message)s"))
     # 静默 HTTP 库的 DEBUG 日志（它们会打印完整的 base64 图片数据）
     for _lib in ("httpx", "httpcore", "openai", "urllib3"):
         logging.getLogger(_lib).setLevel(logging.WARNING)
@@ -199,7 +200,7 @@ def main():
         backupCount=3,
         encoding="utf-8",
     )
-    _file_handler.setFormatter(logging.Formatter(
+    _file_handler.setFormatter(Base64TruncatingFormatter(
         "[%(asctime)s] [%(name)s] %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     ))

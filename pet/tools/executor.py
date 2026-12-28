@@ -178,6 +178,7 @@ class ToolExecutor:
                 # 子线程异常写入 box，BaseException 一并捕获
                 TOOL_CTX.set_call_id(call.id)
                 TOOL_CTX.set_cancel_check(cancel_check)
+                TOOL_CTX.set_call_deadline(deadline)
                 try:
                     box["data"] = method.handler(**validated_args)
                 except BaseException as exc:
@@ -185,6 +186,7 @@ class ToolExecutor:
                 finally:
                     TOOL_CTX.set_call_id("")
                     TOOL_CTX.set_cancel_check(None)
+                    TOOL_CTX.set_call_deadline(None)
 
             worker = threading.Thread(target=_runner, daemon=True)
             worker.start()
@@ -221,10 +223,12 @@ class ToolExecutor:
                 else:
                     failed = receipt.get("output")
                     if isinstance(failed, dict) and failed.get("error"):
-                        data = failed
-                    else:
-                        return ToolResult(name=call.name, error_code="handler_error",
-                                          error_message=str(receipt.get("brief") or "工具执行失败"))
+                        return ToolResult(name=call.name,
+                                          error_code=str(failed.get("code") or "tool_error"),
+                                          error_message=str(failed["error"]),
+                                          hint=str(failed.get("hint") or ""))
+                    return ToolResult(name=call.name, error_code="handler_error",
+                                      error_message=str(receipt.get("brief") or "工具执行失败"))
 
             logger.info(f"[ToolExecutor] {call.name} -> {_log_preview(data)}")
             # 业务失败沿用 {"error": "..."} 的写法：转成错误通道，交给投影层统一渲染
@@ -242,6 +246,9 @@ class ToolExecutor:
             logger.error(f"[ToolExecutor] {call.name} failed: {e}")
             return ToolResult(name=call.name, error_code="handler_error",
                               error_message=str(e))
+        finally:
+            if call.id:
+                TOOL_CTX.abandon_async(call.id)
 
     @staticmethod
     def _lookup_method(full_name: str):
@@ -287,4 +294,3 @@ class ToolExecutor:
                 validated[key] = value
 
         return validated, ""
-

@@ -6,7 +6,7 @@ import logging
 
 from pet.config import config
 from pet.brain.events import new_group_id
-from pet.tools.executor import ToolCall, ToolExecutor
+from pet.tools.executor import ToolCall, ToolExecutor, ToolResult
 from pet.tools.output import (RECORD_LIMIT, ImageBlock, render_failure, render_record,
                               render_text, render_turn, validate)
 from pet.tools.registry import TOOL_REGISTRY
@@ -100,6 +100,12 @@ def _exec_one(calls: list, index: int, executor: ToolExecutor, session,
               speak_aside, cancel_check=None) -> BatchResult:
     """执行单个调用：校验参数、跑 handler、校验输出契约、渲染失败视图。"""
     call_spec = calls[index]
+    if _cancelled(cancel_check):
+        result = ToolResult(name=call_spec["name"], error_code="cancelled",
+                            error_message="工具调用被新请求取消")
+        blocks = render_failure(call_spec["name"], result.error_code,
+                                result.error_message, failure_hint(result))
+        return BatchResult(index, call_spec, result, render_text(blocks), None)
     args = _parse_args(call_spec.get("arguments"))
     # 通用 aside 参数：模型调用工具时可带自言自语，播出后不传给 handler
     aside = args.pop("aside", None)
@@ -141,6 +147,15 @@ def _exec_one(calls: list, index: int, executor: ToolExecutor, session,
         ]
     result.meta["record"] = render_record(definition, result.output)
     return BatchResult(index, call_spec, result, text or "操作已完成", aside)
+
+
+def _cancelled(cancel_check) -> bool:
+    if cancel_check is None:
+        return False
+    try:
+        return bool(cancel_check())
+    except Exception:
+        return False
 
 
 def _end_aside(session) -> None:

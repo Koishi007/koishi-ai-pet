@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pet.config import config
 from pet.confirm import ConfirmRequest
 from pet.tools.context import TOOL_CTX
-from pet.tools.mcp.client import McpClient, McpError
+from pet.tools.mcp.client import ApprovalGuard, McpClient, McpError
 from pet.tools.mcp.config import ServerConfig
 from pet.tools.mcp.schema import MCP_OUTPUT, args_spec, normalize_method_name, result_output
 from pet.tools.output import ToolOutputDefinition
@@ -118,7 +118,7 @@ def _connect(runtime: ServerRuntime) -> None:
     client = None
     try:
         client = McpClient(runtime.cfg,
-                           request_handler=_make_request_handler(runtime.cfg))
+                           request_handler=_make_request_handler(runtime))
         client.connect()
         runtime.tools = client.list_tools()
     except Exception as exc:
@@ -190,23 +190,33 @@ def _make_handler(runtime: ServerRuntime, tool: dict):
         if need and not _ask_confirm(runtime, raw_name, kwargs, level, hint):
             return {"error": "用户拒绝了这次调用"}
         TOOL_CTX.play_action_frame(frame, 0)
-        box: dict = {}
+        call_id = TOOL_CTX.current_call_id
+        box: dict = {"lock": threading.Lock()}
         done = threading.Event()
+        guard = ApprovalGuard()
         threading.Thread(
-            target=_run_call, args=(runtime, raw_name, kwargs, box, done),
+            target=_run_call,
+            args=(runtime, raw_name, kwargs, box, done, guard),
             daemon=True, name=f"mcp-{runtime.cfg.name}-call").start()
         deadline = time.monotonic() + runtime.cfg.timeout_s
-        while True:
-            if TOOL_CTX.cancelled():
-                return {"error": "工具调用被新请求取消", "code": "cancelled"}
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                if done.is_set():
+        try:
+            while True:
+                if TOOL_CTX.cancelled():
+                    guard.invalidate()
+                    _abandon_call(runtime, raw_name, box, done, call_id)
+                    return {"error": "工具调用被新请求取消", "code": "cancelled"}
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if done.is_set():
+                        break
+                    guard.invalidate()
+                    _abandon_call(runtime, raw_name, box, done, call_id)
+                    return {"error": f"{runtime.cfg.name}__{raw_name} 等待结果超时",
+                            "code": "timeout"}
+                if done.wait(min(0.05, remaining)):
                     break
-                return {"error": f"{runtime.cfg.name}__{raw_name} 等待结果超时",
-                        "code": "timeout"}
-            if done.wait(min(0.05, remaining)):
-                break
+        finally:
+            guard.invalidate()
         if "error" in box:
             raise box["error"]
         return box["output"]
@@ -232,19 +242,32 @@ def _ask_confirm(runtime: ServerRuntime, raw_name: str, kwargs: dict,
         timeout_s=float(config.TERMINAL_CONFIRM_TIMEOUT_S),
         queue_grace_s=float(config.TERMINAL_QUEUE_WAIT_S),
     )
-    return TOOL_CTX.confirm(request)
+    return TOOL_CTX.confirm(request, valid_check=TOOL_CTX.call_valid)
 
 
-def _make_request_handler(cfg: ServerConfig):
+def _make_request_handler(runtime: ServerRuntime):
     """MCP server 发起请求的路由，当前只接 elicitation 审批。"""
     def handle(method: str, params: dict) -> dict | None:
         if method != "elicitation/create":
             return None
-        return _elicit_decision(cfg, params)
+        client = runtime.client
+        window = client.approval_window() if client is not None else None
+        if window is None:
+            return {"action": "decline"}
+        approval_valid, deadline = window
+        return _elicit_decision(
+            runtime.cfg, params,
+            approval_valid=approval_valid, approval_deadline=deadline)
     return handle
 
 
-def _elicit_decision(cfg: ServerConfig, params: dict) -> dict:
+# DSH CUA 应用与系统输入授权表单的会话级允许标签，审批只回传这一项。
+_ELICIT_SESSION_ALLOW = "Allow for this session"
+
+
+def _elicit_decision(cfg: ServerConfig, params: dict, *,
+                     approval_valid=None,
+                     approval_deadline: float | None = None) -> dict:
     """把单项 decision 审批表单转成只含重启前允许与拒绝的确认结果。"""
     schema = params.get("requestedSchema")
     properties = schema.get("properties") if isinstance(schema, dict) else None
@@ -256,9 +279,24 @@ def _elicit_decision(cfg: ServerConfig, params: dict) -> dict:
              and set(properties) == {"decision"}
              and isinstance(field, dict) and field.get("type") == "string"
              and isinstance(labels, list) and len(labels) >= 2
-             and all(isinstance(label, str) and label for label in labels[:2]))
+             and all(isinstance(label, str) and label for label in labels[:2])
+             and labels[0] == _ELICIT_SESSION_ALLOW)
     if not valid:
         return {"action": "cancel"}
+    if approval_valid is not None:
+        try:
+            if not approval_valid():
+                return {"action": "decline"}
+        except Exception:
+            return {"action": "decline"}
+    timeout_s = float(config.TERMINAL_CONFIRM_TIMEOUT_S)
+    queue_grace_s = float(config.TERMINAL_QUEUE_WAIT_S)
+    if approval_deadline is not None:
+        remaining = approval_deadline - time.monotonic()
+        if remaining <= 0:
+            return {"action": "decline"}
+        timeout_s = min(timeout_s, remaining)
+        queue_grace_s = min(queue_grace_s, remaining)
     message = str(params.get("message") or "")
     question = message.split("\n\n", 1)[0].strip() or message
     request = ConfirmRequest(
@@ -270,17 +308,27 @@ def _elicit_decision(cfg: ServerConfig, params: dict) -> dict:
         level="warn",
         allow_text="重启前允许",
         enter_allow=False,
-        timeout_s=float(config.TERMINAL_CONFIRM_TIMEOUT_S),
-        queue_grace_s=float(config.TERMINAL_QUEUE_WAIT_S),
+        timeout_s=timeout_s,
+        queue_grace_s=queue_grace_s,
     )
-    if not TOOL_CTX.confirm(request):
+    if approval_valid is None and approval_deadline is None:
+        allowed = TOOL_CTX.confirm(request)
+    else:
+        allowed = TOOL_CTX.confirm(
+            request, valid_check=approval_valid, deadline=approval_deadline)
+    if not allowed:
         return {"action": "decline"}
-    # DSH CUA 的审批选项顺序：允许、拒绝、始终允许、始终拒绝。
+    if approval_valid is not None:
+        try:
+            if not approval_valid():
+                return {"action": "decline"}
+        except Exception:
+            return {"action": "decline"}
     return {"action": "accept", "content": {"decision": labels[0]}}
 
 
 def _run_call(runtime: ServerRuntime, raw_name: str, kwargs: dict,
-              box: dict, done: threading.Event) -> None:
+              box: dict, done: threading.Event, guard: ApprovalGuard) -> None:
     cfg = runtime.cfg
     deadline = time.monotonic() + cfg.timeout_s
     acquired = runtime.lock.acquire(
@@ -288,6 +336,9 @@ def _run_call(runtime: ServerRuntime, raw_name: str, kwargs: dict,
     try:
         if not acquired:
             raise McpError(f"{cfg.name} 排队超时，未能开始执行")
+        with box["lock"]:
+            if box.get("abandoned"):
+                raise McpError(f"{cfg.name}__{raw_name} 已取消，未发送请求")
         client = runtime.client
         if client is None:
             raise McpError(f"{cfg.name} 未连接")
@@ -306,7 +357,12 @@ def _run_call(runtime: ServerRuntime, raw_name: str, kwargs: dict,
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise McpError(f"{cfg.name} 重启后已无执行预算")
-        result = client.call_tool(raw_name, kwargs, remaining)
+        with box["lock"]:
+            if box.get("abandoned"):
+                raise McpError(f"{cfg.name}__{raw_name} 已取消，未发送请求")
+            box["sent"] = True
+        result = client.call_tool(raw_name, kwargs, remaining,
+                                  approval_guard=guard)
         box["output"] = result_output(cfg.name, raw_name, result)
     except Exception as exc:
         box["error"] = exc if isinstance(exc, McpError) else McpError(str(exc))
@@ -318,6 +374,38 @@ def _run_call(runtime: ServerRuntime, raw_name: str, kwargs: dict,
         if acquired:
             runtime.lock.release()
         done.set()
+
+
+def _abandon_call(runtime: ServerRuntime, raw_name: str, box: dict,
+                  done: threading.Event, call_id: str) -> None:
+    with box["lock"]:
+        box["abandoned"] = True
+    if not call_id:
+        return
+    threading.Thread(
+        target=_receipt, args=(runtime, raw_name, box, done, call_id),
+        daemon=True, name=f"mcp-{runtime.cfg.name}-receipt").start()
+
+
+def _receipt(runtime: ServerRuntime, raw_name: str, box: dict,
+             done: threading.Event, call_id: str) -> None:
+    """已发出调用在等待结束后补发最终结果，供事件日志核对。"""
+    done.wait()
+    if not box.get("sent"):
+        return
+    if "error" in box:
+        brief = f"{runtime.cfg.name}__{raw_name} 执行失败：{box['error']}"
+        TOOL_CTX.complete_async(call_id, brief[:_BRIEF_LIMIT], ok=False)
+        return
+    output = box.get("output") or {}
+    if output.get("error"):
+        TOOL_CTX.complete_async(
+            call_id, str(output["error"])[:_BRIEF_LIMIT], ok=False)
+        return
+    brief = output.get("headline", "")
+    if output.get("body"):
+        brief = f"{brief}\n{output['body']}"
+    TOOL_CTX.complete_async(call_id, brief[:_BRIEF_LIMIT], ok=True)
 
 
 def _close_all(runtimes: list[ServerRuntime]) -> None:

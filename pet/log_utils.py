@@ -7,40 +7,36 @@ import re
 
 _BASE64_MIN_LEN = 256
 _BASE64_KEEP_HEAD = 64
-_BASE64_RE = re.compile(r"[A-Za-z0-9+/]{%d,}={0,2}" % _BASE64_MIN_LEN)
-_INSTALLED = False
+_BASE64_PAYLOAD = r"[A-Za-z0-9+/]{%d,}={0,2}" % _BASE64_MIN_LEN
+_DATA_URI_RE = re.compile(
+    r"(?P<prefix>data:[^;\s\"']+;base64,)(?P<payload>" + _BASE64_PAYLOAD + r")"
+)
+_FIELD_RE = re.compile(
+    r"(?ix)"
+    r"(?P<prefix>"
+    r"(?:[\"'](?:base64|b64_json|image_base64|data_base64|data)[\"']\s*[:=]\s*[\"']?"
+    r"|\b(?:base64|b64_json|image_base64|data_base64)\b\s*[:=]\s*[\"']?)"
+    r")"
+    r"(?P<payload>" + _BASE64_PAYLOAD + r")"
+)
+
+
+def _replace_payload(match: re.Match) -> str:
+    payload = match.group("payload")
+    return (f"{match.group('prefix')}{payload[:_BASE64_KEEP_HEAD]}"
+            f"…<base64 截断，原长 {len(payload)} 字符>")
 
 
 def truncate_base64(text: str) -> str:
-    """截断文本中的长 base64 段，保留开头 64 字符。"""
+    """截断数据 URI 或 base64 字段中的长负载，保留开头 64 字符。"""
     if not text or len(text) < _BASE64_MIN_LEN:
         return text
-
-    def _replace(match: re.Match) -> str:
-        raw = match.group(0)
-        return f"{raw[:_BASE64_KEEP_HEAD]}…<base64 截断，原长 {len(raw)} 字符>"
-
-    return _BASE64_RE.sub(_replace, text)
+    text = _DATA_URI_RE.sub(_replace_payload, text)
+    return _FIELD_RE.sub(_replace_payload, text)
 
 
-def install_base64_log_filter() -> None:
-    """安装 LogRecordFactory，在日志记录生成时截断长 base64。"""
-    global _INSTALLED
-    if _INSTALLED:
-        return
-    original_factory = logging.getLogRecordFactory()
+class Base64TruncatingFormatter(logging.Formatter):
+    """在最终格式化文本上截断 base64，包含异常堆栈。"""
 
-    def factory(*args, **kwargs) -> logging.LogRecord:
-        record = original_factory(*args, **kwargs)
-        try:
-            message = record.getMessage()
-        except Exception:
-            return record
-        truncated = truncate_base64(message)
-        if truncated != message:
-            record.msg = truncated
-            record.args = ()
-        return record
-
-    logging.setLogRecordFactory(factory)
-    _INSTALLED = True
+    def format(self, record: logging.LogRecord) -> str:
+        return truncate_base64(super().format(record))

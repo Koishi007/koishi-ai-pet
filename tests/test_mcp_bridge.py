@@ -44,7 +44,7 @@ class _FakeClient:
     def list_tools(self):
         return list(self.tools)
 
-    def call_tool(self, name, arguments, timeout):
+    def call_tool(self, name, arguments, timeout, approval_guard=None):
         type(self).calls.append((name, arguments))
         if self.delay:
             time.sleep(self.delay)
@@ -115,7 +115,7 @@ class TestConfirm:
         assert need is True and level == "warn"
 
     def test_rejected_call_not_sent(self, monkeypatch):
-        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request: False)
+        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request, **kwargs: False)
         registry = ToolRegistry()
         register_servers(registry, [_cfg()])
         out = registry.get_method("fake__delete").handler()
@@ -135,12 +135,15 @@ class TestConfirm:
         captured = []
         monkeypatch.setattr(
             TOOL_CTX, "confirm",
-            lambda request: captured.append(request) or True)
-        labels = ["allow", "deny", "always allow", "always deny"]
+            lambda request, **kwargs: captured.append(request) or True)
+        labels = [bridge._ELICIT_SESSION_ALLOW, "Deny", "Always allow", "Always deny"]
         out = bridge._elicit_decision(_cfg(), self._elicit_params(labels))
-        assert out == {"action": "accept", "content": {"decision": "allow"}}
+        assert out == {"action": "accept", "content": {"decision": labels[0]}}
         assert captured and captured[0].body and not captured[0].enter_allow
-        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request: False)
+        assert bridge._elicit_decision(
+            _cfg(), self._elicit_params(["Always allow", "Deny"])) == {
+                "action": "cancel"}
+        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request, **kwargs: False)
         out = bridge._elicit_decision(_cfg(), self._elicit_params(labels))
         assert out == {"action": "decline"}
 
@@ -148,7 +151,7 @@ class TestConfirm:
         called = []
         monkeypatch.setattr(
             TOOL_CTX, "confirm",
-            lambda request: called.append(request) or True)
+            lambda request, **kwargs: called.append(request) or True)
         out = bridge._elicit_decision(
             _cfg(), {"mode": "url", "message": "open",
                     "url": "https://example.com"})
@@ -158,7 +161,7 @@ class TestConfirm:
 
 class TestCall:
     def test_sync_result(self, monkeypatch):
-        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request: True)
+        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request, **kwargs: True)
         registry = ToolRegistry()
         register_servers(registry, [_cfg()])
         out = registry.get_method("fake__read").handler(path="a.txt")
@@ -178,7 +181,7 @@ class TestCall:
 
     def test_long_call_waits_for_result(self, monkeypatch):
         _FakeClient.delay = 0.3
-        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request: True)
+        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request, **kwargs: True)
         registry = ToolRegistry()
         register_servers(registry, [_cfg(timeout_s=5)])
         out = registry.get_method("fake__slow").handler()
@@ -186,7 +189,7 @@ class TestCall:
 
     def test_lock_queue_timeout_returns_error(self, monkeypatch):
         _FakeClient.delay = 0.4
-        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request: True)
+        monkeypatch.setattr(TOOL_CTX, "confirm", lambda request, **kwargs: True)
         registry = ToolRegistry()
         register_servers(registry, [_cfg(timeout_s=0.15)])
         handler = registry.get_method("fake__slow").handler
