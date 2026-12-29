@@ -104,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="生成根目录 update_bundle.json")
     parser.add_argument("--check", action="store_true", help="只校验，不写入")
     args = parser.parse_args(argv)
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     content = render()
     if args.check:
