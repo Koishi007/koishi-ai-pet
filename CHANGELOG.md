@@ -7,6 +7,13 @@
 发布前刷新一次：`python scripts/gen_changelog.py`，流程见
 [docs/operations/release.md](https://github.com/Koishi007/koishi-ai-pet/blob/master/docs/operations/release.md)。
 
+## v1.9.1 — 2026-12-29
+
+**修复**
+- **update**: 处理 PR #68 review 意见，清理重试与脚本替换边界（3b626fd）
+- **ci**: gen_update_bundle 输出重设 UTF-8，修复 Windows cp1252 编码错误（42052d6）
+- **update**: 清理更新残留并修复 update.sh 自举（ee9a126）
+
 ## v1.9.0 — 2026-12-28
 
 **新功能**
@@ -63,6 +70,7 @@
 - **mcp**: 锁排队超时用例缩短内联等待窗口（906a7c5）
 
 **杂项**
+- 变更记录补入 1.9.0 发布准备提交（8104468）
 - 1.9.0 发布准备，版本号、变更记录与文档同步（d40802f）
 
 **其他**
