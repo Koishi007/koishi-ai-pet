@@ -71,15 +71,15 @@ def test_failure_is_swallowed_and_new_kept(workspace):
     assert (workspace / "update.bat.new").exists()
 
 
-def test_update_sh_chmod_after_replace(workspace):
+def test_update_sh_chmod_before_replace(workspace):
     (workspace / "update.sh.new").write_text("NEW", encoding="utf-8")
     with mock.patch("pet.self_update.os.chmod") as m_chmod:
         apply_pending_update_scripts(workspace)
     assert m_chmod.call_count == 1
-    assert m_chmod.call_args[0][0] == workspace / "update.sh"
+    assert m_chmod.call_args[0][0] == workspace / "update.sh.new"
 
 
-def test_update_bat_no_chmod_after_replace(workspace):
+def test_update_bat_no_chmod(workspace):
     (workspace / "update.bat.new").write_text("NEW", encoding="gbk")
     with mock.patch("pet.self_update.os.chmod") as m_chmod:
         apply_pending_update_scripts(workspace)
@@ -129,3 +129,12 @@ def test_bundle_json_self_consistency():
     assert "\r\n" not in text
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     assert digest not in legacy
+
+
+def test_update_sh_chmod_failure_keeps_new_and_original(workspace):
+    (workspace / "update.sh").write_text("OLD", encoding="utf-8")
+    (workspace / "update.sh.new").write_text("NEW", encoding="utf-8")
+    with mock.patch("pet.self_update.os.chmod", side_effect=PermissionError):
+        apply_pending_update_scripts(workspace)
+    assert (workspace / "update.sh.new").exists()
+    assert (workspace / "update.sh").read_text(encoding="utf-8") == "OLD"

@@ -52,12 +52,13 @@ def _is_cleanable(rel: object) -> bool:
     return True
 
 
-def _remove_pycache_files(py_file: Path) -> None:
-    """删除 .py 对应的孤儿 .pyc（仅 __pycache__ 下 <stem>.*.pyc）。"""
+def _remove_pycache_files(py_file: Path) -> bool:
+    """删除 .py 对应的孤儿 .pyc（仅 __pycache__ 下 <stem>.*.pyc），全部成功返回 True。"""
     cache_dir = py_file.parent / "__pycache__"
+    if cache_dir.is_symlink() or not cache_dir.is_dir():
+        return True
+    ok = True
     try:
-        if not cache_dir.is_dir():
-            return
         prefix = py_file.stem + "."
         for entry in cache_dir.iterdir():
             if entry.name.startswith(prefix) and entry.name.endswith(".pyc") and entry.is_file():
@@ -65,8 +66,11 @@ def _remove_pycache_files(py_file: Path) -> None:
                     entry.unlink()
                 except OSError as e:
                     logger.warning(f"[UpdateSync] 删除孤儿字节码失败 {entry.name}: {e}")
+                    ok = False
     except OSError as e:
         logger.warning(f"[UpdateSync] 扫描 __pycache__ 失败: {e}")
+        ok = False
+    return ok
 
 
 def _prune_empty_dirs(start: Path, root: Path) -> None:
@@ -102,16 +106,17 @@ def cleanup_obsolete_files(root: Path) -> tuple[list[str], list[str]]:
             if not parent_real.is_relative_to(root):
                 logger.warning(f"[UpdateSync] 父目录解析越出根目录，跳过: {rel}")
                 continue
-            if not (target.is_symlink() or target.is_file()):
-                continue
-            target.unlink()
+            exists = target.is_symlink() or target.is_file()
+            if exists:
+                target.unlink()
         except OSError as e:
             logger.warning(f"[UpdateSync] 删除残留文件失败 {rel}: {e}")
             failed.append(rel)
             continue
-        removed.append(rel)
-        if target.suffix.lower() == ".py":
-            _remove_pycache_files(parent_real / target.name)
+        if exists:
+            removed.append(rel)
+        if target.suffix.lower() == ".py" and not _remove_pycache_files(parent_real / target.name):
+            failed.append(rel)
         _prune_empty_dirs(parent_real, root)
 
     if removed:

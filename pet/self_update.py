@@ -18,16 +18,17 @@ def apply_pending_update_scripts(root: Path | None = None) -> None:
         if not src.is_file():
             continue
         dst = root / name.removesuffix(".new")
+        if dst.name == "update.sh":
+            try:
+                os.chmod(src, src.stat().st_mode | 0o111)
+            except OSError as e:
+                logger.warning(f"[SelfUpdate] 设置 {name} 执行权限失败（下次启动重试）: {e}")
+                continue
         try:
             os.replace(src, dst)
         except OSError as e:
             logger.warning(f"[SelfUpdate] 替换 {name} 失败（下次启动重试）: {e}")
         else:
             logger.info(f"[SelfUpdate] 已应用待更新脚本: {name} -> {dst.name}")
-            if dst.name == "update.sh":
-                try:
-                    os.chmod(dst, dst.stat().st_mode | 0o111)
-                except OSError as e:
-                    logger.warning(f"[SelfUpdate] 设置 {dst.name} 执行权限失败: {e}")
     repair_legacy_update_sh(root)
     run_startup_cleanup(root)

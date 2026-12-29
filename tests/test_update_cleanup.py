@@ -280,3 +280,44 @@ def test_root_bundle_json_real_data():
     hashes = data["update_sh_legacy_sha256"]
     assert hashes and all(len(h) == 64 and all(c in "0123456789abcdef" for c in h) for h in hashes)
     assert data["update_sh_text"] == read_script("update.sh").replace("\r\n", "\n")
+
+
+def test_cleanup_orphan_pyc_without_source(tmp_path):
+    pyc = _touch(tmp_path / "pet/terminal/__pycache__/confirm.cpython-312.pyc")
+    _write_bundle(tmp_path, obsolete=("pet/terminal/confirm.py",))
+    removed, failed = update_sync.cleanup_obsolete_files(tmp_path)
+    assert removed == [] and failed == []
+    assert not pyc.exists()
+
+
+def test_cleanup_pyc_failure_counts_as_failed(tmp_path):
+    _touch(tmp_path / "pet/terminal/confirm.py")
+    pyc = _touch(tmp_path / "pet/terminal/__pycache__/confirm.cpython-312.pyc")
+    _write_bundle(tmp_path, obsolete=("pet/terminal/confirm.py",))
+    real_unlink = Path.unlink
+
+    def flaky_unlink(self, missing_ok=False):
+        if self.suffix == ".pyc":
+            raise PermissionError("locked")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    with mock.patch.object(Path, "unlink", flaky_unlink):
+        removed, failed = update_sync.cleanup_obsolete_files(tmp_path)
+    assert removed == ["pet/terminal/confirm.py"]
+    assert failed == ["pet/terminal/confirm.py"]
+    assert pyc.exists()
+
+
+def test_cleanup_symlinked_pycache_not_touched(tmp_path):
+    outside = tmp_path / "outside_cache"
+    pyc = _touch(outside / "confirm.cpython-312.pyc")
+    root_a = tmp_path / "root_a"
+    _touch(root_a / "pet/terminal/confirm.py")
+    try:
+        os.symlink(outside, root_a / "pet/terminal/__pycache__", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("当前环境不允许创建符号链接")
+    _write_bundle(root_a, obsolete=("pet/terminal/confirm.py",))
+    removed, failed = update_sync.cleanup_obsolete_files(root_a)
+    assert removed == ["pet/terminal/confirm.py"] and failed == []
+    assert pyc.exists()

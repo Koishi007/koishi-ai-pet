@@ -81,9 +81,10 @@ def render() -> str:
         union_hist.update(_archive_files(tag))
     current_files = _archive_files("HEAD")
 
+    head_files = set(_git_bytes(["ls-tree", "-r", "--name-only", "HEAD"]).decode("utf-8").splitlines())
     obsolete = sorted(
         rel for rel in union_hist - current_files
-        if _is_cleanable(rel) and not (ROOT / rel).exists()
+        if _is_cleanable(rel) and rel not in head_files
     )
     hashes = _legacy_sh_hashes(tags)
 
