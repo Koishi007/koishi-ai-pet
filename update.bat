@@ -164,6 +164,17 @@ if !RC_RC! geq 8 (
 if exist "!SRC_DIR!\update.bat" copy /y "!SRC_DIR!\update.bat" "%~dp0update.bat.new" >nul 2>nul
 if exist "!SRC_DIR!\update.sh" copy /y "!SRC_DIR!\update.sh" "%~dp0update.sh.new" >nul 2>nul
 
+:: 清理废弃文件（调用 pet.update_sync；失败不阻塞更新）
+pushd "%PROJ_DIR%"
+set "KOISHI_SKIP_CRASH_HOOK=1"
+"%~dp0venv\Scripts\python.exe" -B -m pet.update_sync cleanup --root "%PROJ_DIR%"
+set "SYNC_RC=!errorlevel!"
+set "KOISHI_SKIP_CRASH_HOOK="
+popd
+if not "!SYNC_RC!"=="0" (
+    echo [警告] 残留文件清理未完成，将在下次启动桌宠时自动重试
+)
+
 :: 清理临时文件
 if exist "!ZIP_FILE!" del /q "!ZIP_FILE!" 2>nul
 if exist "!EXTRACT_DIR!" rmdir /s /q "!EXTRACT_DIR!" 2>nul

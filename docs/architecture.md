@@ -95,7 +95,7 @@ flowchart TB
 
 1. 配置加载与控制台日志：`LOG_LEVEL` 决定控制台与日志窗口的级别。
 2. 单实例锁：`QLockFile`（与 `settings.json` 同目录）；已被占用则弹提示并退出，锁不可用则放行并告警。
-3. 应用上一次更新遗留的 `update.*.new` 脚本（`pet/self_update.py`）。
+3. 应用 `update.*.new` 脚本、修复未自举的 `update.sh` 并兜底清理废弃文件（`pet/self_update.py`，早于窗口与动画加载）。
 4. 挂上文件日志 `logs/koishiai.log`（按天轮转，保留 3 份，固定 DEBUG，不受 `LOG_LEVEL` 影响）；崩溃钩子在 `pet/__init__.py`
    导入期就装好了，`main()` 里只按配置开关。
 5. 加载工具插件：`load_tools(config.TOOLS_ENABLED)`（缺依赖的工具首次会 pip 安装）。
@@ -222,7 +222,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 | `pet/pulse/` | 数值引擎：生理（饱食/精力）与心理（好感/愉悦/理智），含衰减、阈值与落库 | `vitals.py`、`mood.py` |
 | `pet/file_intake/` | 拖入文件的纯逻辑：类型嗅探、解码链、截断与额度、图片闸门与缩放、拒绝名单、目录摘要；桌面与文档目录解析及写入白名单 | `sniff.py`、`text.py`、`image.py`、`paths.py` |
 | `pet/tools/` | 工具层：注册表（含终端命令登记）、执行器、上下文、输出契约、加载器、内置元工具 `meta/`，以及各工具子包 | `registry.py`、`executor.py`、`context.py`、`output.py`、`meta/` |
-| `pet/terminal/` | 终端能力：命令解析与内建路由、执行核心、策略与沙箱、两个入口共用的 `TerminalRunner`，不依赖 Qt | `core.py`、`policy.py`、`runner.py`、`confirm.py` |
+| `pet/terminal/` | 终端能力：命令解析与内建路由、执行核心、策略与沙箱、两个入口共用的 `TerminalRunner`，不依赖 Qt | `core.py`、`policy.py`、`runner.py`、`terminal_confirm.py` |
 | `pet/cli/` | 终端本地命令：冒号前缀分发、内建命令、输出排版与帮助；工具命令来自注册表登记，不写死具体工具，不依赖 Qt | `__init__.py`、`catalog.py`、`dispatch.py`、`builtins.py`、`format.py`、`types.py` |
 | `pet/ui/` | 界面层：宠物窗口、各类气泡、表情、粒子、拖拽惯性钟摆、贴边几何、设置/调试/记忆面板、托盘、终端窗口与命令确认卡片 | `pet_window.py`、`particle.py`、`swing.py`、`edge_dock.py`、`settings_window.py`、`terminal_window.py`、`confirm_card.py` |
 | `pet/food/` | 觅食：需求驱动的地面食物生成与食用 | `food.py` |
@@ -256,7 +256,7 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 
 | 模块 | 职责 |
 |---|---|
-| `pet/__init__.py` | 包简介；**导入期安装崩溃收集钩子**（测试与文档脚本都用空模块顶替它） |
+| `pet/__init__.py` | 包简介；**导入期安装崩溃收集钩子**（测试与文档脚本都用空模块顶替它；设 `KOISHI_SKIP_CRASH_HOOK=1` 跳过，供更新脚本子进程使用） |
 | `pet/__main__.py` | `python -m pet` 入口 |
 | `pet/app.py` | 主入口：启动装配、Qt 对象创建、信号互联、退出流程 |
 | `pet/auto_start.py` | 开机自启（Windows / macOS / Linux） |
@@ -265,12 +265,13 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 | `pet/db.py` | 数据库路径与统一 SQLite 连接配置（WAL、busy_timeout） |
 | `pet/log_utils.py` | 日志 base64 截断：最终格式化文本处理，`Base64TruncatingFormatter` 供控制台、文件与 GUI 日志复用，包含异常堆栈 |
 | `pet/relaunch.py` | 托盘「重启」：按当前运行方式（源码 / 入口 exe / 打包）拉起新实例 |
-| `pet/self_update.py` | 启动时应用上一次更新遗留的 `update.*.new` 脚本 |
+| `pet/self_update.py` | 启动时应用 `update.*.new`、给 `update.sh` 补执行权限，并调用 `pet/update_sync.py` 做修复与清理兜底 |
 | `pet/settings.py` | `settings.json` 的读写与跨平台路径、原子写入 |
 | `pet/theme.py` | 界面样式令牌：色板、圆角、描边、投影、间距与字体链；供 `pet/ui` 与工具面板共用 |
 | `pet/single_instance.py` | 单实例锁（`QLockFile`） |
 | `pet/version_check.py` | 启动后检查 GitHub Release 版本（在后台 QThread 里跑） |
 | `pet/version_utils.py` | 版本号解析与比较（纯逻辑，方便测试） |
+| `pet/update_sync.py` | 读取根目录 `update_bundle.json`：清理 `obsolete_files` 废弃文件（路径保护、版本幂等、失败重试）与修复未自举的 `update.sh`（哈希白名单匹配，纯标准库，含 CLI） |
 
 每个 `.py` 的一句话职责见 [reference/modules.md](reference/modules.md)（生成物，随代码更新）。
 
@@ -282,10 +283,15 @@ system 动作表换成 `EDGE_ACTION_NAMES` 的八个贴边动作；调度器、�
 | `<项目根>/pet.db` | SQLite：`vitals`、`mood`、`session_events`、`session_meta`、`session_artifacts`、`chat_history`、`pixel_canvases`、记忆相关表 | 连接参数统一在 `pet/db.py`（WAL、busy_timeout）；`context_entries` / `context_meta` 是旧表，代码不再读写 |
 | `pet/tools/<tool>/config.json` | 工具私有配置 | 首次运行时由 `config.example.json` 复制生成 |
 | `logs/` | `koishiai.log`（按天轮转 3 份）、`crash/`（崩溃报告）、`startup.state` | 排障的第一入口 |
+| `<项目根>/update_bundle.json` | 更新数据（`scripts/gen_update_bundle.py` 生成）：`version`、`obsolete_files`、`update_sh_legacy_sha256`、`update_sh_text` | 随 Release 分发并同步覆盖，供 `pet/update_sync.py` 读取 |
+| `<项目根>/.update_sync_state.json` | `{"cleaned_version": ...}` 废弃文件清理完成版本标记 | 每次清理全部成功才写入；有文件未删成则不写，下次启动重试 |
 | `KoishiAI.lock` | 单实例锁（与 settings.json 同目录） | 异常残留时可手删 |
 
 更新流程（`update.sh` / `update.bat`）从 GitHub Release 下载源码包同步覆盖，
 **保留** `venv/`、`logs/`、`*.db`、`config.json` 与更新脚本自身；用户配置在 `%APPDATA%`，不受影响。
+脚本同步后会立即调用 `pet.update_sync` 清理 `update_bundle.json` 中 `obsolete_files` 列的废弃文件，
+并把更新脚本另存为 `update.*.new`；下次启动由 `pet/self_update.py` 替换脚本、修复未自举的 `update.sh`
+并做幂等兜底清理。
 
 ## 11. 关键约定与不变量
 

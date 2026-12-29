@@ -163,6 +163,19 @@ else
 fi
 echo -e "   ${GREEN}同步完成${NC}"
 
+# 更新脚本另存为 .new，下次启动由 pet/self_update.py 替换
+if [ -f "$SRC_DIR/update.sh" ]; then
+    cp "$SRC_DIR/update.sh" "$SCRIPT_DIR/update.sh.new"
+fi
+if [ -f "$SRC_DIR/update.bat" ]; then
+    cp "$SRC_DIR/update.bat" "$SCRIPT_DIR/update.bat.new"
+fi
+
+# 清理废弃文件（调用 pet.update_sync）
+if ! KOISHI_SKIP_CRASH_HOOK=1 "$VENV_PYTHON" -B -m pet.update_sync cleanup --root "$SCRIPT_DIR"; then
+    echo -e "${YELLOW}   [警告] 残留文件清理未完成，将在下次启动桌宠时自动重试${NC}"
+fi
+
 # 清理临时文件
 rm -rf "$TMP_DIR"
 
