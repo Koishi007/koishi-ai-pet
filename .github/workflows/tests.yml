@@ -14,6 +14,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # gen_update_bundle.py 需要全部历史 tag
 
       - uses: actions/setup-python@v5
         with:
@@ -32,6 +34,10 @@ jobs:
       # 参考文档由代码生成，改代码没重新生成文档时这里会给出明确提示
       - name: Docs up to date
         run: python scripts/gen_docs.py --check
+
+      # 残留清单与 update.sh 快照由 git tag 生成，需先确认已重新生成
+      - name: Update bundle up to date
+        run: python scripts/gen_update_bundle.py --check
 
       - name: Run tests
         run: python -m pytest

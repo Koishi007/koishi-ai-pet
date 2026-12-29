@@ -49,24 +49,45 @@
 `export-ignore` 决定（测试、CI、文档、生成脚本、`CONTRIBUTING.md`），两者是两回事。
 排除结果可用 `git ls-files | git check-attr --stdin export-ignore` 查看。
 
-### 更新脚本自身的更新
+### 更新脚本自身的更新与废弃文件清理
 
-`update.bat` / `update.sh` 会被排除，所以脚本的改动靠「旁路替换」生效：
-新版本里若带了新的脚本，会先落成 `update.*.new`，下次启动时由 `pet/self_update.py`
-用 `os.replace` 替换掉旧脚本（失败只告警，下次启动重试）。
+`update.bat` / `update.sh` 都在同步排除清单里，脚本改动靠「旁路替换」生效：
+新版脚本会先落成 `update.bat.new` / `update.sh.new`，下次启动时由 `pet/self_update.py`
+用 `os.replace` 替换（`update.sh` 会补执行权限；失败只告警，下次启动重试）。
+
+清理与自举数据存放在根目录 `update_bundle.json`（`scripts/gen_update_bundle.py` 生成，随 Release
+分发并同步覆盖），字段为 `version`、`obsolete_files`、`update_sh_legacy_sha256`、`update_sh_text`。
+`pet/self_update.py` 在应用 `.new` 后调用 `pet/update_sync.py` 做两项兜底（检测到 `<项目根>/.git` 时跳过）：
+
+- **修复 `update.sh`**：仅当本地 `update.sh` 的 LF 归一化 SHA-256 命中 `update_sh_legacy_sha256`
+  （不含 `.new` 自举的官方脚本哈希集合）时，才原子替换为 `update_sh_text`（临时文件 + `os.replace`）；
+  其余内容保持不动。`update_sh_text` 不含 `.new` 自举时拒绝替换。
+- **清理废弃文件**：按 `obsolete_files` 删除官方废弃文件，顺带删 `__pycache__/<stem>.*.pyc`
+  孤儿字节码，并用 `rmdir` 回收空的二级及以下子目录（非空目录不删）。运行期逐个做 `_is_cleanable`
+  校验并检查父目录解析不越出根目录；保护名单（`config.json`、`credential.json`、数据库、日志、
+  `venv` 等，含 Windows 大小写变体）即使出现在清单里也不会删。
+- **幂等与重试**：全部删除成功才在 `<项目根>/.update_sync_state.json` 记录 `cleaned_version`，同一版本
+  后续启动只读该状态文件；有文件未删成时不写完成标记，下次启动重试。
+- **即时清理**：`update.bat` / `update.sh` 在同步后调用
+  `python -B -m pet.update_sync cleanup`（设 `KOISHI_SKIP_CRASH_HOOK=1`，使子进程不安装崩溃钩子、
+  不改写 `logs/startup.state`）。即时清理失败只告警、不阻塞更新，由启动兜底重试。
 
 ## 3. 发布检查清单
 
 1. `python -m pytest` 全量测试通过（CI 也会在 push 后跑一遍：ubuntu + windows）。
-2. `python scripts/gen_docs.py --check` 通过；手写文档（`docs/architecture.md`、
-   `docs/glossary.md`、README）与本版本改动同步。
+2. `python scripts/gen_docs.py --check` 与 `python scripts/gen_update_bundle.py --check` 通过；
+   手写文档（`docs/architecture.md`、`docs/glossary.md`、README）与本版本改动同步。
 3. 改 `pyproject.toml` 的 `version`。
 4. **打 tag 之前**刷新变更记录：`python scripts/gen_changelog.py`（第 4 节）。版本号与
-   刷新结果一起提交。
-5. 打 tag：`git tag vX.Y.Z && git push origin master --tags`（在哪个分支发版就推哪个分支，
-   tag 指向上一步那个提交，源码包里的 `CHANGELOG.md` 才带当前版本的小节）。
-6. 在 GitHub 上基于该 tag 建 Release，正文直接粘贴 `CHANGELOG.md` 里对应小节。
-7. 发布后自查一次：`update.sh` / `update.bat` 能拉到新 tag、版本比较能识别。
+   刷新结果连同其他代码改动一起提交。
+5. **所有文件增删与 `update.sh` 修改都已提交后**生成并提交更新数据：
+   `python scripts/gen_update_bundle.py`（生成根目录 `update_bundle.json`，`obsolete_files` 基于所有
+   `v*` tag 与 `HEAD` 的 `git archive` 文件集差集计算，不反映未提交改动；改了 `update.sh` 或
+   增删/改名官方文件后必须重跑，CI 会跑 `gen_update_bundle.py --check` 拦截过期数据）。
+6. 打 tag：`git tag vX.Y.Z && git push origin master --tags`（在哪个分支发版就推哪个分支，
+   tag 指向上一步那个提交，源码包里的 `CHANGELOG.md` 与 `update_bundle.json` 才与 tag 一致）。
+7. 在 GitHub 上基于该 tag 建 Release，正文直接粘贴 `CHANGELOG.md` 里对应小节。
+8. 发布后自查一次：`update.sh` / `update.bat` 能拉到新 tag、版本比较能识别。
 
 ## 4. 变更记录
 

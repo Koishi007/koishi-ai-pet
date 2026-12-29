@@ -33,6 +33,7 @@ venv.bak/
 config.json
 credential.json
 .deps_installed
+.update_sync_state.json
 
 # 编辑器与本地工具
 CLAUDE.md
